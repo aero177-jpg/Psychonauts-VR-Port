@@ -20,3 +20,6 @@ CLAUDE.md
 .claude/
 tools/vanilla.ps1
 local/
+
+# Astralathe release zip (downloaded and checked by package.bat)
+/third_party/astralathe/*.zip

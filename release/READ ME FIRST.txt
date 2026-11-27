@@ -20,9 +20,12 @@ WHAT YOU NEED
    Vulkan with DXVK).
  * Windows. Controllers with thumbsticks, triggers and grips.
 
-Not needed: Astralathe (the Psychonauts mod loader). The mod works without it.
-If you have Astralathe installed, the installer adds a small optional part for
-it (ModResource\PsyVR); nothing changes in play.
+Included: Astralathe 2.1.1, a Psychonauts engine-fix plugin and mod loader by
+scrunguscrungus (GPL-3.0; licence and source link in the Licences folder).
+The VR mod needs its fixes: without it, videos fill your view instead of
+playing on the cinema screen, glow and other screen effects sit in the wrong
+place, and menus are stretched. The installer adds it unless you have it
+already (yours is kept as it is). It also loads HD texture packs.
 
 
 INSTALL
@@ -31,10 +34,13 @@ INSTALL
     Do not run Install.bat from inside the zip: Windows does not unpack the
     other files for it.
  2. Double-click Install.bat. Windows may show "Windows protected your PC":
-    click More info, then Run anyway. The installer finds the Steam copy of
-    the game by itself, copies the mod next to Psychonauts.exe and checks the
-    rest of the set-up. If it cannot find the game it asks you to pick the
-    folder.
+    click More info, then Run anyway. A window opens: it looks for the game
+    (Steam, GOG, other installed copies, the usual folders on every drive),
+    shows what it found and checks the rest of the set-up, then installs on
+    a click. If it lists more than one game folder, pick the one you play;
+    if it finds none, click Browse and choose the folder that contains
+    Psychonauts.exe. Only the Steam build has been tested; another build
+    gets a warning and you can install anyway.
  3. Connect your headset to the PC, then start the game
     from Steam as usual, or with "Play Psychonauts VR.bat" from the game
     folder.
@@ -52,23 +58,33 @@ d3d9.dll and only one can be there); Uninstall.bat puts it back.
 Updating: unzip the new package and run its Install.bat. Your settings
 (psyvr.ini) are kept.
 
+The first start after installing shows a black console window ("Astralathe
+Output") for a moment; the mod hides it once the game is up. Its messages go
+to astralathe.log as well.
+
 Manual install, if the installer does not work for you: copy everything inside
-the "Game files" folder next to Psychonauts.exe (usually
+the "Game files" folder and everything inside the "Astralathe" folder next to
+Psychonauts.exe (usually
 C:\Program Files (x86)\Steam\steamapps\common\Psychonauts), after moving any
-other d3d9.dll out of that folder.
+other d3d9.dll and dsound.dll out of that folder. Create an empty folder named
+native_assets there too, or Astralathe asks about unpacking at the first start
+(see HD TEXTURE PACKS).
+
+Text mode, for scripts: Install.bat -NoPrompt [-Game "folder"] [-Unpack].
 
 
 HD TEXTURE PACKS (OPTIONAL)
 ---------------------------
-Texture packs such as "Shibanauts HD Mod" are loaded by Astralathe, a separate
-Psychonauts mod loader, not by this mod; the two work side by side. The pack
-is not included and is not ours: get it from its author. This is how it was
-installed and tested (Astralathe 2.1.1, Quest 3):
+Texture packs such as "Shibanauts HD Mod" are loaded by Astralathe, which the
+installer has already put in. The pack is not included and is not ours: get
+it from its author. This is how it was installed and tested (Quest 3):
 
- 1. Install Astralathe into the game folder, following its own instructions:
-    https://gitlab.com/scrunguscrungus/astralathe/-/wikis/Installing%20Astralathe
-    The first start afterwards can take a couple of minutes while it unpacks
-    the game's assets.
+ 1. Prepare the game for packs once: Astralathe unpacks the game's own files
+    (about 420 MB, about 2 minutes). Either tick "Also prepare for HD texture
+    packs" when installing, or later run Install.bat again and click "Unpack
+    for texture packs". A console window asks "Proceed?": press 1.
+    (By hand: delete the empty native_assets folder in the game folder;
+    Astralathe then asks at the next game start.)
  2. Extract the pack. The download is about 2.7 GB and unpacks to about 10 GB
     (the game folder needs the room). It contains one folder, "Shibanauts HD
     Mod", with a "Textures" folder inside. Move that folder into the game's
@@ -111,7 +127,8 @@ PLAYING WITHOUT THE MOD
 Double-click "Play Psychonauts UNMODDED.bat" (in the game folder). It puts
 your own DisplaySettings.ini back and starts the game as it was: the mod's
 d3d9.dll stays in place but hands Direct3D straight to Windows, so there is no
-VR, no DXVK, and no psyvr.ini or psyvr.log is written. The next "Play ... VR"
+VR, no DXVK, and no psyvr.ini or psyvr.log is written (Astralathe's fixes
+stay on). The next "Play ... VR"
 start is a mod start again.
 
 From Steam instead: right-click the game > Properties > Launch Options, and
@@ -123,15 +140,18 @@ DisplaySettings.ini; change it in the game's options if you want.
 
 UNINSTALL
 ---------
-Double-click Uninstall.bat. It removes the files the installer put in the game
-folder, restores any d3d9.dll that was there before, and puts your own
-DisplaySettings.ini back. psyvr.ini and psyvr.log are kept; delete them
-yourself if you want. Psychonauts.exe is never modified, and your saves are
-never touched.
+Double-click Uninstall.bat and click Uninstall. It removes the files the
+installer put in the game folder, restores any d3d9.dll (and dsound.dll) that
+was there before, and puts your own DisplaySettings.ini back. Astralathe is
+removed too if the installer put it there, unless another Astralathe mod (a
+texture pack) is still in ModResource; an Astralathe you had before is kept.
+psyvr.ini and psyvr.log are kept; delete them yourself if you want.
+Psychonauts.exe is never modified, and your saves are never touched.
 
 By hand: delete d3d9.dll, psyvr_logic.dll, d3d9_dxvk.dll and the two
 "Play Psychonauts ... .bat" files from the game folder, and rename
-DisplaySettings.ini.psyvr-backup back to DisplaySettings.ini.
+DisplaySettings.ini.psyvr-backup back to DisplaySettings.ini. Astralathe's
+files are the ones in the package's Astralathe folder.
 
 
 CONTROLS (defaults; every button can be remapped in psyvr.ini [controls])

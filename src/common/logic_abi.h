@@ -29,7 +29,7 @@
 
 namespace psyvr
 {
-    const unsigned kLogicAbiVersion = 26;       // 26: Config without stereo, head_tracking, water_reflection_scale, glow_detail
+    const unsigned kLogicAbiVersion = 27;       // 27: Config debug_astralathe_console
 
     // The shim -> the logic.
     struct LogicHost

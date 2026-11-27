@@ -263,6 +263,9 @@ namespace psyvr
         // A named pipe ("psyvr" in the pipe namespace) takes test commands while
         // the game runs (control.h). Start-up only.
         bool debug_control_pipe = false;
+        // Astralathe's console window ("Astralathe Output") stays open
+        // instead of being hidden once the game has started. Start-up only.
+        bool debug_astralathe_console = false;
     };
 
     const Config& config();

@@ -52,6 +52,14 @@ SOFTWARE.
 The Khronos OpenXR headers and the static 32-bit loader (`openxr_loader.lib`),
 linked into `d3d9.dll`. Apache-2.0; see `third_party/openxr/LICENSE`.
 
+## Astralathe (`third_party/astralathe/`, shipped in the release zip)
+
+Astralathe 2.1.1 by scrunguscrungus (https://gitlab.com/scrunguscrungus/astralathe), a separate
+program: its official release files are put in the release zip unmodified and copied into the game
+folder by the installer. Not linked with or built into this mod. GPL-3.0-or-later; see
+`third_party/astralathe/GPL-3.0.txt`. Version, download hash and the source archive are listed in
+`third_party/astralathe/SOURCE.txt`; the source archive is also attached to each GitHub release
+that includes it. Its own third-party notices are in its `thirdpartylegalnotices.txt`.
 ## The Tomb Raider VR mods
 
 Parts of this mod come from the Legend and Underworld VR mods by the same author

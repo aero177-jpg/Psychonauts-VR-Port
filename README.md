@@ -3,7 +3,7 @@
 A VR mod for the Steam version of Psychonauts (2005): stereo rendering with 6DoF head tracking,
 your VR controllers as the game's pad, and the HUD and menus on a floating screen.
 
-**Version:** 0.1.0. Tested on the Steam build only. If something looks wrong, it may come from one of the performance options
+**Version:** 0.1.1. Tested on the Steam build only. If something looks wrong, it may come from one of the performance options
 (all can be switched off in the settings overlay), or simply from this being an old game with its
 own original optimisations.
 
@@ -21,20 +21,30 @@ You need Psychonauts from Steam, a Vulkan-capable GPU, and a headset with a 32-b
 runtime.
 
 1. Download the zip from [Releases](../../releases) (not the source code) and extract all of it.
-2. Run `Install.bat`. It finds the game and copies the mod next to `Psychonauts.exe`.
-   `Uninstall.bat` removes it again.
+2. Run `Install.bat`. A window finds the game (Steam, GOG, other installs, or Browse), checks your
+   set-up and installs the mod and [Astralathe](https://gitlab.com/scrunguscrungus/astralathe),
+   which it needs. `Uninstall.bat` removes them again.
 3. Connect your headset and start the game from Steam.
 
 `READ ME FIRST.txt` in the zip ([copy](release/READ%20ME%20FIRST.txt)) has the controls, settings
 and troubleshooting. Settings live in `psyvr.ini` beside the game; the full list with comments is
 [`release/psyvr.sample.ini`](release/psyvr.sample.ini).
 
+## Astralathe (included)
+
+The zip includes [Astralathe](https://gitlab.com/scrunguscrungus/astralathe) 2.1.1 by
+scrunguscrungus, unmodified (GPL-3.0-or-later; its licence and source link are in the zip's
+`Licences` folder, and its source archive is attached to the release). The VR mod relies on its
+engine fixes: without it, videos fill the view instead of playing on the theatre screen, screen
+effects such as glow are misplaced, and menus are stretched. The installer leaves an Astralathe you
+already have alone, and the mod hides Astralathe's console window once the game is up.
+
 ## HD texture packs (optional)
 
-Packs such as *Shibanauts HD Mod* are loaded by
-[Astralathe](https://gitlab.com/scrunguscrungus/astralathe), a separate mod loader that works
-alongside this mod. Neither is included. The pack ships without the `mod.json` Astralathe needs; the
-steps are in `READ ME FIRST.txt` under *HD texture packs*.
+Packs such as *Shibanauts HD Mod* are loaded by Astralathe. The pack is not included. Packs need
+Astralathe's one-time unpack of the game's files (about 420 MB): tick the box in the installer, or
+run it again later and click *Unpack for texture packs*. The pack ships without the `mod.json`
+Astralathe needs; the steps are in `READ ME FIRST.txt` under *HD texture packs*.
 
 - A pack this size (about 10 GB unpacked) leaves the 32-bit game little spare memory. If it crashes
   after a while, lower `resolution_scale` or MSAA.
@@ -65,7 +75,7 @@ game folder. The overlay changes the same settings while you play.
   uninstall.
 - **It changes `DisplaySettings.ini`** (the game's resolution is set to the headset's); your copy is
   restored on uninstall. Do not change the resolution while the game runs.
-- **Astralathe is optional** and only needed for texture packs.
+- **Astralathe is required** and installed with the mod (see above).
 - Less tested: god mode (the seat can pass through walls), the theatre's window style, the lock-on
   reticle.
 

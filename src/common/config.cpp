@@ -304,6 +304,7 @@ namespace psyvr
         c.debug_skip_fullscreen = read_bool(L"debug", L"skip_fullscreen_passes", c.debug_skip_fullscreen);
         c.debug_hot_reload = read_bool(L"debug", L"hot_reload", c.debug_hot_reload);
         c.debug_control_pipe = read_bool(L"debug", L"control_pipe", c.debug_control_pipe);
+        c.debug_astralathe_console = read_bool(L"debug", L"show_astralathe_console", c.debug_astralathe_console);
 
         // Sensible ranges: a typo should not become a 100000 m HUD or a
         // negative window.

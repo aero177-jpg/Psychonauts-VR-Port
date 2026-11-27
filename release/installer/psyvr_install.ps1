@@ -1,24 +1,40 @@
 # Psychonauts VR mod - installer / uninstaller.
 # Windows PowerShell 5.1. Run through Install.bat / Uninstall.bat.
 #
+# With no -NoPrompt it opens a window: the game folder (found, or chosen),
+# the checks, then Install / Uninstall / Unpack on a click. -NoPrompt runs
+# the same steps as text, without asking anything (tests, scripts).
+#
 #   -Game <path>       the game folder (the one with Psychonauts.exe); found automatically if omitted
-#   -Uninstall         remove the mod instead
-#   -NoPrompt          never ask, never wait for Enter (tests, scripts)
-#   -Force             install even though Psychonauts.exe is not the supported Steam build
+#   -Uninstall         remove the mod instead (window: opens with Uninstall as the default button)
+#   -Unpack            also prepare for HD texture packs: Astralathe's one-time unpack of the
+#                      game's files (about 420 MB). In the window: the tick box.
+#   -UnpackOnly        only that unpack, for an install made without it
+#   -NoPrompt          no window, never ask, never wait for Enter
+#   -Force             install even though Psychonauts.exe is not the tested Steam build
 #   -SteamRoot <path>  use this Steam folder instead of the registry (tests)
 #   -Source <dir>      the folder with the files to install (default: ..\Game files)
+#   -AutoRun           (internal) the window runs its action at once: the elevated restart
 #
 # Psychonauts.exe, psyvr.ini, psyvr.log and saves (profiles\) are never
 # modified or deleted. DisplaySettings.ini is changed by the mod itself at its
 # first VR start (it keeps the player's copy as DisplaySettings.ini.psyvr-backup);
 # Uninstall puts that copy back.
+#
+# Astralathe (the package's Astralathe folder, official release files) is
+# copied in only when the game folder has none; an Astralathe already there
+# is kept as it is. Uninstall removes Astralathe only when this installer put
+# it there and no other Astralathe mod is in ModResource.
 param(
     [string]$Game = '',
     [switch]$Uninstall,
+    [switch]$Unpack,
+    [switch]$UnpackOnly,
     [switch]$NoPrompt,
     [switch]$Force,
     [string]$SteamRoot = '',
-    [string]$Source = ''
+    [string]$Source = '',
+    [switch]$AutoRun
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,27 +44,37 @@ $ManifestName = 'psyvr-install.txt'
 $Protected = @('psychonauts.exe', 'psyvr.ini', 'psyvr.log')
 $KnownFiles = @('d3d9.dll', 'psyvr_logic.dll', 'd3d9_dxvk.dll',
     'Play Psychonauts VR.bat', 'Play Psychonauts UNMODDED.bat')
-# The optional Astralathe part: copied only when Astralathe is installed
-# (ModResource exists). The mod writes its Scripts\Dart_hooks.lua at start-up.
+# The VR mod's own Astralathe mod (the mod writes its Scripts\Dart_hooks.lua at start-up).
 $AstraDir = 'ModResource\PsyVR'
+# Files and folders Astralathe makes in the game folder while it runs; removed
+# with it when this installer installed it.
+$AstraMadeFiles = @('astralathe.ini', 'astralathe.log', 'astralathe_mods.txt', 'astralathe_cobwebduster_log.log')
+$AstraMadeDirs = @('native_assets', 'ModData')
+$UnpackMB = 420
 
-function Wait-Enter {
-    if (-not $NoPrompt) {
-        Write-Host ''
-        [void](Read-Host 'Press Enter to close this window')
+$PackageRoot = Split-Path $PSScriptRoot
+if (-not $Source) { $Source = Join-Path $PackageRoot 'Game files' }
+$AstraSource = Join-Path $PackageRoot 'Astralathe'
+$Version = ''
+$verFile = Join-Path $PackageRoot 'VERSION.txt'
+if (Test-Path -LiteralPath $verFile -PathType Leaf) { $Version = ([IO.File]::ReadAllText($verFile)).Trim() }
+
+# ------------------------------------------------------------------- output
+# Text goes to the window's log while it is open, to the console otherwise.
+$script:LogBox = $null
+function Say([string]$Text) {
+    if ($script:LogBox) {
+        $script:LogBox.AppendText($Text + "`r`n")
+        [System.Windows.Forms.Application]::DoEvents()
+    } else {
+        Write-Host $Text
     }
 }
 
-function Stop-With([string]$Message) {
-    Write-Host ''
-    Write-Host ('ERROR: ' + $Message) -ForegroundColor Red
-    Wait-Enter
-    exit 1
-}
-
+# --------------------------------------------------------- finding the game
 function Test-GameFolder([string]$Dir) {
     if (-not $Dir) { return $false }
-    return (Test-Path -LiteralPath (Join-Path $Dir 'Psychonauts.exe') -PathType Leaf)
+    try { return (Test-Path -LiteralPath (Join-Path $Dir 'Psychonauts.exe') -PathType Leaf) } catch { return $false }
 }
 
 function Get-SteamRootPath {
@@ -69,9 +95,10 @@ function Get-SteamRootPath {
     return ''
 }
 
-function Find-GameViaSteam {
+function Find-SteamGames {
+    $out = @()
     $steam = Get-SteamRootPath
-    if (-not $steam) { return '' }
+    if (-not $steam) { return $out }
     $libs = @($steam)
     $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
     if (Test-Path -LiteralPath $vdf -PathType Leaf) {
@@ -83,42 +110,94 @@ function Find-GameViaSteam {
     foreach ($lib in $libs) {
         $acf = Join-Path $lib ('steamapps\appmanifest_' + $AppId + '.acf')
         if (-not (Test-Path -LiteralPath $acf -PathType Leaf)) { continue }
-        $acfText = [IO.File]::ReadAllText($acf)
-        $m = [regex]::Match($acfText, '"installdir"\s+"([^"]+)"')
+        $m = [regex]::Match([IO.File]::ReadAllText($acf), '"installdir"\s+"([^"]+)"')
         if (-not $m.Success) { continue }
-        $dir = Join-Path $lib ('steamapps\common\' + $m.Groups[1].Value)
-        if (Test-GameFolder $dir) { return $dir }
+        $out += Join-Path $lib ('steamapps\common\' + $m.Groups[1].Value)
     }
-    return ''
+    return $out
 }
 
-function Find-Game {
-    if ($Game) {
-        if (-not (Test-GameFolder $Game)) { Stop-With ('Psychonauts.exe was not found in "' + $Game + '".') }
-        return $Game
+# GOG and other installers that register the game with Windows.
+function Find-RegisteredGames {
+    $out = @()
+    foreach ($root in @('HKLM:\SOFTWARE\WOW6432Node\GOG.com\Games', 'HKLM:\SOFTWARE\GOG.com\Games')) {
+        try {
+            foreach ($k in @(Get-ChildItem -Path $root -ErrorAction Stop)) {
+                $p = Get-ItemProperty -Path $k.PSPath -ErrorAction SilentlyContinue
+                if ($p -and ([string]$p.gameName) -match '^Psychonauts$' -and $p.path) { $out += [string]$p.path }
+            }
+        } catch { }
     }
-    $found = Find-GameViaSteam
-    if ($found) { return $found }
-    $pf = ${env:ProgramFiles(x86)}
-    if ($pf) {
-        $default = Join-Path $pf 'Steam\steamapps\common\Psychonauts'
-        if (Test-GameFolder $default) { return $default }
+    $uninst = @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
+                'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+                'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall')
+    foreach ($root in $uninst) {
+        try {
+            foreach ($k in @(Get-ChildItem -Path $root -ErrorAction Stop)) {
+                $p = Get-ItemProperty -Path $k.PSPath -ErrorAction SilentlyContinue
+                if (-not $p) { continue }
+                $name = [string]$p.DisplayName
+                if ($name -match '^Psychonauts\b' -and $name -notmatch 'Psychonauts\s*2|Rhombus' -and $p.InstallLocation) {
+                    $out += ([string]$p.InstallLocation).Trim('"')
+                }
+            }
+        } catch { }
     }
-    if ($NoPrompt) {
-        Stop-With 'Could not find Psychonauts. Pass the folder that contains Psychonauts.exe with -Game.'
-    }
-    Write-Host 'Could not find Psychonauts automatically.'
-    Write-Host 'Choose the game folder (the one that contains Psychonauts.exe).'
-    Add-Type -AssemblyName System.Windows.Forms
-    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dlg.Description = 'Choose the Psychonauts folder (the one that contains Psychonauts.exe)'
-    if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { Stop-With 'No folder chosen.' }
-    if (-not (Test-GameFolder $dlg.SelectedPath)) {
-        Stop-With ('Psychonauts.exe was not found in "' + $dlg.SelectedPath + '".')
-    }
-    return $dlg.SelectedPath
+    return $out
 }
 
+# The usual places on every fixed drive.
+function Find-CommonGames {
+    $out = @()
+    $rel = @('Program Files (x86)\Steam\steamapps\common\Psychonauts', 'Program Files\Steam\steamapps\common\Psychonauts',
+             'SteamLibrary\steamapps\common\Psychonauts', 'Steam\steamapps\common\Psychonauts',
+             'Games\Steam\steamapps\common\Psychonauts', 'Program Files (x86)\GOG Galaxy\Games\Psychonauts',
+             'GOG Games\Psychonauts', 'GOG Galaxy\Games\Psychonauts', 'Games\Psychonauts', 'Psychonauts',
+             'XboxGames\Psychonauts\Content')
+    foreach ($d in @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })) {
+        foreach ($r in $rel) { $out += Join-Path $d.RootDirectory.FullName $r }
+    }
+    return $out
+}
+
+# The path as the disk spells it (Steam's registry value is lower case).
+function Get-DiskPath([string]$Path) {
+    try {
+        $parent = Split-Path $Path
+        if (-not $parent) { return $Path.ToUpperInvariant() }
+        $leaf = Split-Path -Leaf $Path
+        $match = @([IO.Directory]::GetFileSystemEntries($parent, $leaf))
+        $base = Get-DiskPath $parent
+        if ($match.Count -eq 1) { return Join-Path $base (Split-Path -Leaf $match[0]) }
+        return Join-Path $base $leaf
+    } catch { return $Path }
+}
+
+# Every game folder found: @{ Path; From }.
+function Find-GameCandidates {
+    $seen = @{}
+    $list = @()
+    $sources = @(
+        @{ From = 'given'; Dirs = @($(if ($Game) { $Game })) },
+        @{ From = 'Steam'; Dirs = @(Find-SteamGames) },
+        @{ From = 'installed programs'; Dirs = @(Find-RegisteredGames) },
+        @{ From = 'found on disk'; Dirs = @(Find-CommonGames) }
+    )
+    foreach ($s in $sources) {
+        foreach ($d in $s.Dirs) {
+            if (-not $d) { continue }
+            $full = ''
+            try { $full = [IO.Path]::GetFullPath(([string]$d).TrimEnd('\')) } catch { continue }
+            $key = $full.ToLowerInvariant()
+            if ($seen.ContainsKey($key) -or -not (Test-GameFolder $full)) { continue }
+            $seen[$key] = $true
+            $list += @{ Path = (Get-DiskPath $full); From = $s.From }
+        }
+    }
+    return $list
+}
+
+# ------------------------------------------------------------------ checks
 function Get-PeStamp([string]$Path) {
     $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
     try {
@@ -135,6 +214,13 @@ function Get-PeStamp([string]$Path) {
     } finally { $fs.Close() }
 }
 
+function Test-SupportedBuild([string]$GameDir) {
+    $stamp = $null
+    try { $stamp = Get-PeStamp (Join-Path $GameDir 'Psychonauts.exe') } catch { }
+    return @{ Ok = ($null -ne $stamp -and [uint32]$stamp -eq $SupportedStamp);
+              Shown = $(if ($null -ne $stamp) { '0x{0:X8}' -f [uint32]$stamp } else { 'not a valid program' }) }
+}
+
 # Our d3d9.dll names psyvr.ini; another mod's (ReShade, ...) does not.
 function Test-OurDll([string]$Path) {
     $bytes = [IO.File]::ReadAllBytes($Path)
@@ -145,10 +231,7 @@ function Test-OurDll([string]$Path) {
            ($text.IndexOf($wide, [StringComparison]::Ordinal) -ge 0)
 }
 
-function Test-Running {
-    $p = Get-Process -Name 'Psychonauts' -ErrorAction SilentlyContinue
-    return [bool]$p
-}
+function Test-Running { return [bool](Get-Process -Name 'Psychonauts' -ErrorAction SilentlyContinue) }
 
 function Test-Writable([string]$Dir) {
     $probe = Join-Path $Dir ('.psyvr-write-test-' + [Guid]::NewGuid().ToString('N'))
@@ -159,82 +242,340 @@ function Test-Writable([string]$Dir) {
     } catch { return $false }
 }
 
-function Restart-Elevated([string]$GameDir) {
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $PSCommandPath + '"'),
-                 '-Game', ('"' + $GameDir + '"'))
-    if ($Uninstall) { $argList += '-Uninstall' }
-    if ($Force) { $argList += '-Force' }
-    if ($Source) { $argList += @('-Source', ('"' + $Source + '"')) }
-    try {
-        $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -Verb RunAs -Wait -PassThru
-        exit $p.ExitCode
-    } catch {
-        Stop-With 'The game folder is not writable. Right-click Install.bat and choose "Run as administrator".'
-    }
+function Test-Admin {
+    return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Test-AstraInstalled([string]$GameDir) {
+    return (Test-Path -LiteralPath (Join-Path $GameDir 'Astralathe.dll') -PathType Leaf)
+}
+
+# 'unpacked' (has files), 'skipped' (empty folder: Astralathe does not ask),
+# 'none' (Astralathe asks at the next start).
+function Get-UnpackState([string]$GameDir) {
+    $na = Join-Path $GameDir 'native_assets'
+    if (-not (Test-Path -LiteralPath $na -PathType Container)) { return 'none' }
+    $any = Get-ChildItem -LiteralPath $na -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($any) { return 'unpacked' }
+    return 'skipped'
+}
+
+function Get-FreeMB([string]$Dir) {
+    try {
+        $root = [IO.Path]::GetPathRoot($Dir)
+        return [math]::Floor((New-Object IO.DriveInfo($root)).AvailableFreeSpace / 1MB)
+    } catch { return -1 }
+}
+
+# Other Astralathe mods in ModResource (not ours): a texture pack, ...
+function Get-OtherAstraMods([string]$GameDir) {
+    $mr = Join-Path $GameDir 'ModResource'
+    if (-not (Test-Path -LiteralPath $mr -PathType Container)) { return @() }
+    return @(Get-ChildItem -LiteralPath $mr -Directory -Force | Where-Object { $_.Name -ne 'PsyVR' } | ForEach-Object Name)
+}
+
+# The checks shown before anything is done: @{ Level ('ok','warn','error','info'); Text }.
+function Get-Checks([string]$GameDir, [bool]$WantUnpack) {
+    $c = @()
+    $b = Test-SupportedBuild $GameDir
+    if ($b.Ok) { $c += @{ Level = 'ok'; Text = 'Psychonauts, the Steam build the mod is tested on.' } }
+    else {
+        $c += @{ Level = 'warn'; Text = ('Psychonauts.exe is not the tested Steam build (build stamp ' + $b.Shown +
+            '). It may work with features missing, or not at all; psyvr.log lists what was skipped.') }
+    }
+    if (Test-Running) { $c += @{ Level = 'error'; Text = 'The game is running. Close it first.' } }
+    if (-not (Test-Writable $GameDir)) {
+        $c += @{ Level = 'info'; Text = 'The game folder needs administrator rights: Windows will ask when you click.' }
+    }
+    $vk = Join-Path $env:WINDIR 'SysWOW64\vulkan-1.dll'
+    if (Test-Path -LiteralPath $vk -PathType Leaf) { $c += @{ Level = 'ok'; Text = 'Vulkan (32-bit) is present.' } }
+    else { $c += @{ Level = 'warn'; Text = '32-bit Vulkan (SysWOW64\vulkan-1.dll) was not found. Update your graphics driver.' } }
+    $active = ''
+    try {
+        $active = [string](Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\OpenXR\1' -Name 'ActiveRuntime' -ErrorAction Stop).ActiveRuntime
+    } catch { }
+    $vdJson = Join-Path $env:ProgramW6432 'Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr-32.json'
+    if ($active -match 'virtualdesktop') {
+        $c += @{ Level = 'ok'; Text = 'The 32-bit OpenXR runtime is Virtual Desktop (the tested one).' }
+    } elseif ($active) {
+        $c += @{ Level = 'warn'; Text = ('The 32-bit OpenXR runtime is ' + (Split-Path -Leaf $active) +
+            '. Only Virtual Desktop has been tested so far.') }
+    } elseif (Test-Path -LiteralPath $vdJson -PathType Leaf) {
+        $c += @{ Level = 'ok'; Text = 'Virtual Desktop Streamer is installed (its 32-bit OpenXR runtime is found by the mod).' }
+    } else {
+        $c += @{ Level = 'warn'; Text = 'No 32-bit OpenXR runtime found. Install the Virtual Desktop Streamer app on this PC.' }
+    }
+    $d3d9 = Join-Path $GameDir 'd3d9.dll'
+    if ((Test-Path -LiteralPath $d3d9 -PathType Leaf) -and -not (Test-OurDll $d3d9)) {
+        $c += @{ Level = 'warn'; Text = 'Another d3d9.dll (another mod, e.g. ReShade) is there: it is kept aside and put back on uninstall.' }
+    }
+    $mf = Read-Manifest $GameDir
+    if ($mf.Exists) {
+        $c += @{ Level = 'info'; Text = ('The VR mod ' + $(if ($mf.Version) { $mf.Version + ' ' }) + 'is installed: Install updates it (psyvr.ini is kept).') }
+    }
+    if (Test-AstraInstalled $GameDir) {
+        $c += @{ Level = 'ok'; Text = 'Astralathe is installed: kept as it is.' }
+        $bad = @(Get-AstraIniOff $GameDir)
+        if ($bad.Count) { $c += @{ Level = 'info'; Text = ('astralathe.ini: ' + ($bad -join ', ') + ' will be turned on (the VR mod needs them).') } }
+    } elseif (Test-Path -LiteralPath $AstraSource -PathType Container) {
+        $c += @{ Level = 'ok'; Text = 'Astralathe 2.1.1 will be installed (needed: it fixes videos, screen effects and the 4:3 menus).' }
+        if (Test-Path -LiteralPath (Join-Path $GameDir 'dsound.dll') -PathType Leaf) {
+            $c += @{ Level = 'warn'; Text = 'Another dsound.dll is there: it is kept aside and put back on uninstall.' }
+        }
+    } else {
+        $c += @{ Level = 'warn'; Text = 'This package has no Astralathe folder and Astralathe is not installed: videos, screen effects and menus will look wrong.' }
+    }
+    if ($WantUnpack -and (Get-UnpackState $GameDir) -ne 'unpacked') {
+        $free = Get-FreeMB $GameDir
+        if ($free -ge 0 -and $free -lt ($UnpackMB + 100)) {
+            $c += @{ Level = 'error'; Text = ('Not enough free space to unpack: ' + $free + ' MB free, about ' + $UnpackMB + ' MB needed.') }
+        }
+    }
+    return $c
+}
+
+# ---------------------------------------------------------------- manifest
 function Read-Manifest([string]$GameDir) {
     $path = Join-Path $GameDir $ManifestName
-    $result = @{ Exists = $false; Files = @(); Backup = ''; Astra = $false }
+    $result = @{ Exists = $false; Files = @(); Backup = ''; Astra = $false; Version = '';
+                 AstraOurs = $false; AstraFiles = @(); DsoundBackup = '' }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $result }
     $result.Exists = $true
     foreach ($line in [IO.File]::ReadAllLines($path)) {
         if ($line -match '^file:\s*(.+?)\s*$') { $result.Files += $Matches[1] }
         elseif ($line -match '^backup:\s*(.+?)\s*$') { $result.Backup = $Matches[1] }
+        elseif ($line -match '^version:\s*(.+?)\s*$') { $result.Version = $Matches[1] }
         elseif ($line -match '^astralathe:\s*yes\s*$') { $result.Astra = $true }
+        elseif ($line -match '^astralathe-installed:\s*yes\s*$') { $result.AstraOurs = $true }
+        elseif ($line -match '^astralathe-file:\s*(.+?)\s*$') { $result.AstraFiles += $Matches[1] }
+        elseif ($line -match '^dsound-backup:\s*(.+?)\s*$') { $result.DsoundBackup = $Matches[1] }
     }
     return $result
 }
 
-function Test-SafeName([string]$Name) {
+# A file name in the game folder (or, with -Relative, a path under it) that
+# a manifest may name: never outside it, never the game or the player's files.
+function Test-SafeName([string]$Name, [switch]$Relative) {
     if (-not $Name) { return $false }
-    if ($Name -ne (Split-Path -Leaf $Name)) { return $false }
-    if ($Name -eq '.' -or $Name -eq '..') { return $false }
-    if ($Protected -contains $Name.ToLowerInvariant()) { return $false }
+    if ($Relative) {
+        if ([IO.Path]::IsPathRooted($Name)) { return $false }
+        foreach ($part in ($Name -split '[\\/]')) { if ($part -eq '..' -or $part -eq '.' -or $part -eq '') { return $false } }
+        if ($Name -match '^(profiles|workresource)[\\/]') { return $false }
+        $leaf = Split-Path -Leaf $Name
+    } else {
+        if ($Name -ne (Split-Path -Leaf $Name)) { return $false }
+        if ($Name -eq '.' -or $Name -eq '..') { return $false }
+        $leaf = $Name
+    }
+    if ($Protected -contains $leaf.ToLowerInvariant()) { return $false }
     return $true
 }
 
-# The mod sets the game's resolution in DisplaySettings.ini: put back the
-# player's own file, or remove one the mod created (it leaves a
-# .psyvr-created mark then). A file with neither is the player's: kept.
+# ---------------------------------------------------------------- astralathe
+# Settings the VR mod needs that are switched off in astralathe.ini (all are
+# on by default, so a missing key is fine).
+$AstraNeeded = @(@('Fixes', 'FixScreenEffects'), @('Fixes', 'FixWorldToScreen'), @('Widescreen', 'AutodetectWidescreen'))
+
+function Get-AstraIniOff([string]$GameDir) {
+    $ini = Join-Path $GameDir 'astralathe.ini'
+    if (-not (Test-Path -LiteralPath $ini -PathType Leaf)) { return @() }
+    $off = @()
+    $section = ''
+    foreach ($line in [IO.File]::ReadAllLines($ini)) {
+        if ($line -match '^\s*\[(.+?)\]\s*$') { $section = $Matches[1]; continue }
+        foreach ($n in $AstraNeeded) {
+            if ($section -eq $n[0] -and $line -match ('^\s*' + $n[1] + '\s*=\s*(\S+)')) {
+                if ($Matches[1] -notmatch '^(true|1)$') { $off += $n[1] }
+            }
+        }
+    }
+    return $off
+}
+
+function Set-AstraIniOn([string]$GameDir) {
+    $ini = Join-Path $GameDir 'astralathe.ini'
+    $off = @(Get-AstraIniOff $GameDir)
+    if (-not $off.Count) { return }
+    $lines = [IO.File]::ReadAllLines($ini)
+    $section = ''
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^\s*\[(.+?)\]\s*$') { $section = $Matches[1]; continue }
+        foreach ($n in $AstraNeeded) {
+            if ($section -eq $n[0] -and $lines[$i] -match ('^\s*' + $n[1] + '\s*=')) { $lines[$i] = $n[1] + '=True' }
+        }
+    }
+    [IO.File]::WriteAllLines($ini, $lines)
+    Say ('  astralathe.ini: turned on ' + ($off -join ', '))
+}
+
+# Copies the package's Astralathe into the game folder. Returns the relative
+# paths copied (for the manifest) and the dsound.dll backup name.
+function Install-Astralathe([string]$GameDir) {
+    $result = @{ Files = @(); DsoundBackup = '' }
+    $ds = Join-Path $GameDir 'dsound.dll'
+    if (Test-Path -LiteralPath $ds -PathType Leaf) {
+        $name = 'dsound.dll.psyvr-backup'
+        if (Test-Path -LiteralPath (Join-Path $GameDir $name)) { $name = 'dsound.dll.psyvr-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss') }
+        Move-Item -LiteralPath $ds -Destination (Join-Path $GameDir $name)
+        $result.DsoundBackup = $name
+        Say ('  Another dsound.dll was in the game folder; kept as ' + $name)
+    }
+    $srcRoot = (Resolve-Path -LiteralPath $AstraSource).Path.TrimEnd('\')
+    foreach ($f in @(Get-ChildItem -LiteralPath $srcRoot -Recurse -File -Force)) {
+        $rel = $f.FullName.Substring($srcRoot.Length + 1)
+        $dst = Join-Path $GameDir $rel
+        $dir = Split-Path $dst
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        Copy-Item -LiteralPath $f.FullName -Destination $dst -Force
+        try { Unblock-File -LiteralPath $dst } catch { }
+        $result.Files += $rel
+    }
+    Say ('  Astralathe 2.1.1 (' + $result.Files.Count + ' files)')
+    return $result
+}
+
+# Astralathe's one-time unpack (Astralathe_CobwebDuster.exe, in its own
+# console window: it asks "Proceed?" and the player presses 1). Without it,
+# an empty native_assets folder tells Astralathe not to ask at game start.
+function Invoke-Unpack([string]$GameDir) {
+    $exe = Join-Path $GameDir 'Astralathe_CobwebDuster.exe'
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { Say '  Astralathe_CobwebDuster.exe not found: cannot unpack.'; return $false }
+    $na = Join-Path $GameDir 'native_assets'
+    if ((Get-UnpackState $GameDir) -eq 'skipped') { Remove-Item -LiteralPath $na -Force }
+    Say ('Unpacking the game''s files for texture packs (about ' + $UnpackMB + ' MB, about 2 minutes).')
+    Say '  A window opens and asks "Proceed?": press 1 there.'
+    $p = Start-Process -FilePath $exe -WorkingDirectory $GameDir -PassThru
+    while (-not $p.HasExited) {
+        if ($script:LogBox) { [System.Windows.Forms.Application]::DoEvents() }
+        Start-Sleep -Milliseconds 200
+    }
+    $state = Get-UnpackState $GameDir
+    if ($state -eq 'unpacked') { Say '  Unpacked.'; return $true }
+    if ($state -eq 'none') { New-Item -ItemType Directory -Force -Path $na | Out-Null }
+    Say '  Not unpacked (you can do it later: run the installer again).'
+    return $false
+}
+
+# ----------------------------------------------------------------- install
 function Restore-DisplaySettings([string]$GameDir) {
     $ds = Join-Path $GameDir 'DisplaySettings.ini'
     $bk = Join-Path $GameDir 'DisplaySettings.ini.psyvr-backup'
     $mk = Join-Path $GameDir 'DisplaySettings.ini.psyvr-created'
     if (Test-Path -LiteralPath $bk -PathType Leaf) {
         Move-Item -LiteralPath $bk -Destination $ds -Force
-        Write-Host '  restored: DisplaySettings.ini (your resolution settings from before the mod)'
+        Say '  restored: DisplaySettings.ini (your resolution settings from before the mod)'
     } elseif (Test-Path -LiteralPath $mk -PathType Leaf) {
         if (Test-Path -LiteralPath $ds -PathType Leaf) { Remove-Item -LiteralPath $ds -Force }
-        Write-Host '  removed: DisplaySettings.ini (the mod had created it; the game makes a new one)'
+        Say '  removed: DisplaySettings.ini (the mod had created it; the game makes a new one)'
     }
     if (Test-Path -LiteralPath $mk -PathType Leaf) { Remove-Item -LiteralPath $mk -Force }
 }
 
-# ---------------------------------------------------------------------------
+function Invoke-Install([string]$GameDir, [bool]$DoUnpack) {
+    if (-not (Test-Path -LiteralPath $Source -PathType Container)) {
+        throw ('The "Game files" folder was not found at "' + $Source + '". Unzip the whole package first.')
+    }
+    $payload = @(Get-ChildItem -LiteralPath $Source -File)
+    if ($payload.Count -eq 0) { throw ('"' + $Source + '" is empty.') }
 
-Write-Host 'Psychonauts VR mod'
-Write-Host '=================='
+    $oldManifest = Read-Manifest $GameDir
+    $backupName = ''
+    $d3d9Path = Join-Path $GameDir 'd3d9.dll'
+    if ((Test-Path -LiteralPath $d3d9Path -PathType Leaf) -and -not (Test-OurDll $d3d9Path)) {
+        $backupName = 'd3d9.dll.psyvr-backup'
+        if (Test-Path -LiteralPath (Join-Path $GameDir $backupName)) {
+            $backupName = 'd3d9.dll.psyvr-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+        }
+        Move-Item -LiteralPath $d3d9Path -Destination (Join-Path $GameDir $backupName)
+        Say ('Another d3d9.dll (another mod, e.g. ReShade) was in the game folder; kept as ' + $backupName)
+    } elseif ($oldManifest.Backup -and (Test-Path -LiteralPath (Join-Path $GameDir $oldManifest.Backup) -PathType Leaf)) {
+        # Reinstall: keep remembering the earlier backup so Uninstall can still restore it.
+        $backupName = $oldManifest.Backup
+    }
 
-$gameDir = Find-Game
-$gameDir = $gameDir.TrimEnd('\')
-Write-Host ('Game folder: ' + $gameDir)
+    Say 'Installing files...'
+    $installed = @()
+    foreach ($f in $payload) {
+        if ($Protected -contains $f.Name.ToLowerInvariant()) { continue }
+        $dst = Join-Path $GameDir $f.Name
+        Copy-Item -LiteralPath $f.FullName -Destination $dst -Force
+        try { Unblock-File -LiteralPath $dst } catch { }
+        $installed += $f.Name
+        Say ('  ' + $f.Name)
+    }
 
-if (Test-Running) { Stop-With 'The game (Psychonauts.exe) is running. Close it and run this again.' }
+    # Astralathe: ours from an earlier install stays ours; one the player
+    # installed stays theirs; none yet: the package's copy.
+    $astraOurs = $oldManifest.AstraOurs
+    $astraFiles = $oldManifest.AstraFiles
+    $dsoundBackup = $oldManifest.DsoundBackup
+    if (-not (Test-AstraInstalled $GameDir)) {
+        if (Test-Path -LiteralPath $AstraSource -PathType Container) {
+            $r = Install-Astralathe $GameDir
+            $astraOurs = $true
+            $astraFiles = $r.Files
+            if ($r.DsoundBackup) { $dsoundBackup = $r.DsoundBackup }
+        } else {
+            Say '  (no Astralathe in this package; not installed)'
+        }
+    } elseif (-not $astraOurs) {
+        Say '  Astralathe: already installed, kept as it is'
+    }
+    if (Test-AstraInstalled $GameDir) {
+        Set-AstraIniOn $GameDir
+        $astraDst = Join-Path $GameDir $AstraDir
+        New-Item -ItemType Directory -Force -Path $astraDst | Out-Null
+        $astraSrc = Join-Path $PackageRoot 'Optional\PsyVR'
+        if (Test-Path -LiteralPath $astraSrc -PathType Container) {
+            Copy-Item -Path (Join-Path $astraSrc '*') -Destination $astraDst -Recurse -Force
+        }
+        Say ('  ' + $AstraDir + ' (the VR mod''s part for Astralathe)')
+    }
 
-if (-not (Test-Writable $gameDir)) {
-    if ($NoPrompt) { Stop-With ('The game folder is not writable: ' + $gameDir) }
-    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator)
-    if ($isAdmin) { Stop-With ('The game folder is not writable: ' + $gameDir) }
-    Write-Host 'The game folder needs administrator rights; asking Windows for them...'
-    Restart-Elevated $gameDir
+    $lines = @('Psychonauts VR mod - installed files (used by Uninstall.bat)')
+    if ($Version) { $lines += ('version: ' + $Version) } else { $lines += 'version: unknown' }
+    $lines += ('date: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
+    if ($backupName) { $lines += ('backup: ' + $backupName) }
+    if (Test-AstraInstalled $GameDir) { $lines += 'astralathe: yes' }
+    if ($astraOurs) {
+        $lines += 'astralathe-installed: yes'
+        foreach ($f in $astraFiles) { $lines += ('astralathe-file: ' + $f) }
+    }
+    if ($dsoundBackup) { $lines += ('dsound-backup: ' + $dsoundBackup) }
+    foreach ($n in $installed) { $lines += ('file: ' + $n) }
+    Set-Content -LiteralPath (Join-Path $GameDir $ManifestName) -Value $lines -Encoding ASCII
+
+    # Texture packs: unpack now, or tell Astralathe not to ask at game start.
+    if (Test-AstraInstalled $GameDir) {
+        $state = Get-UnpackState $GameDir
+        if ($DoUnpack -and $state -ne 'unpacked') { [void](Invoke-Unpack $GameDir) }
+        elseif ($state -eq 'none') {
+            New-Item -ItemType Directory -Force -Path (Join-Path $GameDir 'native_assets') | Out-Null
+            Say '  Texture-pack unpack skipped (run the installer again to do it later).'
+        }
+    }
+
+    Say ''
+    Say 'Installed. How to play:'
+    Say '  1. Connect your headset to this PC (tested: Quest 3 with Virtual Desktop).'
+    Say '  2. Start Psychonauts from Steam as usual, or run'
+    Say '     "Play Psychonauts VR.bat" from the game folder.'
+    Say 'Settings are written to psyvr.ini in the game folder on the first run.'
 }
 
-# ---------------------------------------------------------------- uninstall
-if ($Uninstall) {
-    Write-Host 'Removing the mod...'
-    $mf = Read-Manifest $gameDir
+# --------------------------------------------------------------- uninstall
+function Remove-EmptyDirs([string]$Dir) {
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return }
+    foreach ($d in @(Get-ChildItem -LiteralPath $Dir -Directory -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending)) {
+        if (-not (Get-ChildItem -LiteralPath $d.FullName -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $d.FullName -Force }
+    }
+    if (-not (Get-ChildItem -LiteralPath $Dir -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $Dir -Force }
+}
+
+function Invoke-Uninstall([string]$GameDir) {
+    Say 'Removing the mod...'
+    $mf = Read-Manifest $GameDir
     $backup = ''
     $names = @()
     $ours = $true
@@ -242,174 +583,450 @@ if ($Uninstall) {
         $names = $mf.Files
         $backup = $mf.Backup
     } else {
-        Write-Host ('No ' + $ManifestName + ' found; using the known file names.')
-        $d3d9 = Join-Path $gameDir 'd3d9.dll'
+        Say ('No ' + $ManifestName + ' found; using the known file names.')
+        $d3d9 = Join-Path $GameDir 'd3d9.dll'
         if ((Test-Path -LiteralPath $d3d9 -PathType Leaf) -and (Test-OurDll $d3d9)) {
             $names = $KnownFiles
         } else {
             $ours = $false
-            Write-Host 'd3d9.dll in the game folder is not this mod; no mod files are removed.'
+            Say 'd3d9.dll in the game folder is not this mod; no mod files are removed.'
         }
-        if (Test-Path -LiteralPath (Join-Path $gameDir 'd3d9.dll.psyvr-backup') -PathType Leaf) {
+        if (Test-Path -LiteralPath (Join-Path $GameDir 'd3d9.dll.psyvr-backup') -PathType Leaf) {
             $backup = 'd3d9.dll.psyvr-backup'
         }
     }
     foreach ($n in $names) {
-        if (-not (Test-SafeName $n)) { Write-Host ('  skipped (not allowed): ' + $n); continue }
-        $p = Join-Path $gameDir $n
+        if (-not (Test-SafeName $n)) { Say ('  skipped (not allowed): ' + $n); continue }
+        $p = Join-Path $GameDir $n
         if ($n -eq 'd3d9.dll' -and (Test-Path -LiteralPath $p -PathType Leaf) -and -not (Test-OurDll $p)) {
             # Another mod replaced ours since the install; leave its d3d9.dll alone.
-            Write-Host '  kept: d3d9.dll (it is not this mod''s any more)'
+            Say '  kept: d3d9.dll (it is not this mod''s any more)'
             continue
         }
         if (Test-Path -LiteralPath $p -PathType Leaf) {
             Remove-Item -LiteralPath $p -Force
-            Write-Host ('  removed: ' + $n)
+            Say ('  removed: ' + $n)
         }
     }
     if ($backup -and (Test-SafeName $backup)) {
-        $bp = Join-Path $gameDir $backup
-        $target = Join-Path $gameDir 'd3d9.dll'
+        $bp = Join-Path $GameDir $backup
+        $target = Join-Path $GameDir 'd3d9.dll'
         if ((Test-Path -LiteralPath $bp -PathType Leaf) -and -not (Test-Path -LiteralPath $target)) {
             Move-Item -LiteralPath $bp -Destination $target
-            Write-Host ('  restored: d3d9.dll (from ' + $backup + ')')
+            Say ('  restored: d3d9.dll (from ' + $backup + ')')
         }
     }
     if ($ours) {
-        $astra = Join-Path $gameDir $AstraDir
+        $astra = Join-Path $GameDir $AstraDir
         if (Test-Path -LiteralPath $astra -PathType Container) {
             Remove-Item -LiteralPath $astra -Recurse -Force
-            Write-Host ('  removed: ' + $AstraDir)
+            Say ('  removed: ' + $AstraDir)
         }
-        Restore-DisplaySettings $gameDir
+        Restore-DisplaySettings $GameDir
     }
-    $manifestPath = Join-Path $gameDir $ManifestName
+    # Astralathe: only the one this installer put there, and only while no
+    # other Astralathe mod (a texture pack, ...) still needs it.
+    if ($mf.AstraOurs) {
+        $others = @(Get-OtherAstraMods $GameDir)
+        if ($others.Count) {
+            Say ('  kept: Astralathe (installed with the VR mod), because ModResource has other mods that need it: ' + ($others -join ', '))
+        } else {
+            foreach ($rel in $mf.AstraFiles) {
+                if (-not (Test-SafeName $rel -Relative)) { Say ('  skipped (not allowed): ' + $rel); continue }
+                $p = Join-Path $GameDir $rel
+                if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Item -LiteralPath $p -Force }
+            }
+            foreach ($n in $AstraMadeFiles) {
+                $p = Join-Path $GameDir $n
+                if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Item -LiteralPath $p -Force }
+            }
+            foreach ($n in $AstraMadeDirs) {
+                $p = Join-Path $GameDir $n
+                if (Test-Path -LiteralPath $p -PathType Container) { Remove-Item -LiteralPath $p -Recurse -Force }
+            }
+            foreach ($n in @('WidescreenResource', 'ModResource')) { Remove-EmptyDirs (Join-Path $GameDir $n) }
+            Say '  removed: Astralathe (installed with the VR mod) and the files it made'
+            if ($mf.DsoundBackup -and (Test-SafeName $mf.DsoundBackup)) {
+                $bp = Join-Path $GameDir $mf.DsoundBackup
+                $target = Join-Path $GameDir 'dsound.dll'
+                if ((Test-Path -LiteralPath $bp -PathType Leaf) -and -not (Test-Path -LiteralPath $target)) {
+                    Move-Item -LiteralPath $bp -Destination $target
+                    Say ('  restored: dsound.dll (from ' + $mf.DsoundBackup + ')')
+                }
+            }
+        }
+    } elseif (Test-AstraInstalled $GameDir) {
+        Say '  kept: Astralathe (it was there before the VR mod)'
+    }
+    $manifestPath = Join-Path $GameDir $ManifestName
     if (Test-Path -LiteralPath $manifestPath) { Remove-Item -LiteralPath $manifestPath -Force }
+    Say ''
+    Say 'Done. psyvr.ini and psyvr.log were kept (delete them yourself if you want).'
+    Say 'Psychonauts.exe and your saves were never touched.'
+}
+
+# ------------------------------------------------------------- elevation
+function Restart-Elevated([string]$GameDir, [string]$Action, [bool]$WithUnpack) {
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $PSCommandPath + '"'),
+                 '-Game', ('"' + $GameDir + '"'))
+    if ($Action -eq 'uninstall') { $argList += '-Uninstall' }
+    if ($Action -eq 'unpack') { $argList += '-UnpackOnly' }
+    if ($WithUnpack) { $argList += '-Unpack' }
+    if ($Force) { $argList += '-Force' }
+    if ($Source) { $argList += @('-Source', ('"' + $Source + '"')) }
+    if ($NoPrompt) { $argList += '-NoPrompt' } else { $argList += '-AutoRun' }
+    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -Verb RunAs -Wait -PassThru -WindowStyle $(if ($NoPrompt) { 'Normal' } else { 'Hidden' })
+    return $p.ExitCode
+}
+
+# ---------------------------------------------------------------- text mode
+function Wait-Enter {
+    if (-not $NoPrompt) {
+        Write-Host ''
+        [void](Read-Host 'Press Enter to close this window')
+    }
+}
+
+function Stop-With([string]$Message) {
     Write-Host ''
-    Write-Host 'Done. psyvr.ini and psyvr.log were kept (delete them yourself if you want).'
-    Write-Host 'Psychonauts.exe and your saves were never touched.'
+    Write-Host ('ERROR: ' + $Message) -ForegroundColor Red
+    Wait-Enter
+    exit 1
+}
+
+function Invoke-TextMode {
+    Write-Host 'Psychonauts VR mod'
+    Write-Host '=================='
+    $gameDir = ''
+    if ($Game) {
+        if (-not (Test-GameFolder $Game)) { Stop-With ('Psychonauts.exe was not found in "' + $Game + '".') }
+        $gameDir = $Game
+    } else {
+        $found = @(Find-GameCandidates)
+        if ($found.Count) { $gameDir = $found[0].Path }
+        elseif ($NoPrompt) { Stop-With 'Could not find Psychonauts. Pass the folder that contains Psychonauts.exe with -Game.' }
+        else {
+            Write-Host 'Could not find Psychonauts automatically.'
+            $gameDir = (Read-Host 'Paste the folder that contains Psychonauts.exe').Trim('"', ' ')
+            if (-not (Test-GameFolder $gameDir)) { Stop-With ('Psychonauts.exe was not found in "' + $gameDir + '".') }
+        }
+    }
+    $gameDir = $gameDir.TrimEnd('\')
+    Write-Host ('Game folder: ' + $gameDir)
+    if (Test-Running) { Stop-With 'The game (Psychonauts.exe) is running. Close it and run this again.' }
+    if (-not (Test-Writable $gameDir)) {
+        if ($NoPrompt -or (Test-Admin)) { Stop-With ('The game folder is not writable: ' + $gameDir) }
+        Write-Host 'The game folder needs administrator rights; asking Windows for them...'
+        $action = if ($Uninstall) { 'uninstall' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
+        try { exit (Restart-Elevated $gameDir $action $Unpack.IsPresent) }
+        catch { Stop-With 'The game folder is not writable. Right-click Install.bat and choose "Run as administrator".' }
+    }
+    try {
+        if ($Uninstall) { Invoke-Uninstall $gameDir }
+        elseif ($UnpackOnly) {
+            if (-not (Test-AstraInstalled $gameDir)) { Stop-With 'Astralathe is not installed; install the mod first.' }
+            [void](Invoke-Unpack $gameDir)
+        } else {
+            $b = Test-SupportedBuild $gameDir
+            if (-not $b.Ok) {
+                Write-Host ''
+                Write-Host ('WARNING: this Psychonauts.exe is not the tested Steam build (build stamp ' + $b.Shown + ',')
+                Write-Host '         expected 0x568C5772). On another build the mod skips every game patch'
+                Write-Host '         whose code differs, so VR may run with features missing, or not at all.'
+                $go = $Force.IsPresent
+                if (-not $go) {
+                    if ($NoPrompt) { Stop-With 'Untested Psychonauts.exe; nothing was installed. Use -Force to install anyway.' }
+                    $go = ((Read-Host 'Install anyway? (y/N)') -match '^\s*[yY]')
+                }
+                if (-not $go) { Stop-With 'Cancelled; nothing was installed.' }
+            }
+            Invoke-Install $gameDir $Unpack.IsPresent
+            Write-Host ''
+            Write-Host 'Checks:'
+            foreach ($c in @(Get-Checks $gameDir $false)) {
+                Write-Host ('  {0,-7} {1}' -f $c.Level.ToUpperInvariant(), $c.Text)
+            }
+        }
+    } catch {
+        Stop-With $_.Exception.Message
+    }
     Wait-Enter
     exit 0
 }
 
-# ------------------------------------------------------------------ install
-$packageRoot = Split-Path $PSScriptRoot
-if (-not $Source) { $Source = Join-Path $packageRoot 'Game files' }
-if (-not (Test-Path -LiteralPath $Source -PathType Container)) {
-    Stop-With ('The "Game files" folder was not found at "' + $Source + '". Unzip the whole package first.')
-}
-$payload = @(Get-ChildItem -LiteralPath $Source -File)
-if ($payload.Count -eq 0) { Stop-With ('"' + $Source + '" is empty.') }
+# ------------------------------------------------------------------ window
+function Show-InstallerWindow {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
 
-$stamp = Get-PeStamp (Join-Path $gameDir 'Psychonauts.exe')
-if ($null -eq $stamp -or [uint32]$stamp -ne $SupportedStamp) {
-    $shown = 'not a valid program'
-    if ($null -ne $stamp) { $shown = ('0x{0:X8}' -f [uint32]$stamp) }
-    Write-Host ''
-    Write-Host ('WARNING: this Psychonauts.exe is not the supported Steam build (build stamp ' + $shown + ',')
-    Write-Host '         expected 0x568C5772). Only the Steam version is supported. On another'
-    Write-Host '         build the mod skips every game patch whose code differs, so VR may run'
-    Write-Host '         with features missing, or not at all.'
-    $go = $Force.IsPresent
-    if (-not $go) {
-        if ($NoPrompt) { Stop-With 'Unsupported Psychonauts.exe; nothing was installed. Use -Force to install anyway.' }
-        $answer = Read-Host 'Install anyway? (y/N)'
-        $go = ($answer -match '^\s*[yY]')
+    $okMark = [string][char]0x2714; $warnMark = [string][char]0x26A0; $errMark = [string][char]0x2716; $infoMark = [string][char]0x2139
+    $font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+    $bold = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'Psychonauts VR ' + $Version
+    $form.Font = $font
+    $form.StartPosition = 'CenterScreen'
+    $form.ClientSize = New-Object System.Drawing.Size(720, 600)
+    $form.MinimumSize = New-Object System.Drawing.Size(620, 520)
+
+    $layout = New-Object System.Windows.Forms.TableLayoutPanel
+    $layout.Dock = 'Fill'
+    $layout.Padding = New-Object System.Windows.Forms.Padding(12)
+    $layout.ColumnCount = 1
+    $layout.RowCount = 8
+    foreach ($s in @('AutoSize', 'AutoSize', 'AutoSize', 'Percent', 'AutoSize', 'AutoSize', 'AutoSize', 'Percent')) {
+        if ($s -eq 'Percent') { [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 50))) }
+        else { [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize'))) }
     }
-    if (-not $go) { Stop-With 'Cancelled; nothing was installed.' }
-}
+    $form.Controls.Add($layout)
 
-$oldManifest = Read-Manifest $gameDir
-$backupName = ''
-$d3d9Path = Join-Path $gameDir 'd3d9.dll'
-if ((Test-Path -LiteralPath $d3d9Path -PathType Leaf) -and -not (Test-OurDll $d3d9Path)) {
-    $backupName = 'd3d9.dll.psyvr-backup'
-    if (Test-Path -LiteralPath (Join-Path $gameDir $backupName)) {
-        $backupName = 'd3d9.dll.psyvr-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+    $title = New-Object System.Windows.Forms.Label
+    $title.Text = 'Stereoscopic VR for Psychonauts (2005). Installs the mod and Astralathe, which it needs.'
+    $title.AutoSize = $true
+    $title.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
+    $layout.Controls.Add($title)
+
+    # Game folder: the folders found, plus Browse.
+    $gameLabel = New-Object System.Windows.Forms.Label
+    $gameLabel.Text = 'Game folder (the one with Psychonauts.exe):'
+    $gameLabel.Font = $bold
+    $gameLabel.AutoSize = $true
+    $layout.Controls.Add($gameLabel)
+
+    $gameRow = New-Object System.Windows.Forms.TableLayoutPanel
+    $gameRow.ColumnCount = 2
+    $gameRow.RowCount = 1
+    $gameRow.Dock = 'Fill'
+    $gameRow.AutoSize = $true
+    [void]$gameRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
+    [void]$gameRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+    $combo = New-Object System.Windows.Forms.ComboBox
+    $combo.DropDownStyle = 'DropDownList'
+    $combo.Dock = 'Fill'
+    $browse = New-Object System.Windows.Forms.Button
+    $browse.Text = 'Browse...'
+    $browse.AutoSize = $true
+    $gameRow.Controls.Add($combo, 0, 0)
+    $gameRow.Controls.Add($browse, 1, 0)
+    $layout.Controls.Add($gameRow)
+
+    $checks = New-Object System.Windows.Forms.ListView
+    $checks.View = 'Details'
+    $checks.HeaderStyle = 'None'
+    $checks.FullRowSelect = $true
+    $checks.Dock = 'Fill'
+    $checks.MinimumSize = New-Object System.Drawing.Size(0, 120)
+    [void]$checks.Columns.Add('', 28)
+    [void]$checks.Columns.Add('', 640)
+    $layout.Controls.Add($checks)
+
+    $unpackBox = New-Object System.Windows.Forms.CheckBox
+    $unpackBox.Text = ('Also prepare for HD texture packs (about ' + $UnpackMB + ' MB, 2 minutes; not needed for VR, can be done later)')
+    $unpackBox.AutoSize = $true
+    $unpackBox.Checked = $Unpack.IsPresent
+    $unpackText = $unpackBox.Text
+    $unpackBox.Margin = New-Object System.Windows.Forms.Padding(3, 8, 3, 4)
+    $layout.Controls.Add($unpackBox)
+
+    $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
+    $buttons.AutoSize = $true
+    $buttons.Dock = 'Fill'
+    $installBtn = New-Object System.Windows.Forms.Button
+    $installBtn.Text = 'Install'
+    $installBtn.AutoSize = $true
+    $installBtn.Font = $bold
+    $uninstallBtn = New-Object System.Windows.Forms.Button
+    $uninstallBtn.Text = 'Uninstall'
+    $uninstallBtn.AutoSize = $true
+    $unpackBtn = New-Object System.Windows.Forms.Button
+    $unpackBtn.Text = 'Unpack for texture packs'
+    $unpackBtn.AutoSize = $true
+    $readmeBtn = New-Object System.Windows.Forms.Button
+    $readmeBtn.Text = 'READ ME FIRST'
+    $readmeBtn.AutoSize = $true
+    $closeBtn = New-Object System.Windows.Forms.Button
+    $closeBtn.Text = 'Close'
+    $closeBtn.AutoSize = $true
+    foreach ($b in @($installBtn, $uninstallBtn, $unpackBtn, $readmeBtn, $closeBtn)) { $buttons.Controls.Add($b) }
+    $layout.Controls.Add($buttons)
+
+    $logLabel = New-Object System.Windows.Forms.Label
+    $logLabel.Text = 'What was done:'
+    $logLabel.AutoSize = $true
+    $logLabel.Margin = New-Object System.Windows.Forms.Padding(3, 8, 3, 0)
+    $layout.Controls.Add($logLabel)
+
+    $log = New-Object System.Windows.Forms.TextBox
+    $log.Multiline = $true
+    $log.ReadOnly = $true
+    $log.ScrollBars = 'Vertical'
+    $log.Dock = 'Fill'
+    $log.Font = New-Object System.Drawing.Font('Consolas', 9)
+    $log.MinimumSize = New-Object System.Drawing.Size(0, 100)
+    $layout.Controls.Add($log)
+
+    # Confirmed: the elevated restart's first action was already confirmed
+    # in the window that started it.
+    $state = @{ Blocked = $true; Busy = $false; Confirmed = $AutoRun.IsPresent }
+
+    $currentGame = {
+        if ($combo.SelectedItem) { return [string]$combo.SelectedItem }
+        return ''
     }
-    Move-Item -LiteralPath $d3d9Path -Destination (Join-Path $gameDir $backupName)
-    Write-Host ('Another d3d9.dll (another mod, e.g. ReShade) was in the game folder; kept as ' + $backupName)
-} elseif ($oldManifest.Backup -and (Test-Path -LiteralPath (Join-Path $gameDir $oldManifest.Backup) -PathType Leaf)) {
-    # Reinstall: keep remembering the earlier backup so Uninstall can still restore it.
-    $backupName = $oldManifest.Backup
+
+    $refresh = {
+        $checks.Items.Clear()
+        $g = & $currentGame
+        if (-not $g) {
+            $item = New-Object System.Windows.Forms.ListViewItem($errMark)
+            [void]$item.SubItems.Add('Psychonauts was not found on this PC. Click Browse and choose its folder.')
+            $item.ForeColor = [System.Drawing.Color]::Firebrick
+            [void]$checks.Items.Add($item)
+            $installBtn.Enabled = $false; $uninstallBtn.Enabled = $false; $unpackBtn.Enabled = $false
+            return
+        }
+        $blocked = $false
+        foreach ($c in @(Get-Checks $g $unpackBox.Checked)) {
+            $mark = switch ($c.Level) { 'ok' { $okMark } 'warn' { $warnMark } 'error' { $errMark } default { $infoMark } }
+            $item = New-Object System.Windows.Forms.ListViewItem($mark)
+            [void]$item.SubItems.Add($c.Text)
+            $item.ForeColor = switch ($c.Level) {
+                'ok' { [System.Drawing.Color]::ForestGreen } 'warn' { [System.Drawing.Color]::DarkOrange }
+                'error' { [System.Drawing.Color]::Firebrick } default { [System.Drawing.SystemColors]::WindowText } }
+            [void]$checks.Items.Add($item)
+            if ($c.Level -eq 'error') { $blocked = $true }
+        }
+        $installed = (Read-Manifest $g).Exists -or
+            ((Test-Path -LiteralPath (Join-Path $g 'd3d9.dll') -PathType Leaf) -and (Test-OurDll (Join-Path $g 'd3d9.dll')))
+        $unpackState = Get-UnpackState $g
+        $state.Blocked = $blocked
+        $installBtn.Text = $(if ($installed) { 'Update / repair' } else { 'Install' })
+        $installBtn.Enabled = -not $blocked
+        $uninstallBtn.Enabled = $installed -and -not (Test-Running)
+        $unpackBtn.Visible = $installed -and (Test-AstraInstalled $g) -and $unpackState -ne 'unpacked'
+        $unpackBtn.Enabled = -not (Test-Running)
+        $unpackBox.Enabled = $unpackState -ne 'unpacked'
+        if ($unpackState -eq 'unpacked') { $unpackBox.Checked = $false; $unpackBox.Text = 'HD texture packs: the game''s files are already unpacked.' }
+        else { $unpackBox.Text = $unpackText }
+        $checks.Columns[1].Width = [Math]::Max(200, $checks.ClientSize.Width - 34)
+    }
+
+    $addGame = {
+        param([string]$Dir)
+        $Dir = $Dir.TrimEnd('\')
+        foreach ($i in $combo.Items) { if ([string]$i -eq $Dir) { $combo.SelectedItem = $i; return } }
+        [void]$combo.Items.Add($Dir)
+        $combo.SelectedItem = $Dir
+    }
+
+    $run = {
+        param([string]$Action)
+        $g = & $currentGame
+        if (-not $g -or $state.Busy) { return }
+        if (Test-Running) {
+            [void][System.Windows.Forms.MessageBox]::Show($form, 'The game (Psychonauts.exe) is running. Close it first.', 'Psychonauts VR')
+            & $refresh
+            return
+        }
+        $confirmed = $state.Confirmed
+        $state.Confirmed = $false
+        if ($Action -eq 'install' -and -not $confirmed -and -not (Test-SupportedBuild $g).Ok -and -not $Force) {
+            $r = [System.Windows.Forms.MessageBox]::Show($form, ('This Psychonauts.exe is not the Steam build the mod was tested on. ' +
+                'The mod skips every game patch whose code differs, so VR may run with features missing, or not at all.' +
+                "`r`n`r`nInstall anyway?"), 'Psychonauts VR', 'YesNo', 'Warning')
+            if ($r -ne 'Yes') { return }
+        }
+        if ($Action -eq 'uninstall' -and -not $confirmed) {
+            $r = [System.Windows.Forms.MessageBox]::Show($form, ('Remove the VR mod from ' + $g + '?' +
+                "`r`n`r`nYour saves and settings (psyvr.ini) are kept."), 'Psychonauts VR', 'YesNo', 'Question')
+            if ($r -ne 'Yes') { return }
+        }
+        if (-not (Test-Writable $g)) {
+            if (Test-Admin) { Say ('The game folder is not writable: ' + $g); return }
+            Say 'The game folder needs administrator rights; asking Windows for them...'
+            try {
+                $code = Restart-Elevated $g $Action $unpackBox.Checked
+                Say $(if ($code -eq 0) { 'Done (in the administrator window).' } else { 'The administrator run reported a problem (exit code ' + $code + ').' })
+            } catch { Say 'Administrator rights were not given; nothing was changed.' }
+            & $refresh
+            return
+        }
+        $state.Busy = $true
+        foreach ($b in @($installBtn, $uninstallBtn, $unpackBtn, $browse, $combo)) { $b.Enabled = $false }
+        $form.Cursor = 'WaitCursor'
+        try {
+            if ($Action -eq 'install') { Invoke-Install $g $unpackBox.Checked }
+            elseif ($Action -eq 'uninstall') { Invoke-Uninstall $g }
+            else { [void](Invoke-Unpack $g) }
+        } catch {
+            Say ('ERROR: ' + $_.Exception.Message)
+        } finally {
+            $form.Cursor = 'Default'
+            $state.Busy = $false
+            $browse.Enabled = $true; $combo.Enabled = $true
+            Say ''
+            & $refresh
+        }
+    }
+
+    $browse.Add_Click({
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = 'Choose the Psychonauts folder (the one that contains Psychonauts.exe)'
+        if ($dlg.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        if (-not (Test-GameFolder $dlg.SelectedPath)) {
+            [void][System.Windows.Forms.MessageBox]::Show($form, ('Psychonauts.exe was not found in "' + $dlg.SelectedPath + '".'), 'Psychonauts VR')
+            return
+        }
+        & $addGame $dlg.SelectedPath
+    })
+    $combo.Add_SelectedIndexChanged({ & $refresh })
+    $unpackBox.Add_CheckedChanged({ if (-not $state.Busy) { & $refresh } })
+    $installBtn.Add_Click({ & $run 'install' })
+    $uninstallBtn.Add_Click({ & $run 'uninstall' })
+    $unpackBtn.Add_Click({ & $run 'unpack' })
+    $readmeBtn.Add_Click({
+        $rm = Join-Path $PackageRoot 'READ ME FIRST.txt'
+        if (Test-Path -LiteralPath $rm) { Start-Process -FilePath 'notepad.exe' -ArgumentList ('"' + $rm + '"') }
+    })
+    $closeBtn.Add_Click({ $form.Close() })
+    $form.Add_Activated({ if (-not $state.Busy) { & $refresh } })
+    $form.Add_Resize({ $checks.Columns[1].Width = [Math]::Max(200, $checks.ClientSize.Width - 34) })
+
+    $script:LogBox = $log
+    $form.Add_Shown({
+        Say 'Looking for Psychonauts...'
+        $found = @(Find-GameCandidates)
+        foreach ($c in $found) { [void]$combo.Items.Add($c.Path) }
+        if ($found.Count) {
+            $combo.SelectedIndex = 0
+            foreach ($c in $found) { Say ('  found (' + $c.From + '): ' + $c.Path) }
+            if ($found.Count -gt 1) { Say '  More than one: pick the one you play in the list above.' }
+        } else {
+            Say '  Not found. Click Browse and choose the folder that contains Psychonauts.exe.'
+            & $refresh
+        }
+        Say ''
+        if ($Uninstall) { $form.AcceptButton = $uninstallBtn; $uninstallBtn.Focus() }
+        else { $form.AcceptButton = $installBtn; $installBtn.Focus() }
+        if ($AutoRun) {
+            $action = if ($Uninstall) { 'uninstall' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
+            & $run $action
+        }
+    })
+    [void]$form.ShowDialog()
+    $script:LogBox = $null
 }
 
-Write-Host 'Installing files...'
-$installed = @()
-foreach ($f in $payload) {
-    if ($Protected -contains $f.Name.ToLowerInvariant()) { continue }
-    $dst = Join-Path $gameDir $f.Name
-    Copy-Item -LiteralPath $f.FullName -Destination $dst -Force
-    try { Unblock-File -LiteralPath $dst } catch { }
-    $installed += $f.Name
-    Write-Host ('  ' + $f.Name)
-}
-
-# Optional: the Astralathe part, only where Astralathe is installed.
-$astraInstalled = $false
-$astraSrc = Join-Path $packageRoot 'Optional\PsyVR'
-if ((Test-Path -LiteralPath (Join-Path $gameDir 'ModResource') -PathType Container) -and
-    (Test-Path -LiteralPath $astraSrc -PathType Container)) {
-    $astraDst = Join-Path $gameDir $AstraDir
-    New-Item -ItemType Directory -Force -Path $astraDst | Out-Null
-    Copy-Item -Path (Join-Path $astraSrc '*') -Destination $astraDst -Recurse -Force
-    $astraInstalled = $true
-    Write-Host ('  ' + $AstraDir + ' (Astralathe is installed; optional)')
-}
-
-$version = ''
-$verFile = Join-Path $packageRoot 'VERSION.txt'
-if (Test-Path -LiteralPath $verFile -PathType Leaf) { $version = ([IO.File]::ReadAllText($verFile)).Trim() }
-$lines = @('Psychonauts VR mod - installed files (used by Uninstall.bat)')
-if ($version) { $lines += ('version: ' + $version) } else { $lines += 'version: unknown' }
-$lines += ('date: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
-if ($backupName) { $lines += ('backup: ' + $backupName) }
-if ($astraInstalled) { $lines += 'astralathe: yes' }
-foreach ($n in $installed) { $lines += ('file: ' + $n) }
-Set-Content -LiteralPath (Join-Path $gameDir $ManifestName) -Value $lines -Encoding ASCII
-
-# --------------------------------------------------------------- pre-flight
-Write-Host ''
-Write-Host 'Checking the rest of the set-up:'
-$vk = Join-Path $env:WINDIR 'SysWOW64\vulkan-1.dll'
-if (Test-Path -LiteralPath $vk -PathType Leaf) {
-    Write-Host '  OK       Vulkan (32-bit) is present.'
-} else {
-    Write-Host '  WARNING  32-bit Vulkan (SysWOW64\vulkan-1.dll) was not found. Update your graphics driver.'
-}
-$vdJson = Join-Path $env:ProgramW6432 'Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr-32.json'
-$vdOk = Test-Path -LiteralPath $vdJson -PathType Leaf
-if ($vdOk) {
-    Write-Host '  OK       Virtual Desktop Streamer (32-bit OpenXR) is installed.'
-} else {
-    Write-Host '  WARNING  Virtual Desktop Streamer was not found. Install the Virtual Desktop Streamer'
-    Write-Host '           app on this PC (from the Virtual Desktop website) so the mod has an OpenXR runtime.'
-}
-$active = ''
+# --------------------------------------------------------------------- main
+if ($NoPrompt) { Invoke-TextMode }
 try {
-    $active = [string](Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Khronos\OpenXR\1' -Name 'ActiveRuntime' -ErrorAction Stop).ActiveRuntime
-} catch { }
-if ($active) {
-    if ($active -match 'virtualdesktop') {
-        Write-Host '  OK       The active 32-bit OpenXR runtime is Virtual Desktop.'
-    } else {
-        Write-Host ('  WARNING  Another 32-bit OpenXR runtime is set as active: ' + $active)
-        Write-Host '           The mod will use that one instead of Virtual Desktop. Only Quest 3 over'
-        Write-Host '           Virtual Desktop has been tested so far.'
-    }
+    Show-InstallerWindow
+} catch {
+    # No window possible (no desktop, Forms missing): the text mode.
+    $script:LogBox = $null
+    Write-Host ('(The installer window could not open: ' + $_.Exception.Message + ')')
+    Invoke-TextMode
 }
-if (Test-Path -LiteralPath (Join-Path $gameDir 'ModResource') -PathType Container) {
-    Write-Host '  OK       Astralathe found (optional; not needed to play in VR).'
-} else {
-    Write-Host '  OK       No Astralathe (optional; not needed to play in VR).'
-}
-
-Write-Host ''
-Write-Host 'Installed. How to play:'
-Write-Host '  1. Connect your Quest 3 to this PC with Virtual Desktop.'
-Write-Host '  2. Start Psychonauts from Steam as usual, or run'
-Write-Host '     "Play Psychonauts VR.bat" from the game folder.'
-Write-Host 'Settings are written to psyvr.ini in the game folder on the first run.'
-Write-Host 'To remove the mod, run Uninstall.bat.'
-Wait-Enter
 exit 0

@@ -165,6 +165,14 @@ int main()
     load_config();
     CHECK(config().debug_control_pipe);
 
+    // [debug] show_astralathe_console: default off (the console is hidden)
+    write_ini("[debug]\r\n");
+    load_config();
+    CHECK(!config().debug_astralathe_console);
+    write_ini("[debug]\r\nshow_astralathe_console=1\r\n");
+    load_config();
+    CHECK(config().debug_astralathe_console);
+
 
     // cull_fov_degrees = 0 is meaningful (leave the game's own), not an error
     write_ini("[vr]\r\ncull_fov_degrees=0\r\n");

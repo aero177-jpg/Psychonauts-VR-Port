@@ -28,6 +28,32 @@ namespace psyvr
             }
         }
 
+        // Astralathe (bundled with the mod) opens a console window for its
+        // output at every start ("Astralathe Output"; AllocConsole in its
+        // Startup, no setting turns it off). It only asks something there
+        // before the game's main starts (CobwebDuster's first-run question,
+        // its update check), so by CreateDevice nothing waits on it any more
+        // and it can be hidden; astralathe.log keeps the same text.
+        void hide_astralathe_console()
+        {
+            static bool done = false;
+            if (done)
+                return;
+            done = true;
+            if (!GetModuleHandleW(L"Astralathe.dll"))
+                return;
+            HWND console = GetConsoleWindow();
+            if (!console)
+                return;
+            if (config().debug_astralathe_console)
+            {
+                log("astralathe: its console window is left open ([debug] show_astralathe_console)");
+                return;
+            }
+            ShowWindow(console, SW_HIDE);
+            log("astralathe: its console window hidden (astralathe.log has its output)");
+        }
+
         // One block, once, with everything a bug report needs: the build,
         // the game, what VR came up as (or why not) and the effective
         // settings, after clamping.
@@ -233,6 +259,7 @@ namespace psyvr
             log_present_parameters("created", pPresentationParameters);
         log("CreateDevice: ok, device wrapped");
         game_apply_patches();
+        hide_astralathe_console();
 
         // hDeviceWindow is the one actually presented to; the focus window
         // is only the one D3D listens to for mode changes.

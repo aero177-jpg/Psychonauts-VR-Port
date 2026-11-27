@@ -329,4 +329,8 @@ static const char kDefaultIni[] =
     "; start-up only: a named pipe (\\.\\pipe\\psyvr) takes test commands (ping,\n"
     "; status, shot, drawlog, set, ...; tools\\drive.ps1 Psy-Cmd) while the game runs. For\n"
     "; development. 0 = off.\n"
-    "control_pipe = 0\n";
+    "control_pipe = 0\n"
+    "; start-up only: Astralathe (installed with the mod) opens a console window\n"
+    "; with its messages at every start; the mod hides it once the game is up\n"
+    "; (astralathe.log has the same text). 1 = leave it open.\n"
+    "show_astralathe_console = 0\n";

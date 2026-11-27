@@ -13,7 +13,9 @@ rem   Install.bat, Uninstall.bat, READ ME FIRST.txt, psyvr.sample.ini,
 rem   VERSION.txt, psyvr-package.txt
 rem   installer\psyvr_install.ps1
 rem   Game files\   the files that go beside Psychonauts.exe
-rem   Optional\PsyVR\   the Astralathe part, installed only if Astralathe is
+rem   Optional\PsyVR\   the mod's own part for Astralathe (ModResource\PsyVR)
+rem   Astralathe\   the official Astralathe 2.1.1 release files (tools\astralathe_package.ps1),
+rem                 installed when the game folder has no Astralathe
 rem   Licences\
 rem
 rem Run build.bat and build_dxvk.bat first. It refuses to write into a
@@ -49,7 +51,7 @@ for %%F in ("!DIST!\d3d9.dll" "!DIST!\psyvr_logic.dll" "!DIST!\d3d9_dxvk.dll") d
         exit /b 1
     )
 )
-for %%F in ("release\READ ME FIRST.txt" "release\psyvr.sample.ini" "release\VERSION.txt" "release\Play Psychonauts VR.bat" "release\Play Psychonauts UNMODDED.bat" "release\installer\Install.bat" "release\installer\Uninstall.bat" "release\installer\psyvr_install.ps1" "mod\PsyVR\mod.json") do (
+for %%F in ("release\READ ME FIRST.txt" "release\psyvr.sample.ini" "release\VERSION.txt" "release\Play Psychonauts VR.bat" "release\Play Psychonauts UNMODDED.bat" "release\installer\Install.bat" "release\installer\Uninstall.bat" "release\installer\psyvr_install.ps1" "mod\PsyVR\mod.json" "tools\astralathe_package.ps1" "third_party\astralathe\GPL-3.0.txt" "third_party\astralathe\SOURCE.txt") do (
     if not exist "!ROOT!%%~F" (
         echo ERROR: !ROOT!%%~F is missing.
         exit /b 1
@@ -82,6 +84,16 @@ copy /y "!ROOT!dxvk-psyvr\LICENSE"              "!DEST!\Licences\DXVK-LICENSE.tx
 copy /y "!ROOT!third_party\openxr\LICENSE"      "!DEST!\Licences\OpenXR-SDK-LICENSE.txt" >nul
 copy /y "!ROOT!third_party\imgui\LICENSE.txt"   "!DEST!\Licences\DearImGui-LICENSE.txt" >nul
 
+rem Astralathe (GPL-3.0-or-later): its unmodified release files, its licence
+rem and where its source is (the source archive also goes on the GitHub release).
+powershell -NoProfile -ExecutionPolicy Bypass -File "!ROOT!tools\astralathe_package.ps1" -Dest "!DEST!\Astralathe"
+if errorlevel 1 (
+    echo ERROR: could not put Astralathe into the package.
+    exit /b 1
+)
+copy /y "!ROOT!third_party\astralathe\GPL-3.0.txt" "!DEST!\Licences\Astralathe-GPL-3.0.txt" >nul
+copy /y "!ROOT!third_party\astralathe\SOURCE.txt"  "!DEST!\Licences\Astralathe-SOURCE.txt" >nul
+
 > "!MARK!" echo Psychonauts VR mod package. Safe to overwrite with package.bat.
 
 echo.
@@ -90,7 +102,8 @@ echo   !DEST!
 echo   Install.bat, Uninstall.bat, READ ME FIRST.txt
 echo   installer\psyvr_install.ps1
 echo   Game files\d3d9.dll, psyvr_logic.dll, d3d9_dxvk.dll and the Play ... .bat files
-echo   Optional\PsyVR ^(Astralathe, optional^)
+echo   Optional\PsyVR ^(the mod's part for Astralathe^)
+echo   Astralathe\ ^(Astralathe 2.1.1, installed with the mod^)
 
 if /i "%~2"=="zip" (
     set "ZIP=!DEST!.zip"

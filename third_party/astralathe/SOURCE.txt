@@ -1,0 +1,28 @@
+Astralathe, bundled with the Psychonauts VR mod
+================================================
+
+Astralathe is a plugin for the Steam release of Psychonauts (engine fixes,
+widescreen support, a mod loader) by scrunguscrungus (Jill). It is not part
+of the VR mod and is not changed by it: the VR mod's package carries the
+official release files unmodified, and its installer copies them into the
+game folder when Astralathe is not installed there yet.
+
+Licence: GNU General Public License v3.0 or later (GPL-3.0.txt beside this
+file). Astralathe's own third-party notices (Lua, ThirteenAG's widescreen
+fix, ...) are in thirdpartylegalnotices.txt, which the release includes.
+
+Version:  2.1.1 (released 2025-05-28)
+Project:  https://gitlab.com/scrunguscrungus/astralathe
+Release:  https://gitlab.com/-/project/34250039/uploads/6f9bb111143e042a49c23e0f79bb38df/Astralathe-master-24fbe2d7.zip
+          (Astralathe-2.1.1.zip, 3,150,479 bytes,
+          SHA-256 773C008C5C5B8D4BF87345E7F641AA34BCD6497337BD98CCBD7068C0BD4637BA)
+Source:   https://gitlab.com/scrunguscrungus/astralathe/-/archive/V2.1.1/astralathe-V2.1.1.zip
+          A copy of this source archive is also attached to each GitHub
+          release of the VR mod that includes Astralathe
+          (https://github.com/aero177-jpg/Psychonauts-VR-Port/releases).
+
+Why the VR mod needs it: its screen-effect fix (glow and other effects sized
+for the real resolution), its world-to-screen fix, and its widescreen layout
+(menus, HUD and videos at 4:3 in the middle) are what the VR mod's HUD,
+menu and theatre screens are built around. See docs/findings.md,
+2026-11-27.
