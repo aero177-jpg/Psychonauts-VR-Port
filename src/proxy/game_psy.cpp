@@ -11,8 +11,10 @@
 #include "../vr/god_frame.h"
 #include "../vr/psy_theatre.h"
 #include "../vr/stereo.h"
+#include "../vr/menu_pointer.h"
 #include "logic_host.h"
 #include "hook.h"
+#include <intrin.h>
 #include <xinput.h>
 #include <cmath>
 #include <cwctype>
@@ -21,6 +23,7 @@
 #include <windows.h>
 #include <cstring>
 #include <cstdio>
+#include <cstdarg>
 #include <share.h>
 #include <string>
 #include <vector>
@@ -56,6 +59,19 @@ namespace psyvr
     {
         void god_install();     // god mode's chase camera hook, below
         void detail_install();  // screen-size detail culling correction, below
+        void pointer_install(); // the menu pointer's mouse movement, below
+        void movie_install();   // video playback, for the theatre, below
+        void body_install();    // the first-person body's entity update hook, at the end
+        void swat_frame();      // the swat gesture (melee), at the end
+        void tk_aim_frame();    // telekinesis aimed by hand
+
+        // First person in Raz's body ([controls] first_person_body): chosen in
+        // the view switch (game thread, game_frame); while it is chosen the
+        // chase camera stays in its normal mode (the game draws Raz) and
+        // god_frame puts the eyes in his head (kGodViewBody). g_body_drawn:
+        // the last chase update showed it, so his head is hidden.
+        bool g_body_view = false;
+        volatile LONG g_body_drawn = 0;
 
         // [camera] first_person_stays. The chase update (FUN_004DB540) clears
         // the first-person request (camera + 0x964 bit 1) whenever anything
@@ -262,6 +278,75 @@ namespace psyvr
             log("display: could not write DisplaySettings.ini");
     }
 
+    namespace
+    {
+        bool g_lua_hook_written = false;    // Dart_hooks.lua (with the melee step hook) is in place
+
+        // The game's one Lua 4.0 VM: *(game + 0x9A3C) (its script manager is
+        // game + 0x9A34, the state at + 8). lua_pushstring 0x6AF7B0,
+        // lua_setglobal 0x6AFBF0 (cdecl; docs/findings.md 2026-11-28).
+        bool lua_set_global_string_seh(const char* name, const char* value)
+        {
+            typedef void(__cdecl * PushString)(void*, const char*);
+            typedef void(__cdecl * SetGlobal)(void*, const char*);
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                void* L = game ? *reinterpret_cast<void* const*>(game + 0x9A3C) : nullptr;
+                if (!L)
+                    return false;
+                if (value)
+                    reinterpret_cast<PushString>(0x6AF7B0)(L, value);
+                else
+                    reinterpret_cast<void(__cdecl*)(void*)>(0x6AF5C0)(L);   // lua_pushnil
+                reinterpret_cast<SetGlobal>(0x6AFBF0)(L, name);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // lua_dostring 0x6B0CA0 (cdecl (L, source); 0 = ran). Frame boundary only.
+        bool lua_do_string_seh(const char* source)
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                void* L = game ? *reinterpret_cast<void* const*>(game + 0x9A3C) : nullptr;
+                if (!L)
+                    return false;
+                return reinterpret_cast<int(__cdecl*)(void*, const char*)>(0x6B0CA0)(L, source) == 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // The melee timing log: gesture n happens now. The Lua hooks then log
+        // their events in astralathe.log as ms since this moment (Lua's clock).
+        bool melee_timing_mark(unsigned n)
+        {
+            if (!g_lua_hook_written || !game_is_supported_build())
+                return false;
+            char source[128];
+            sprintf_s(source, "PSYVR_GN = %u if PSYVR_NOW then PSYVR_GT = PSYVR_NOW() end", n);
+            return lua_do_string_seh(source);
+        }
+    }
+
+    bool game_melee_step(char step)
+    {
+        // Game thread: the frame boundary (the game presents from its main
+        // loop), not inside a Lua call.
+        if (!g_lua_hook_written || !game_is_supported_build() || (step && (step < 'a' || step > 'c')))
+            return false;
+        const char value[2] = { step, 0 };
+        return lua_set_global_string_seh("PSYVR_FORCE_MELEE", step ? value : nullptr);
+    }
+
     void game_write_lua_mod(bool vr)
     {
         wchar_t dir[MAX_PATH]{}, path[MAX_PATH]{};
@@ -275,7 +360,7 @@ namespace psyvr
         CreateDirectoryW(path, nullptr);
         swprintf_s(path, L"%s\\Scripts\\Dart_hooks.lua", dir);
         const Config& c = config();
-        char text[2048];
+        char text[8192];
         sprintf_s(text,
             "-- Written by the Psychonauts VR mod (d3d9.dll) at startup from psyvr.ini\r\n"
             "-- [camera]; edits here are overwritten.\r\n"
@@ -283,6 +368,32 @@ namespace psyvr
 
             "PSYVR_CAMERA_SHAKE = %d\r\n"
             "PSYVR_CULL_FOV = %d\r\n"
+            "\r\n"
+            // Melee timing log (astralathe.log): PSYVR_GT is Lua's clock when
+            // the mod saw gesture PSYVR_GN (melee_timing_mark); each event is
+            // logged as ms since then, with Raz's animation completion and the
+            // ghost arm's (DartMeleeHand_hooks.lua). Only within 2 s of a
+            // gesture, unless `always`.
+            "function PSYVR_NOW()\r\n"
+            "\tif clock then\r\n"
+            "\t\treturn clock() * 1000\r\n"
+            "\tend\r\n"
+            "\treturn nil\r\n"
+            "end\r\n"
+            "function PSYVR_MELEE_LOG(what, hand, always)\r\n"
+            "\tlocal now = PSYVR_NOW()\r\n"
+            "\tlocal dt = \"?\"\r\n"
+            "\tif now and PSYVR_GT and now - PSYVR_GT <= 2000 then\r\n"
+            "\t\tdt = tostring(floor(now - PSYVR_GT + 0.5))\r\n"
+            "\telseif not always then\r\n"
+            "\t\treturn\r\n"
+            "\tend\r\n"
+            "\tlocal arm = \"\"\r\n"
+            "\tif hand then\r\n"
+            "\t\tarm = \", arm anim \" .. tostring(GetAnimCompletion(hand))\r\n"
+            "\tend\r\n"
+            "\tGamePrint(\"psyvr: melee #\" .. tostring(PSYVR_GN) .. \" +\" .. dt .. \" ms \" .. what .. \", raz anim \" .. tostring(GetAnimCompletion(Global.player)) .. arm)\r\n"
+            "end\r\n"
             "\r\n"
             "function Dart_hooks(Ob)\r\n"
             "\tlocal onPostBeginLevel_original = Ob.onPostBeginLevel\r\n"
@@ -296,7 +407,55 @@ namespace psyvr
             "\t\t\tif PSYVR_CULL_FOV > 0 then\r\n"
             "\t\t\t\tSetCameraFieldOfView(PSYVR_CULL_FOV)\r\n"
             "\t\t\tend\r\n"
-            "\t\t\tGamePrint(\"psyvr: camera radius \" .. tostring(GetChaseCameraRadius()) .. \", shake \" .. PSYVR_CAMERA_SHAKE)\r\n"
+            "\t\t\tGamePrint(\"psyvr: camera radius \" .. tostring(GetChaseCameraRadius()) .. \", shake \" .. PSYVR_CAMERA_SHAKE .. \", melee timing clock \" .. tostring(clock))\r\n"
+            "\t\tend\r\n"
+            "\tend\r\n"
+            // Melee gestures (game_melee_step): PSYVR_FORCE_MELEE, set by the
+            // mod just before it presses X, picks the combo step of that press
+            // (docs/findings.md 2026-11-28, "Melee combo, read from the
+            // bytecode"). Dart's stateMelee plays self.rCurAttack and then
+            // queues the next step; getMeleeAnim(k) only looks up
+            // animsTable.melee1a/b/c. onMeleePress: outside the Melee state it
+            // sets rCurAttack = getMeleeAnim('A') and enters the state, so
+            // that 'A' answers with the wanted step for this one call; inside
+            // the combo window it plays rCurAttack (or buffers it while the
+            // current chop is under 80 %), so rCurAttack is the wanted step.
+            "\tlocal onMeleePress_original = Ob.onMeleePress\r\n"
+            "\tif onMeleePress_original then\r\n"
+            "\t\tfunction Ob:onMeleePress()\r\n"
+            "\t\t\tlocal step = PSYVR_FORCE_MELEE\r\n"
+            "\t\t\tPSYVR_FORCE_MELEE = nil\r\n"
+            "\t\t\tlocal want = nil\r\n"
+            "\t\t\tif step == \"a\" or step == \"b\" or step == \"c\" then\r\n"
+            "\t\t\t\twant = self:getMeleeAnim(step)\r\n"
+            "\t\t\tend\r\n"
+            "\t\t\tif not want then\r\n"
+            "\t\t\t\treturn %%onMeleePress_original(self)\r\n"
+            "\t\t\tend\r\n"
+            // The log line names the melee animation playing at the press.
+            "\t\t\tlocal playing = \"none\"\r\n"
+            "\t\t\tfor k, n in { a = 1, b = 2, c = 3 } do\r\n"
+            "\t\t\t\tlocal m = self:getMeleeAnim(k)\r\n"
+            "\t\t\t\tif m and IsPlayingAnim(Global.player, m.fileName .. \".jan\") == 1 then\r\n"
+            "\t\t\t\t\tplaying = m.fileName\r\n"
+            "\t\t\t\tend\r\n"
+            "\t\t\tend\r\n"
+            "\t\t\tlocal state = self:getActionState()\r\n"
+            "\t\t\tPSYVR_MELEE_LOG(\"press, step \" .. step .. \" (\" .. want.fileName .. \"), state \" .. tostring(state) .. \", playing \" .. playing, nil, 1)\r\n"
+            "\t\t\tself.rCurAttack = want\r\n"
+            "\t\t\tif state == \"Melee\" then\r\n"
+            "\t\t\t\treturn %%onMeleePress_original(self)\r\n"
+            "\t\t\tend\r\n"
+            "\t\t\tlocal saved = rawget(self, \"getMeleeAnim\")\r\n"
+            "\t\t\tlocal get = self.getMeleeAnim\r\n"
+            "\t\t\trawset(self, \"getMeleeAnim\", function(s, k)\r\n"
+            "\t\t\t\tif k == \"A\" or k == \"a\" then\r\n"
+            "\t\t\t\t\treturn %%want\r\n"
+            "\t\t\t\tend\r\n"
+            "\t\t\t\treturn %%get(s, k)\r\n"
+            "\t\t\tend)\r\n"
+            "\t\t\t%%onMeleePress_original(self)\r\n"
+            "\t\t\trawset(self, \"getMeleeAnim\", saved)\r\n"
             "\t\tend\r\n"
             "\tend\r\n"
             "end\r\n",
@@ -308,8 +467,47 @@ namespace psyvr
         {
             fputs(text, f);
             fclose(f);
+            g_lua_hook_written = true;
             log("camera: PsyVR mod hook written (shake %s, cull fov %.0f deg%s)",
                 c.camera_shake ? "on" : "off", c.cull_fov_degrees, vr ? "" : "; VR off, so not applied");
+        }
+        // The ghost arm (Scripts\global\props\DartMeleeHand.lua): its attack
+        // starts with go(attack); its arm animation's events call
+        // onCreateSwishFX, onPlaySound (the swing sound) and onMeleeSphere;
+        // hitEntity when it hits. Each is logged for the melee timing log.
+        swprintf_s(path, L"%s\\Scripts\\global", dir);
+        CreateDirectoryW(path, nullptr);
+        swprintf_s(path, L"%s\\Scripts\\global\\props", dir);
+        CreateDirectoryW(path, nullptr);
+        swprintf_s(path, L"%s\\Scripts\\global\\props\\DartMeleeHand_hooks.lua", dir);
+        static const char kHandHooks[] =
+            "-- Written by the Psychonauts VR mod (d3d9.dll) at startup: the melee\r\n"
+            "-- timing log (PSYVR_MELEE_LOG, in Dart_hooks.lua); edits here are overwritten.\r\n"
+            "function PSYVR_MELEE_WRAP(Ob, name)\r\n"
+            "\tlocal f = Ob[name]\r\n"
+            "\tif not f then\r\n"
+            "\t\treturn\r\n"
+            "\tend\r\n"
+            "\tlocal n = name\r\n"
+            "\tOb[name] = function(self, a, b, c, d, e, g)\r\n"
+            "\t\tif PSYVR_MELEE_LOG then\r\n"
+            "\t\t\tPSYVR_MELEE_LOG(\"arm \" .. %n .. \" \" .. tostring(a), self)\r\n"
+            "\t\tend\r\n"
+            "\t\treturn %f(self, a, b, c, d, e, g)\r\n"
+            "\tend\r\n"
+            "end\r\n"
+            "\r\n"
+            "function DartMeleeHand_hooks(Ob)\r\n"
+            "\tPSYVR_MELEE_WRAP(Ob, \"go\")\r\n"
+            "\tPSYVR_MELEE_WRAP(Ob, \"onCreateSwishFX\")\r\n"
+            "\tPSYVR_MELEE_WRAP(Ob, \"onPlaySound\")\r\n"
+            "\tPSYVR_MELEE_WRAP(Ob, \"onMeleeSphere\")\r\n"
+            "\tPSYVR_MELEE_WRAP(Ob, \"hitEntity\")\r\n"
+            "end\r\n";
+        if (FILE* f = _wfsopen(path, L"wbN", _SH_DENYWR))
+        {
+            fputs(kHandHooks, f);
+            fclose(f);
         }
     }
 
@@ -329,6 +527,12 @@ namespace psyvr
         }
         god_install();
         detail_install();
+        body_install();
+        if (vr_ready())
+        {
+            pointer_install();
+            movie_install();
+        }
         first_person_patch_check();
     }
 
@@ -459,6 +663,37 @@ namespace psyvr
         // many of the main thread's frames after.
         const unsigned kTheatreAfterLoadingFrames = 5;
 
+        // A prerendered video (Bink, WorkResource\Cutscenes\Prerendered):
+        // FUN_00488D30 (thiscall on GameApp, 7 stack arguments, returns a
+        // bool) opens the file, decodes and presents every frame in its own
+        // loop, and returns when it ends or is skipped (callers 0x4895D6,
+        // 0x489679; Astralathe's MoviesHook at 0x4891EF is inside it). While
+        // it runs, the theatre shows whatever [theatre] mode says.
+        volatile LONG g_movie_playing = 0;
+        typedef bool(__thiscall* PFN_PlayMovie)(void* self, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
+        PFN_PlayMovie g_play_movie = nullptr;
+
+        bool __fastcall play_movie_detour(void* self, void* /*edx*/, DWORD a1, DWORD a2, DWORD a3, DWORD a4,
+                                          DWORD a5, DWORD a6, DWORD a7)
+        {
+            InterlockedIncrement(&g_movie_playing);
+            log("theatre: a video starts");
+            const bool r = g_play_movie(self, a1, a2, a3, a4, a5, a6, a7);
+            InterlockedDecrement(&g_movie_playing);
+            log("theatre: the video ended");
+            return r;
+        }
+
+        void movie_install()
+        {
+            // push ebp; mov ebp, esp; sub esp, 0xBC
+            static const unsigned char kPlayMovieBytes[] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xBC, 0x00, 0x00, 0x00 };
+            if (!g_play_movie)
+                hook_install(reinterpret_cast<void*>(0x488D30), reinterpret_cast<void*>(&play_movie_detour),
+                             reinterpret_cast<void**>(&g_play_movie), kPlayMovieBytes, sizeof(kPlayMovieBytes),
+                             "video playback for the theatre");
+        }
+
         void theatre_frame()
         {
             const Config& c = config();
@@ -486,9 +721,13 @@ namespace psyvr
                 loading_hold = kTheatreAfterLoadingFrames;
             else if (loading_hold)
                 --loading_hold;
-            const bool loading = loading_hold != 0 && c.theatre_mode != 0;
+            // Loading screens and videos are flat pictures: always on the
+            // theatre's screen, whatever the mode (mode 0 left them filling
+            // the view).
+            const bool loading = loading_hold != 0;
+            const bool movie = g_movie_playing != 0;
             const bool want = vr_ready() && stereo_active() &&
-                              (loading || theatre_wanted(c.theatre_mode, cutscene, in_start_menu()));
+                              (loading || movie || theatre_wanted(c.theatre_mode, cutscene, in_start_menu()));
             // Turning it on or off in the settings is immediate.
             static int last_mode = -1;
             const bool mode_changed = last_mode != c.theatre_mode;
@@ -500,15 +739,21 @@ namespace psyvr
                 pending = 0;
                 return;
             }
-            if (!mode_changed && !(want && loader) && ++pending < kTheatreSettleFrames)
+            if (!mode_changed && !(want && (loader || movie)) && ++pending < kTheatreSettleFrames)
                 return;
             pending = 0;
             if (want)
                 InterlockedIncrement(&g_theatre_opens);
             InterlockedExchange(&g_theatre_showing, want ? 1 : 0);
             log("theatre: %s (mode %d, camera type %d, level %s%s)", want ? "open" : "closed", c.theatre_mode, type,
-                game_level_name()[0] ? game_level_name() : "(none)", loading ? ", loading screen" : "");
+                game_level_name()[0] ? game_level_name() : "(none)",
+                loading ? ", loading screen" : movie ? ", video" : "");
         }
+    }
+
+    bool game_loading_screen()
+    {
+        return vr_submit_ready() && GetCurrentThreadId() != vr_submit_thread();
     }
 
     bool game_theatre_showing()
@@ -585,8 +830,8 @@ namespace psyvr
         // S * R_yaw^T * R * S, applied to view-space row vectors as its transpose.
         // Horizon lock applies now. Not while the theatre shows: it shows
         // the game's own framing. [vr] horizon_lock_off_levels: levels that
-        // play better with the game's own camera (the start menu, the Milkman
-        // Conspiracy).
+        // play better with the game's own camera (the start menu, Sasha's Shooting
+        // Gallery, the Milkman Conspiracy).
         bool horizon_lock_applies()
         {
             const int mode = config().horizon_lock;
@@ -1023,6 +1268,23 @@ namespace psyvr
             }
         }
 
+        // Raz's up: the second row of his body matrix. Off world up where a
+        // level has its own gravity (he stands on walls).
+        bool read_raz_up(float out[3])
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                const uintptr_t body = raz ? *reinterpret_cast<const uintptr_t*>(raz + 0x10) : 0;
+                return body && read_vec3(body + 0x20, out);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
         // View reset (a tap of the right stick click, vr_pad.h): pending
         // until this time, taken by the next chase update in the normal
         // chase (not the first-person look, which the tap leaves first).
@@ -1139,6 +1401,8 @@ namespace psyvr
             *first_person = sub == 2;
             if (sub != 0)
                 return kGodViewPlain;
+            if (g_body_view && c.controls.first_person_body)
+                return kGodViewBody;
             return c.god_mode ? kGodViewGod : horizon_lock_applies() ? kGodViewLevel : kGodViewPlain;
         }
 
@@ -1255,7 +1519,11 @@ namespace psyvr
                 // too, so the classic view is behind Raz when it comes back.
                 in.raz_fwd_ok = chase_reset(camera, in.raz_fwd);
             }
-            if (view < 0 || (view == kGodViewGod && !read_raz(in.raz)) || !read_camera_rot(camera, in.cam_rot) ||
+            InterlockedExchange(&g_body_drawn, view == kGodViewBody ? 1 : 0);
+            if (view == kGodViewBody)
+                in.raz_fwd_ok = read_raz_forward(in.raz_fwd);
+            if (view < 0 || ((view == kGodViewGod || view == kGodViewBody) && !read_raz(in.raz)) ||
+                !read_camera_rot(camera, in.cam_rot) ||
                 !read_vec3((uintptr_t)camera + 0x08, in.cam_pos))
             {
                 // Not ours (a cutscene, a scripted camera): the next view
@@ -1269,6 +1537,7 @@ namespace psyvr
             in.view = view;
             in.first_person = first_person;
             in.lock = horizon_lock_applies();
+            in.raz_up_ok = read_raz_up(in.raz_up);
             in.real_dt = real_dt;
             in.dt_ms = dt;
             VrRightStick rs;
@@ -1382,6 +1651,71 @@ namespace psyvr
             return size * tanf(fov * k) / tanf(kDetailRefFovLua * k);
         }
 
+        // The menu pointer (menu_pointer.h). FUN_00405450 (cdecl: float* dx,
+        // float* dy) hands out this frame's mouse movement (0x782F04 /
+        // 0x782F08). The menu cursor update (FUN_005351A0, PCGameApp) calls it
+        // at 0x535213, adds it to the cursor at GameApp + 0x9E58 / + 0x9E5C
+        // (640 x 480 menu units), clamps it, and on a change stores it and
+        // tells the UI menu (0x6530C0), whose widgets highlight the row under
+        // it. While the pointer is on the menu screen, that call is answered
+        // with the move from the cursor to where the pointer is, so the game
+        // does the rest as for a mouse. The other caller (0x533895) is left
+        // alone.
+        // The trigger is the left mouse button. The same cursor update first
+        // runs the input update (0x403660, call at 0x5351BE): it clears the
+        // pressed / released bits of every key (0x405590), then polls the
+        // keyboard and the mouse, whose events go through 0x405470 (cdecl:
+        // int code, bool down; state byte 0x782130 + code: 1 held, 2 pressed,
+        // 4 released). A button event sent from here, after that, lasts the
+        // frame as a real click does. 0x102 = the left button (the confirm,
+        // 0x405DB0(0), tests it). Through the mouse a list (Load, Save) takes
+        // the row under the cursor; pad A took the pad's selected row.
+        typedef void(__cdecl* PFN_MouseDelta)(float* dx, float* dy);
+        PFN_MouseDelta g_mouse_delta = nullptr;
+        void* const kCursorUpdateReturn = reinterpret_cast<void*>(0x535218);
+        typedef void(__cdecl* PFN_KeyEvent)(int code, bool down);
+        const PFN_KeyEvent kKeyEvent = reinterpret_cast<PFN_KeyEvent>(0x405470);
+        const int kMouseLeft = 0x102;
+        bool g_pointer_button = false;      // what we last told the game
+
+        void __cdecl mouse_delta_detour(float* dx, float* dy)
+        {
+            g_mouse_delta(dx, dy);
+            if (_ReturnAddress() != kCursorUpdateReturn || !dx || !dy)
+                return;
+            const bool button = pointer_mouse_down();
+            if (button != g_pointer_button)
+            {
+                g_pointer_button = button;
+                kKeyEvent(kMouseLeft, button);
+            }
+            float tx = 0.0f, ty = 0.0f;
+            if (!pointer_game_target(&tx, &ty))
+                return;
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                if (!game)
+                    return;
+                const float* cursor = reinterpret_cast<const float*>(game + 0x9E58);
+                *dx = tx - cursor[0];
+                *dy = ty - cursor[1];
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        void pointer_install()
+        {
+            // push ebp; mov ebp, esp; mov eax, [ebp + 8]
+            static const unsigned char kMouseDeltaBytes[] = { 0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08 };
+            if (!g_mouse_delta)
+                hook_install(reinterpret_cast<void*>(0x405450), reinterpret_cast<void*>(&mouse_delta_detour),
+                             reinterpret_cast<void**>(&g_mouse_delta), kMouseDeltaBytes, sizeof(kMouseDeltaBytes),
+                             "mouse movement for the menu pointer");
+        }
+
         void detail_install()
         {
             // push ebp; mov ebp, esp; sub esp, 0x44
@@ -1415,10 +1749,22 @@ namespace psyvr
         // game's own, entered and left with a short R3 as a tap does; the
         // eyes glide between them (god_frame.cpp).
         first_person_patch_frame();
+        if (g_body_view && !config().controls.first_person_body)
+        {
+            g_body_view = false;
+            log("view: first person in Raz's body turned off -> classic");
+        }
         if (vr_pad_take_god_toggle())
         {
             const Config& c = config();
-            if (in_first_person())
+            if (g_body_view)
+            {
+                g_body_view = false;
+                if (c.god_mode)
+                    config_save_setting(L"god", L"enabled", L"0");
+                log("view: first person (body) -> classic (right stick held)");
+            }
+            else if (in_first_person())
             {
                 vr_pad_press_r3();
                 if (c.god_mode)
@@ -1428,7 +1774,12 @@ namespace psyvr
             else if (c.god_mode)
             {
                 config_save_setting(L"god", L"enabled", L"0");
-                if (c.controls.first_person_in_cycle)
+                if (c.controls.first_person_in_cycle && c.controls.first_person_body)
+                {
+                    g_body_view = true;
+                    log("view: god mode -> first person in Raz's body (right stick held)");
+                }
+                else if (c.controls.first_person_in_cycle)
                 {
                     vr_pad_press_r3();
                     log("view: god mode -> first person (right stick held)");
@@ -1447,11 +1798,18 @@ namespace psyvr
         // first (the game's R3).
         if (vr_pad_take_view_reset())
         {
+            if (g_body_view)
+            {
+                g_body_view = false;
+                log("view: leaving first person (body) for the reset");
+            }
             if (in_first_person())
                 vr_pad_press_r3();
             g_view_reset_until = GetTickCount64() + 1500;
             log("view: reset asked for (right stick tapped%s)", in_first_person() ? ", leaving first person" : "");
         }
+        swat_frame();
+        tk_aim_frame();
         zoom_frame();
         hold_settings_frame();
         // The VR controllers as the game's pad 0 (vr_pad.h).
@@ -1517,5 +1875,1298 @@ namespace psyvr
     bool game_lock_target(float pos[3], float view[4][4])
     {
         return read_lock_target(pos, view);
+    }
+
+    // --- Raz's skeleton (docs/findings.md, 2026-11-27 "Raz's skeleton") -----
+    //
+    // The player entity *(game + 0x818C) is an EMeshEntity: its mesh instance
+    // (ETriggerA8) at + 0xA8, through + 0x08 when that links to another
+    // (not 0 or -1). The mesh's joints at + 0x54 (count = dword >> 5, data
+    // + 0x5C): one EJoint per skeleton, + 0x00 its info (name at + 0x00),
+    // + 0x08 the root bone, + 0x14 the skeleton's scale. A bone (0xB0 bytes,
+    // one array per skeleton, parents first): + 0x00 skeleton-space matrix,
+    // + 0x40 skinning matrix, + 0x80 local quaternion, + 0x90 local scale,
+    // + 0x9C local offset, + 0xA8 ESkeleton*, + 0xAC index, + 0xAE next
+    // sibling (0xFF none), + 0xAF flags (0x04 has children: the next bone is
+    // the first; 0x10 / 0x20 / 0x40 no-draw / skip / children). ESkeleton:
+    // + 0x00 -> its data (bone count at + 0x08), + 0x04 bone infos (0x60
+    // bytes: + 0x40 rest position, + 0x5C name), + 0x10 the bones.
+    namespace
+    {
+        constexpr unsigned kSkelMaxJoints = 8;
+        constexpr unsigned kSkelMaxBones = 512;
+
+        struct SkelBone
+        {
+            char name[40];
+            unsigned skeleton;      // which joint (skeleton) it belongs to
+            unsigned index;
+            int parent;             // index in the dump, -1 for a root
+            unsigned char flags;
+            float quat[4];
+            float offset[3];
+            float scale[3];
+            float pos[3];           // skeleton space (+ 0x00's translation row)
+            float rest[3];
+            uintptr_t addr;
+        };
+
+        struct SkelDump
+        {
+            uintptr_t raz = 0, mesh = 0, body = 0;
+            float world[16] = {};       // body + 0x10: Raz's world matrix (rows)
+            float mesh_world[16] = {};  // mesh + 0xF0 (a candidate)
+            unsigned joints = 0;
+            struct Joint
+            {
+                char name[40];
+                uintptr_t root, skel;
+                float scale[3];
+                unsigned first, count;
+            } joint[kSkelMaxJoints] = {};
+            unsigned bones = 0;
+            SkelBone bone[kSkelMaxBones];
+        };
+
+        void copy_name(char* out, size_t n, const char* s)
+        {
+            size_t i = 0;
+            if (s)
+                for (; i + 1 < n && s[i] >= 0x20 && s[i] < 0x7F; ++i)
+                    out[i] = s[i];
+            out[i] = 0;
+        }
+
+        uintptr_t raz_mesh_seh(uintptr_t* raz_out)
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                if (raz_out)
+                    *raz_out = raz;
+                uintptr_t mesh = raz ? *reinterpret_cast<const uintptr_t*>(raz + 0xA8) : 0;
+                if (mesh <= 1)
+                    return 0;
+                const uintptr_t link = *reinterpret_cast<const uintptr_t*>(mesh + 0x08);
+                if (link != 0 && link != (uintptr_t)-1)
+                    mesh = link;
+                return mesh;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0;
+            }
+        }
+
+        bool skel_read_seh(SkelDump* d)
+        {
+            __try
+            {
+                d->mesh = raz_mesh_seh(&d->raz);
+                if (!d->mesh)
+                    return false;
+                d->body = *reinterpret_cast<const uintptr_t*>(d->raz + 0x10);
+                if (d->body)
+                    memcpy(d->world, reinterpret_cast<const void*>(d->body + 0x10), 64);
+                memcpy(d->mesh_world, reinterpret_cast<const void*>(d->mesh + 0xF0), 64);
+                const unsigned nj = *reinterpret_cast<const unsigned*>(d->mesh + 0x54) >> 5;
+                const uintptr_t* jdata = *reinterpret_cast<const uintptr_t* const*>(d->mesh + 0x5C);
+                for (unsigned j = 0; j < nj && j < kSkelMaxJoints && jdata; ++j)
+                {
+                    const uintptr_t joint = jdata[j];
+                    SkelDump::Joint& J = d->joint[d->joints++];
+                    const uintptr_t info = *reinterpret_cast<const uintptr_t*>(joint + 0x00);
+                    copy_name(J.name, sizeof(J.name), info ? *reinterpret_cast<const char* const*>(info) : nullptr);
+                    J.root = *reinterpret_cast<const uintptr_t*>(joint + 0x08);
+                    memcpy(J.scale, reinterpret_cast<const void*>(joint + 0x14), 12);
+                    J.first = d->bones;
+                    if (!J.root)
+                        continue;
+                    J.skel = *reinterpret_cast<const uintptr_t*>(J.root + 0xA8);
+                    const uintptr_t data = *reinterpret_cast<const uintptr_t*>(J.skel + 0x00);
+                    const uintptr_t infos = *reinterpret_cast<const uintptr_t*>(J.skel + 0x04);
+                    const uintptr_t bones = *reinterpret_cast<const uintptr_t*>(J.skel + 0x10);
+                    const unsigned count = *reinterpret_cast<const unsigned*>(data + 0x08);
+                    for (unsigned i = 0; i < count && i < 256 && d->bones < kSkelMaxBones; ++i)
+                    {
+                        const uintptr_t b = bones + i * 0xB0;
+                        SkelBone& B = d->bone[d->bones++];
+                        B.addr = b;
+                        B.skeleton = j;
+                        B.index = *reinterpret_cast<const unsigned char*>(b + 0xAC);
+                        B.flags = *reinterpret_cast<const unsigned char*>(b + 0xAF);
+                        B.parent = -1;
+                        memcpy(B.quat, reinterpret_cast<const void*>(b + 0x80), 16);
+                        memcpy(B.scale, reinterpret_cast<const void*>(b + 0x90), 12);
+                        memcpy(B.offset, reinterpret_cast<const void*>(b + 0x9C), 12);
+                        memcpy(B.pos, reinterpret_cast<const void*>(b + 0x30), 12);
+                        memcpy(B.rest, reinterpret_cast<const void*>(infos + i * 0x60 + 0x40), 12);
+                        copy_name(B.name, sizeof(B.name),
+                                  *reinterpret_cast<const char* const*>(infos + i * 0x60 + 0x5C));
+                    }
+                    J.count = d->bones - J.first;
+                    // Parents from the tree links: a bone with children has
+                    // its first child next, then that child's siblings.
+                    for (unsigned i = 0; i < J.count; ++i)
+                    {
+                        if (!(d->bone[J.first + i].flags & 0x04) || i + 1 >= J.count)
+                            continue;
+                        unsigned c = i + 1;
+                        for (unsigned guard = 0; c < J.count && guard < 256; ++guard)
+                        {
+                            d->bone[J.first + c].parent = (int)(J.first + i);
+                            const unsigned char next =
+                                *reinterpret_cast<const unsigned char*>(d->bone[J.first + c].addr + 0xAE);
+                            if (next == 0xFF)
+                                break;
+                            c = next;
+                        }
+                    }
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        std::string sfmt(const char* f, ...)
+        {
+            char buf[512];
+            va_list ap;
+            va_start(ap, f);
+            vsnprintf(buf, sizeof(buf), f, ap);
+            va_end(ap);
+            return buf;
+        }
+    }
+
+    std::string game_skeleton_dump()
+    {
+        static SkelDump d;          // large; game thread only
+        d = SkelDump();
+        if (!skel_read_seh(&d))
+            return "error no readable mesh on Raz";
+        std::string r = "ok";
+        r += sfmt("\nraz %08X mesh %08X body %08X joints %u bones %u", (unsigned)d.raz, (unsigned)d.mesh,
+                  (unsigned)d.body, d.joints, d.bones);
+        for (int k = 0; k < 4; ++k)
+            r += sfmt("\nworld[%d] %9.3f %9.3f %9.3f %9.3f   mesh+F0[%d] %9.3f %9.3f %9.3f %9.3f", k,
+                      d.world[k * 4], d.world[k * 4 + 1], d.world[k * 4 + 2], d.world[k * 4 + 3], k,
+                      d.mesh_world[k * 4], d.mesh_world[k * 4 + 1], d.mesh_world[k * 4 + 2],
+                      d.mesh_world[k * 4 + 3]);
+        for (unsigned j = 0; j < d.joints; ++j)
+        {
+            const SkelDump::Joint& J = d.joint[j];
+            r += sfmt("\njoint %u '%s' root %08X skeleton %08X scale %.3f %.3f %.3f bones %u", j, J.name,
+                      (unsigned)J.root, (unsigned)J.skel, J.scale[0], J.scale[1], J.scale[2], J.count);
+        }
+        for (unsigned i = 0; i < d.bones; ++i)
+        {
+            const SkelBone& B = d.bone[i];
+            int depth = 0;
+            for (int p = B.parent; p >= 0 && depth < 64; p = d.bone[p].parent)
+                ++depth;
+            r += sfmt("\nbone %3u s%u i%3u p%4d f%02X %*s%-24s pos %8.2f %8.2f %8.2f  off %7.2f %7.2f %7.2f"
+                      "  q %6.3f %6.3f %6.3f %6.3f  sc %.2f  rest %7.2f %7.2f %7.2f",
+                      i, B.skeleton, B.index, B.parent, B.flags, depth, "", B.name, B.pos[0], B.pos[1],
+                      B.pos[2], B.offset[0], B.offset[1], B.offset[2], B.quat[0], B.quat[1], B.quat[2],
+                      B.quat[3], B.scale[0], B.rest[0], B.rest[1], B.rest[2]);
+        }
+        return r;
+    }
+
+
+    // --- First-person body (research stage) ---------------------------------
+    //
+    // The entity update FUN_0043D300 (thiscall: entity, float dt) runs an
+    // entity's animation and, last, its head look-at (0x4436F0), which
+    // rebuilds the head's subtree. When it returns for Raz, his bones are
+    // final for the frame; edits made then are what the frame draws, and the
+    // next update starts again from the animation.
+    namespace
+    {
+        typedef void(__fastcall* PFN_EntityUpdate)(char* entity, void* edx, float dt);
+        PFN_EntityUpdate g_entity_update = nullptr;
+
+        volatile LONG g_body_hide_head = 0;
+
+        // Which bones of Raz's mesh the head hide collapses: neckJA_1's
+        // subtree in the body skeleton (neck and head: from inside the head
+        // the neck filled the view looking down) and every bone of the hat skeleton
+        // (hatRoot_1: goggles, hair). Rebuilt when the mesh changes.
+        struct BodyCache
+        {
+            uintptr_t mesh = 0;
+            uintptr_t body_bones = 0;   // the body skeleton's bone array
+            unsigned body_count = 0;
+            int neck = -1;              // neckRoot_1 (top of the spine): where they collapse to
+            bool hide[256] = {};
+            uintptr_t hat_bones = 0;
+            unsigned hat_count = 0;
+            uintptr_t pack_bones = 0;   // the pack skeleton (PackRootJ_1): moves with the body
+            unsigned pack_count = 0;
+            // The arms (body_ik.h), per side (0 left, 1 right): armJA, armJB,
+            // wristJA, handJA, indexJA, pinkyJA; -1 if missing; and
+            // shoulderJA. cls: which move a bone takes, 1 + side * 4 +
+            // (0 upper arm, 1 forearm, 2 hand, 3 shoulder); 0 none.
+            int arm[2][6] = { { -1, -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1, -1 } };
+            int shoulder[2] = { -1, -1 };
+            unsigned char cls[256] = {};
+            // The fingers' bending joints, per side: index, ring, pinky (B, C,
+            // D), thumb (B, C, -1); each joint's bones are it and the rest of
+            // its chain up to the finger's End bone (finger_end).
+            int finger[2][4][3] = {};
+            int finger_end[2][4] = {};
+            // Bones under a wrist (cls hand) that are not handJA or under it:
+            // the wrist segment, a stick out of the glove in hands only.
+            bool wrist_only[256] = {};
+        };
+        BodyCache g_body;
+
+        const char* const kShoulderBones[2] = { "shoulderJALf_1", "shoulderJARt_1" };
+        const char* const kArmBones[2][6] = {
+            { "armJALf_1", "armJBLf_1", "wristJALf_1", "handJALf_2", "indexJALf_2", "pinkyJALf_2" },
+            { "armJARt_1", "armJBRt_1", "wristJARt_1", "handJARt_2", "indexJARt_2", "pinkyJARt_2" },
+        };
+
+        // indexJBRt_2 and so on: finger f's joint j (B, C, D; 3 = its End).
+        void finger_name_match(BodyCache& c, const char* n, int i)
+        {
+            static const char* const kFinger[4] = { "index", "ring", "pinky", "thumb" };
+            static const char* const kSide[2] = { "Lf", "Rt" };
+            static const char kJoint[3] = { 'B', 'C', 'D' };
+            char want[32];
+            for (int s = 0; s < 2; ++s)
+                for (int f = 0; f < 4; ++f)
+                    for (int j = 0; j < 4; ++j)
+                    {
+                        if (j == 3)
+                            sprintf_s(want, "%sJEnd%s_2", kFinger[f], kSide[s]);
+                        else
+                            sprintf_s(want, "%sJ%c%s_2", kFinger[f], kJoint[j], kSide[s]);
+                        if (_stricmp(n, want) != 0)
+                            continue;
+                        if (j == 3)
+                            c.finger_end[s][f] = i;
+                        else if (!(f == 3 && j == 2))
+                            c.finger[s][f][j] = i;
+                    }
+        }
+
+        const char* bone_name_seh(uintptr_t skel, unsigned i)
+        {
+            const uintptr_t infos = *reinterpret_cast<const uintptr_t*>(skel + 0x04);
+            return *reinterpret_cast<const char* const*>(infos + i * 0x60 + 0x5C);
+        }
+
+        bool body_cache_seh(uintptr_t mesh)
+        {
+            __try
+            {
+                BodyCache c;
+                c.mesh = mesh;
+                for (int s = 0; s < 2; ++s)
+                    for (int f = 0; f < 4; ++f)
+                    {
+                        c.finger_end[s][f] = -1;
+                        for (int j = 0; j < 3; ++j)
+                            c.finger[s][f][j] = -1;
+                    }
+                const unsigned nj = *reinterpret_cast<const unsigned*>(mesh + 0x54) >> 5;
+                const uintptr_t* jdata = *reinterpret_cast<const uintptr_t* const*>(mesh + 0x5C);
+                for (unsigned j = 0; j < nj && j < 8 && jdata; ++j)
+                {
+                    const uintptr_t root = *reinterpret_cast<const uintptr_t*>(jdata[j] + 0x08);
+                    if (!root)
+                        continue;
+                    const uintptr_t skel = *reinterpret_cast<const uintptr_t*>(root + 0xA8);
+                    const uintptr_t data = *reinterpret_cast<const uintptr_t*>(skel + 0x00);
+                    const uintptr_t bones = *reinterpret_cast<const uintptr_t*>(skel + 0x10);
+                    const unsigned count = *reinterpret_cast<const unsigned*>(data + 0x08);
+                    if (count == 0 || count > 256)
+                        continue;
+                    const char* root_name = bone_name_seh(skel, 0);
+                    if (_stricmp(root_name, "hatRoot_1") == 0)
+                    {
+                        c.hat_bones = bones;
+                        c.hat_count = count;
+                        continue;
+                    }
+                    if (_stricmp(root_name, "PackRootJ_1") == 0)
+                    {
+                        c.pack_bones = bones;
+                        c.pack_count = count;
+                        continue;
+                    }
+                    int head = -1, neck = -1;
+                    for (unsigned i = 0; i < count; ++i)
+                    {
+                        const char* n = bone_name_seh(skel, i);
+                        if (_stricmp(n, "neckJA_1") == 0)
+                            head = (int)i;
+                        else if (_stricmp(n, "neckRoot_1") == 0)
+                            neck = (int)i;
+                        for (int s = 0; s < 2; ++s)
+                            for (int k = 0; k < 6; ++k)
+                                if (_stricmp(n, kArmBones[s][k]) == 0)
+                                    c.arm[s][k] = (int)i;
+                        for (int s = 0; s < 2; ++s)
+                            if (_stricmp(n, kShoulderBones[s]) == 0)
+                                c.shoulder[s] = (int)i;
+                        finger_name_match(c, n, (int)i);
+                    }
+                    if (head < 0 || neck < 0)
+                        continue;
+                    // Parents from the tree links, then the head's subtree.
+                    int parent[256];
+                    for (unsigned i = 0; i < count; ++i)
+                        parent[i] = -1;
+                    for (unsigned i = 0; i + 1 < count; ++i)
+                    {
+                        if (!(*reinterpret_cast<const unsigned char*>(bones + i * 0xB0 + 0xAF) & 0x04))
+                            continue;
+                        unsigned ch = i + 1;
+                        for (unsigned guard = 0; ch < count && guard < 256; ++guard)
+                        {
+                            parent[ch] = (int)i;
+                            const unsigned char next = *reinterpret_cast<const unsigned char*>(bones + ch * 0xB0 + 0xAE);
+                            if (next == 0xFF)
+                                break;
+                            ch = next;
+                        }
+                    }
+                    for (unsigned i = 0; i < count; ++i)
+                        for (int p = (int)i, guard = 0; p >= 0 && guard < 256; p = parent[p], ++guard)
+                            if (p == head)
+                            {
+                                c.hide[i] = true;
+                                break;
+                            }
+                    // Each bone's arm move: the nearest of wrist, elbow, upper
+                    // arm, shoulder up its parent chain.
+                    for (unsigned i = 0; i < count; ++i)
+                        for (int p = (int)i, guard = 0; p >= 0 && guard < 256 && !c.cls[i]; p = parent[p], ++guard)
+                            for (int s = 0; s < 2; ++s)
+                            {
+                                for (int k = 2; k >= 0; --k)
+                                    if (p == c.arm[s][k])
+                                        c.cls[i] = (unsigned char)(1 + s * 4 + k);
+                                if (p == c.shoulder[s])
+                                    c.cls[i] = (unsigned char)(1 + s * 4 + 3);
+                            }
+                    for (unsigned i = 0; i < count; ++i)
+                    {
+                        if (!c.cls[i] || (c.cls[i] - 1) % 4 != 2)
+                            continue;
+                        const int s = (c.cls[i] - 1) / 4;
+                        bool under_hand = false;
+                        for (int p = (int)i, guard = 0; p >= 0 && guard < 256; p = parent[p], ++guard)
+                            if (p == c.arm[s][3])
+                            {
+                                under_hand = true;
+                                break;
+                            }
+                        c.wrist_only[i] = !under_hand;
+                    }
+                    c.body_bones = bones;
+                    c.body_count = count;
+                    c.neck = neck;
+                }
+                if (!c.body_bones)
+                    return false;
+                g_body = c;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // A skinning matrix (+ 0x40, rows, row vectors) that takes every
+        // vertex to the point p.
+        void collapse_to(uintptr_t bone, const float p[3])
+        {
+            float* m = reinterpret_cast<float*>(bone + 0x40);
+            for (int k = 0; k < 12; ++k)
+                m[k] = 0.0f;
+            m[12] = p[0];
+            m[13] = p[1];
+            m[14] = p[2];
+            m[15] = 1.0f;
+        }
+
+        void body_hide_head_seh()
+        {
+            __try
+            {
+                const BodyCache& c = g_body;
+                float p[3];
+                memcpy(p, reinterpret_cast<const void*>(c.body_bones + c.neck * 0xB0 + 0x30), 12);
+                for (unsigned i = 0; i < c.body_count; ++i)
+                    if (c.hide[i])
+                        collapse_to(c.body_bones + i * 0xB0, p);
+                for (unsigned i = 0; i < c.hat_count; ++i)
+                    collapse_to(c.hat_bones + i * 0xB0, p);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        // The arms' bones and Raz's world matrix into `in` (the controllers
+        // and the seat are added by the caller). False if unreadable.
+        bool body_arms_read_seh(BodyArmsIn* in)
+        {
+            __try
+            {
+                const BodyCache& c = g_body;
+                uintptr_t raz = 0;
+                raz_mesh_seh(&raz);
+                const uintptr_t body = raz ? *reinterpret_cast<const uintptr_t*>(raz + 0x10) : 0;
+                if (!body)
+                    return false;
+                memcpy(in->raz_world.m, reinterpret_cast<const void*>(body + 0x10), 64);
+                for (int s = 0; s < 2; ++s)
+                {
+                    BodyArmIn& a = in->arm[s];
+                    a.ok = true;
+                    for (int k = 0; k < 6; ++k)
+                        a.ok = a.ok && c.arm[s][k] >= 0;
+                    if (!a.ok)
+                        continue;
+                    const uintptr_t b = c.body_bones;
+                    a.shoulder_ok = c.shoulder[s] >= 0;
+                    if (a.shoulder_ok)
+                        memcpy(a.shoulder.m, reinterpret_cast<const void*>(b + c.shoulder[s] * 0xB0), 64);
+                    memcpy(a.upper.m, reinterpret_cast<const void*>(b + c.arm[s][0] * 0xB0), 64);
+                    memcpy(a.fore.m, reinterpret_cast<const void*>(b + c.arm[s][1] * 0xB0), 64);
+                    memcpy(a.wrist.m, reinterpret_cast<const void*>(b + c.arm[s][2] * 0xB0), 64);
+                    memcpy(a.hand_pos, reinterpret_cast<const void*>(b + c.arm[s][3] * 0xB0 + 0x30), 12);
+                    memcpy(a.index_pos, reinterpret_cast<const void*>(b + c.arm[s][4] * 0xB0 + 0x30), 12);
+                    memcpy(a.pinky_pos, reinterpret_cast<const void*>(b + c.arm[s][5] * 0xB0 + 0x30), 12);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // m = m * d, 4x4 row vectors, in place.
+        void mat_mul_into(float* m, const Mat4& d)
+        {
+            float r[16];
+            for (int i = 0; i < 4; ++i)
+                for (int j = 0; j < 4; ++j)
+                    r[i * 4 + j] = m[i * 4 + 0] * d.m[0][j] + m[i * 4 + 1] * d.m[1][j] +
+                                   m[i * 4 + 2] * d.m[2][j] + m[i * 4 + 3] * d.m[3][j];
+            memcpy(m, r, sizeof(r));
+        }
+
+        // Each arm bone's matrices (+ 0x00 skeleton space, + 0x40 skinning)
+        // moved by its arm's answer, for this frame.
+        void body_arms_apply_seh(const BodyArmsOut& out)
+        {
+            __try
+            {
+                const BodyCache& c = g_body;
+                for (unsigned i = 0; i < c.body_count; ++i)
+                {
+                    if (!c.cls[i])
+                        continue;
+                    const int s = (c.cls[i] - 1) / 4, k = (c.cls[i] - 1) % 4;
+                    if (!out.arm[s].ok || (out.arm[s].fold && k == 3))
+                        continue;
+                    if (out.arm[s].fold && k < 2)
+                    {
+                        collapse_to(c.body_bones + i * 0xB0, k == 0 ? out.arm[s].upper_point : out.arm[s].fore_point);
+                        continue;
+                    }
+                    const Mat4& d = k == 0 ? out.arm[s].upper : k == 1 ? out.arm[s].fore
+                                    : k == 2 ? out.arm[s].hand : out.arm[s].shoulder;
+                    float* bone = reinterpret_cast<float*>(c.body_bones + i * 0xB0);
+                    mat_mul_into(bone, d);
+                    mat_mul_into(bone + 16, d);
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        // Hands only: everything of his but the tracked hands folded to the
+        // top of his spine (the arms are folded into their wrists already, so
+        // blended vertices lie on a line between two fold points and draw
+        // nothing). An arm without a tracked hand is folded away whole.
+        // With hide_wrists the wrist segment (wristJA to handJA) is folded
+        // into the hand bone too, so only the glove shows.
+        void body_hide_all_but_hands_seh(const BodyArmsOut& out, bool hide_wrists)
+        {
+            __try
+            {
+                const BodyCache& c = g_body;
+                float p[3];
+                memcpy(p, reinterpret_cast<const void*>(c.body_bones + c.neck * 0xB0 + 0x30), 12);
+                for (unsigned i = 0; i < c.body_count; ++i)
+                {
+                    const int s = c.cls[i] ? (c.cls[i] - 1) / 4 : -1;
+                    const int k = c.cls[i] ? (c.cls[i] - 1) % 4 : -1;
+                    if (s < 0 || k == 3 || !out.arm[s].ok)
+                        collapse_to(c.body_bones + i * 0xB0, p);
+                    else if (hide_wrists && k == 2 && c.wrist_only[i] && c.arm[s][3] >= 0)
+                    {
+                        float h[3];
+                        memcpy(h, reinterpret_cast<const void*>(c.body_bones + c.arm[s][3] * 0xB0 + 0x30), 12);
+                        collapse_to(c.body_bones + i * 0xB0, h);
+                    }
+                }
+                for (unsigned i = 0; i < c.pack_count; ++i)
+                    collapse_to(c.pack_bones + i * 0xB0, p);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        // The fingers curled (a hand following its controller): each bending
+        // joint turns, with the rest of its finger, about its own z axis (the
+        // axis the animation bends them about) through the joint. The index
+        // follows the trigger, the others the grip, the thumb the larger, or
+        // bends back ([body] thumb_up) when it is off the controller;
+        // [body] curl_test forces one amount.
+        const float kCurlDeg[4][3] = {
+            { 70.0f, 80.0f, 60.0f },        // index B, C, D
+            { 70.0f, 80.0f, 60.0f },        // ring
+            { 70.0f, 80.0f, 60.0f },        // pinky
+            { 35.0f, 45.0f, 0.0f },         // thumb B, C
+        };
+
+        void body_fingers_curl_seh(int s)
+        {
+            float trig = 0.0f, grip = 0.0f, thumb = 0.0f;
+            const float test = config().body_curl_test;
+            if (test >= 0.0f)
+                trig = grip = thumb = test;
+            else if (vr_ready() && xr_input_active())
+            {
+                trig = xr_input_trigger(s);
+                grip = xr_input_squeeze(s);
+                thumb = fmaxf(trig, grip);
+                // A thumb off the controller (where the controller can tell:
+                // Touch, Index) straightens past its rest: a thumbs up.
+                const XrControllerKind kind = xr_input_controller(s);
+                if ((kind == XrControllerTouch || kind == XrControllerIndex) && !xr_input_button(s, XrTouchThumb))
+                    thumb = -config().body_thumb_up;
+            }
+            if (trig <= 0.001f && grip <= 0.001f && fabsf(thumb) <= 0.001f)
+                return;
+            __try
+            {
+                const BodyCache& c = g_body;
+                for (int f = 0; f < 4; ++f)
+                {
+                    const int end = c.finger_end[s][f];
+                    const float amount = f == 0 ? trig : f == 3 ? thumb : grip;
+                    if (end < 0 || fabsf(amount) <= 0.001f)
+                        continue;
+                    for (int j = 0; j < 3; ++j)
+                    {
+                        const int b = c.finger[s][f][j];
+                        if (b < 0 || b > end || kCurlDeg[f][j] == 0.0f)
+                            continue;
+                        const float* m = reinterpret_cast<const float*>(c.body_bones + b * 0xB0);
+                        const float axis[3] = { m[8], m[9], m[10] };
+                        const float l = sqrtf(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+                        if (!(l > 1e-5f))
+                            continue;
+                        const float a = amount * kCurlDeg[f][j] * 0.01745329f / l;
+                        const float rv[3] = { axis[0] * a, axis[1] * a, axis[2] * a };
+                        const Mat4 turn = translation(-m[12], -m[13], -m[14]) * rotation_from_vector(rv) *
+                                          translation(m[12], m[13], m[14]);
+                        // The chain's bones are consecutive: b .. end.
+                        for (int k = b; k <= end; ++k)
+                        {
+                            float* bone = reinterpret_cast<float*>(c.body_bones + k * 0xB0);
+                            mat_mul_into(bone, turn);
+                            mat_mul_into(bone + 16, turn);
+                        }
+                    }
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        // The drawn body under the head (body_ik.h body_pose): every bone of
+        // the body and pack skeletons moved, + 0x00 and + 0x40.
+        void body_move_apply_seh(const Mat4& move)
+        {
+            __try
+            {
+                const BodyCache& c = g_body;
+                for (unsigned i = 0; i < c.body_count; ++i)
+                {
+                    float* bone = reinterpret_cast<float*>(c.body_bones + i * 0xB0);
+                    mat_mul_into(bone, move);
+                    mat_mul_into(bone + 16, move);
+                }
+                for (unsigned i = 0; i < c.pack_count; ++i)
+                {
+                    float* bone = reinterpret_cast<float*>(c.pack_bones + i * 0xB0);
+                    mat_mul_into(bone, move);
+                    mat_mul_into(bone + 16, move);
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        bool raz_world_seh(Mat4* out)
+        {
+            __try
+            {
+                uintptr_t raz = 0;
+                raz_mesh_seh(&raz);
+                const uintptr_t body = raz ? *reinterpret_cast<const uintptr_t*>(raz + 0x10) : 0;
+                if (!body)
+                    return false;
+                memcpy(out->m, reinterpret_cast<const void*>(body + 0x10), 64);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        void body_pose_frame(bool restart)
+        {
+            static LARGE_INTEGER freq{}, last{};
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            if (!freq.QuadPart)
+                QueryPerformanceFrequency(&freq);
+            const float dt = last.QuadPart ? (float)(now.QuadPart - last.QuadPart) / (float)freq.QuadPart : 0.0f;
+            last = now;
+            BodyPoseIn in{};
+            BodyPoseOut out{};
+            if (!g_out.seat || !raz_world_seh(&in.raz_world))
+                return;
+            memcpy(in.seat_pos, g_out.pos, sizeof(in.seat_pos));
+            memcpy(in.seat_rot, g_out.rot, sizeof(in.seat_rot));
+            in.seat_scale = g_out.scale;
+            in.units_per_metre = config().world_scale;
+            in.head_ok = vr_head_in_room_metres(&in.head_room);
+            in.restart = restart;
+            in.dt = dt > 0.0f && dt < 0.25f ? dt : 0.0f;
+            memcpy(in.grav, g_seat.grav, sizeof(in.grav));
+            if (logic_body_pose(in, out) && out.ok)
+                body_move_apply_seh(out.move);
+        }
+
+        // The arms to the controllers (body_ik.h), in the body view.
+        void body_arms_frame()
+        {
+            static BodyArmsIn in;
+            static BodyArmsOut out;
+            memset(&in, 0, sizeof(in));
+            if (!g_out.seat || !body_arms_read_seh(&in))
+                return;
+            memcpy(in.seat_pos, g_out.pos, sizeof(in.seat_pos));
+            memcpy(in.seat_rot, g_out.rot, sizeof(in.seat_rot));
+            in.seat_scale = g_out.scale;
+            in.units_per_metre = config().world_scale;
+            in.mode = config().body_arms;
+            in.hand_scale = config().body_hand_scale;
+            for (int s = 0; s < 2; ++s)
+                in.arm[s].hand_ok = vr_hand_in_room_metres(s, &in.arm[s].hand_room);
+            if (!logic_body_arms(in, out))
+                return;
+            body_arms_apply_seh(out);
+            if (config().body_finger_curl)
+                for (int s = 0; s < 2; ++s)
+                    if (out.arm[s].ok)
+                        body_fingers_curl_seh(s);
+            if (in.mode == 1)
+                body_hide_all_but_hands_seh(out, config().body_hide_wrists);
+        }
+
+        // The camera the game draws with is the chase camera (type 2) in its
+        // normal mode (+0x908 = 0): not a cutscene's or the first-person look.
+        bool chase_camera_normal_seh()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const char* cam = game ? *reinterpret_cast<char* const*>(game + 0x8C98) : nullptr;
+                return cam && *reinterpret_cast<const int*>(cam) == 2 && *reinterpret_cast<const int*>(cam + 0x908) == 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        void __fastcall entity_update_detour(char* entity, void* edx, float dt)
+        {
+            g_entity_update(entity, edx, dt);
+            uintptr_t raz = 0;
+            const uintptr_t mesh = raz_mesh_seh(&raz);
+            if (!mesh || reinterpret_cast<uintptr_t>(entity) != raz)
+                return;
+            if (g_body.mesh != mesh && !body_cache_seh(mesh))
+                return;
+            const bool body_view = g_body_drawn && chase_camera_normal_seh();
+            static bool was_body_view = false;
+            if (body_view)
+            {
+                body_pose_frame(!was_body_view);
+                if (config().body_arms)
+                    body_arms_frame();
+            }
+            was_body_view = body_view;
+            if (g_body_hide_head || body_view)
+                body_hide_head_seh();
+        }
+
+        void body_install()
+        {
+            // push ebp; mov ebp, esp; sub esp, 0x50
+            static const unsigned char kEntityUpdateBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x50 };
+            if (!g_entity_update)
+                hook_install(reinterpret_cast<void*>(0x43D300), reinterpret_cast<void*>(&entity_update_detour),
+                             reinterpret_cast<void**>(&g_entity_update), kEntityUpdateBytes,
+                             sizeof(kEntityUpdateBytes), "entity update (first-person body)");
+        }
+    }
+
+    namespace
+    {
+        bool peek_seh(uintptr_t addr, unsigned* out, unsigned count)
+        {
+            __try
+            {
+                memcpy(out, reinterpret_cast<const void*>(addr), count * 4);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        bool poke_seh(uintptr_t addr, unsigned value)
+        {
+            __try
+            {
+                *reinterpret_cast<unsigned*>(addr) = value;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // An address: hex, or `raz` / `mesh` (Raz's entity, his mesh
+        // instance) plus a hex offset (`raz+6c`).
+        uintptr_t resolve_address(const char* s)
+        {
+            uintptr_t raz = 0;
+            uintptr_t base = 0;
+            const char* rest = s;
+            if (_strnicmp(s, "raz", 3) == 0)
+            {
+                raz_mesh_seh(&raz);
+                base = raz;
+                rest = s + 3;
+            }
+            else if (_strnicmp(s, "mesh", 4) == 0)
+            {
+                base = raz_mesh_seh(&raz);
+                rest = s + 4;
+            }
+            if (base && !*rest)
+                return base;
+            if (base && *rest == '+')
+                return base + strtoul(rest + 1, nullptr, 16);
+            return base ? 0 : strtoul(s, nullptr, 16);
+        }
+    }
+
+    std::string game_peek(const char* where, unsigned count)
+    {
+        const uintptr_t addr = resolve_address(where);
+        if (!addr || count == 0 || count > 1024)
+            return "error usage: peek <hex address | raz[+off] | mesh[+off]> <dwords, 1..1024>";
+        static unsigned buf[1024];
+        if (!peek_seh(addr, buf, count))
+            return "error unreadable";
+        std::string r = sfmt("ok %08X", (unsigned)addr);
+        for (unsigned i = 0; i < count; ++i)
+        {
+            if (i % 4 == 0)
+                r += sfmt("\n+%03X", i * 4);
+            float f;
+            memcpy(&f, &buf[i], 4);
+            r += sfmt("  %08X %11.4g", buf[i], f);
+        }
+        return r;
+    }
+
+    std::string game_poke(const char* where, unsigned value)
+    {
+        const uintptr_t addr = resolve_address(where);
+        if (!addr)
+            return "error usage: poke <address> <hex dword>";
+        return poke_seh(addr, value) ? sfmt("ok %08X = %08X", (unsigned)addr, value) : "error unwritable";
+    }
+
+    std::string game_body_command(const char* key, float value)
+    {
+        if (_stricmp(key, "hide") == 0)
+        {
+            InterlockedExchange(&g_body_hide_head, value != 0.0f ? 1 : 0);
+            return sfmt("ok\nhide %d (body skeleton %u bones, %u hat bones, neck %d)", value != 0.0f ? 1 : 0,
+                        g_body.body_count, g_body.hat_count, g_body.neck);
+        }
+        return "error usage: fpbody hide 0|1";
+    }
+
+    // --- Melee gestures: swats and a push press X (melee) --------------------
+    // Right hand swung inward: the combo's first step (right chop); left hand
+    // swung inward: the second (left chop); both hands pushed forward: the
+    // third (two-hand push, Crane.jan). Which step plays is the game's Lua
+    // (Dart's stateMelee plays self.rCurAttack and queues the next one);
+    // melee_force_step asks it for the gesture's step (game_melee_step and
+    // the onMeleePress wrap in Dart_hooks.lua).
+    namespace
+    {
+        SwatDebug g_swat{};
+        ULONGLONG g_melee_clear_at = 0;     // when a forced step not taken is taken back
+
+        // Gesture n: marks the timing log's moment, forces the step (when on)
+        // and presses X; true if the step was set.
+        bool melee_press(char step, unsigned n)
+        {
+            const Config& c = config();
+            melee_timing_mark(n);
+            const bool forced = c.melee_force_step && game_melee_step(step);
+            if (forced)
+                g_melee_clear_at = GetTickCount64() + (ULONGLONG)(c.swat_press * 1000.0f) + 400;
+            vr_pad_press_buttons(XINPUT_GAMEPAD_X, (unsigned)(c.swat_press * 1000.0f));
+            return forced;
+        }
+
+        struct HandTrack
+        {
+            float last[3] = {};
+            float vel[3] = {};
+            bool have = false;
+            void reset()
+            {
+                have = false;
+                vel[0] = vel[1] = vel[2] = 0.0f;
+            }
+            void update(const float p[3], float dt)
+            {
+                if (have)
+                    for (int k = 0; k < 3; ++k)
+                        vel[k] += ((p[k] - last[k]) / dt - vel[k]) * 0.6f;
+                memcpy(last, p, sizeof(last));
+                have = true;
+            }
+        };
+
+        // A velocity's speed along a level direction (dx, dz) and its angle
+        // from it (degrees).
+        void along_level(const float v[3], float dx, float dz, float* speed, float* angle)
+        {
+            const float s = v[0] * dx + v[2] * dz;
+            const float n = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            *speed = s;
+            *angle = n > 1e-3f ? acosf(fminf(fmaxf(s / n, -1.0f), 1.0f)) * 57.29578f : 90.0f;
+        }
+
+        void swat_frame()
+        {
+            static HandTrack hands[2];
+            static LARGE_INTEGER freq{}, last_t{};
+            static ULONGLONG ready_at = 0;
+            const Config& c = config();
+            // A forced step the game did not take (X was ignored: Raz busy,
+            // in a menu) must not carry over to the player's own X press.
+            if (g_melee_clear_at && GetTickCount64() >= g_melee_clear_at)
+            {
+                g_melee_clear_at = 0;
+                game_melee_step(0);
+            }
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            if (!freq.QuadPart)
+                QueryPerformanceFrequency(&freq);
+            const float dt = last_t.QuadPart ? (float)(now.QuadPart - last_t.QuadPart) / (float)freq.QuadPart : 0.0f;
+            last_t = now;
+            Mat4 hand[2], head;
+            bool tracked[2] = {};
+            const bool on = (c.swat_melee || c.swat_left || c.push_melee) && g_body_view && g_body_drawn &&
+                            vr_head_in_room_metres(&head);
+            for (int s = 0; s < 2; ++s)
+                tracked[s] = on && vr_hand_in_room_metres(s, &hand[s]);
+            g_swat.active = tracked[0] || tracked[1];
+            if (!g_swat.active || !(dt > 0.0f && dt < 0.1f))
+            {
+                hands[0].reset();
+                hands[1].reset();
+                g_swat.inward_now = g_swat.angle_now = g_swat.left_now = g_swat.push_now = 0.0f;
+                return;
+            }
+            // Room metres: x right, y up, z forward (left-handed). Each
+            // hand's velocity, lightly smoothed (two or three frames).
+            for (int s = 0; s < 2; ++s)
+                if (tracked[s])
+                    hands[s].update(hand[s].m[3], dt);
+                else
+                    hands[s].reset();
+            // The head's level forward (fx, fz); its left is (-fz, fx).
+            float fx = head.m[2][0], fz = head.m[2][2];
+            const float fl = sqrtf(fx * fx + fz * fz);
+            if (fl < 1e-4f)
+                return;
+            fx /= fl;
+            fz /= fl;
+            float r_in = 0, r_ang = 90, l_in = 0, l_ang = 90, rp = 0, rp_ang = 90, lp = 0, lp_ang = 90;
+            if (hands[1].have)
+            {
+                along_level(hands[1].vel, -fz, fx, &r_in, &r_ang);     // right hand toward the left
+                along_level(hands[1].vel, fx, fz, &rp, &rp_ang);
+            }
+            if (hands[0].have)
+            {
+                along_level(hands[0].vel, fz, -fx, &l_in, &l_ang);     // left hand toward the right
+                along_level(hands[0].vel, fx, fz, &lp, &lp_ang);
+            }
+            // A push: both hands forward, the slower of the two counts.
+            const bool both = hands[0].have && hands[1].have;
+            const float push = both ? fminf(rp, lp) : 0.0f;
+            const float push_ang = fmaxf(rp_ang, lp_ang);
+            const float decay = expf(-dt / 1.5f);
+            g_swat.inward_now = r_in;
+            g_swat.angle_now = r_ang;
+            g_swat.inward_peak = fmaxf(r_in, g_swat.inward_peak * decay);
+            g_swat.left_now = l_in;
+            g_swat.left_peak = fmaxf(l_in, g_swat.left_peak * decay);
+            g_swat.push_now = push;
+            g_swat.push_peak = fmaxf(push, g_swat.push_peak * decay);
+            // Melee timing log: each gesture's speed (0 right swat, 1 left
+            // swat, 2 push) since it last rose past kOnset (the motion's
+            // start), and after a trigger its peak and its end.
+            const float kOnset = 0.5f;
+            const float meas[3] = { r_in, l_in, push };
+            static double onset[3] = { -1.0, -1.0, -1.0 };
+            static struct { int k = -1; unsigned n = 0; double t = 0, peak_t = 0; float peak = 0; } follow;
+            const double tms = (double)now.QuadPart * 1000.0 / (double)freq.QuadPart;
+            for (int k = 0; k < 3; ++k)
+                if (meas[k] <= kOnset)
+                    onset[k] = -1.0;
+                else if (onset[k] < 0.0)
+                    onset[k] = tms;
+            if (follow.k >= 0)
+            {
+                const float v = meas[follow.k];
+                if (v > follow.peak)
+                {
+                    follow.peak = v;
+                    follow.peak_t = tms;
+                }
+                if (v <= kOnset || tms - follow.t > 800.0)
+                {
+                    log("body: melee #%u motion: peak %.2f m/s %+.0f ms from the trigger, %s %+.0f ms", follow.n,
+                        follow.peak, follow.peak_t - follow.t, v <= kOnset ? "ended (under 0.5 m/s)" : "still moving at",
+                        tms - follow.t);
+                    follow.k = -1;
+                }
+            }
+            const ULONGLONG t = GetTickCount64();
+            if (t < ready_at)
+                return;
+            char step = 0;
+            float speed = 0.0f;
+            const char* what = "";
+            int buzz = 1;
+            if (c.push_melee && both && push > c.push_speed && push_ang <= c.swat_cone)
+            {
+                step = 'c';
+                speed = push;
+                what = "push";
+                buzz = 2;
+            }
+            else if (c.swat_melee && hands[1].have && r_in > c.swat_speed && r_ang <= c.swat_cone)
+            {
+                step = 'a';
+                speed = r_in;
+                what = "right swat";
+            }
+            else if (c.swat_left && hands[0].have && l_in > c.swat_speed && l_ang <= c.swat_cone)
+            {
+                step = 'b';
+                speed = l_in;
+                what = "left swat";
+                buzz = 0;
+            }
+            if (!step)
+                return;
+            const unsigned n = ++g_swat.count;
+            const bool forced = melee_press(step, n);
+            ready_at = t + (ULONGLONG)(c.swat_cooldown * 1000.0f);
+            g_swat.last_speed = speed;
+            g_swat.last_step = step;
+            const int k = step - 'a';
+            char hands_text[48] = "";
+            if (step == 'c')
+                sprintf_s(hands_text, " (left %.2f, right %.2f)", lp, rp);
+            log("body: melee #%u %s %.2f m/s%s -> X (melee%s%c); motion began %.0f ms before, frame %.1f ms", n, what,
+                speed, hands_text, forced ? ", step " : "", forced ? step : ' ', onset[k] >= 0.0 ? tms - onset[k] : 0.0,
+                dt * 1000.0f);
+            follow.k = k;
+            follow.n = n;
+            follow.t = tms;
+            follow.peak = speed;
+            follow.peak_t = tms;
+            if (vr_ready())
+            {
+                if (buzz != 0)
+                    xr_input_haptic(1, 0.05f, 0.0f, 0.5f);
+                if (buzz != 1)
+                    xr_input_haptic(0, 0.05f, 0.0f, 0.5f);
+            }
+        }
+    }
+
+    std::string game_melee_command(const char* step)
+    {
+        // Control pipe (tests): what a gesture does, without the hands.
+        if (!step || strlen(step) != 1 || step[0] < 'a' || step[0] > 'c')
+            return "error usage: melee a|b|c";
+        const unsigned n = ++g_swat.count;
+        const bool forced = melee_press(step[0], n);
+        log("body: melee #%u control -> X (melee%s%c)", n, forced ? ", step " : "", forced ? step[0] : ' ');
+        return forced ? "ok forced" : "ok not forced (no Lua hook or melee_force_step off)";
+    }
+
+    SwatDebug game_swat_debug()
+    {
+        return g_swat;
+    }
+
+    // --- Telekinesis aimed by hand ([body] tk_*) ------------------------------
+    // The player's telekinesis claw (an ETelekinesisEntity, vtable 0x7139D4):
+    // *(controls + 0x230 + 4 * *(controls + 0x240)), controls = *(game +
+    // 0x8240), as the power's button handler 0x4C15A0 finds it. Its state at
+    // + 0x110 (set by 0x5FB620: 0 idle, 1 reaching, 3 closing on, 4
+    // TKAttachJoint, 6 holding: a player's grab logs 3 then 6 about 0.17 s
+    // later and stays there while held; 8 throwing) and the held entity at
+    // + 0x11C (set by the grab 0x5FF890). While held the game aims the throw
+    // with the left stick.
+    namespace
+    {
+        TkAimDebug g_tk{};
+
+        bool tk_claw_seh(int* state, unsigned* held)
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                if (!game)
+                    return false;
+                const uintptr_t ctl = *reinterpret_cast<const uintptr_t*>(game + 0x8240);
+                if (!ctl)
+                    return false;
+                const unsigned idx = *reinterpret_cast<const unsigned*>(ctl + 0x240);
+                if (idx > 3)
+                    return false;
+                const uintptr_t claw = *reinterpret_cast<const uintptr_t*>(ctl + 0x230 + 4 * idx);
+                if (!claw)
+                    return false;
+                *state = *reinterpret_cast<const int*>(claw + 0x110);
+                *held = *reinterpret_cast<const unsigned*>(claw + 0x11C);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        float tk_axis(float d, float dead, float range)
+        {
+            const float a = fabsf(d) - dead;
+            if (a <= 0.0f)
+                return 0.0f;
+            const float v = range > dead ? a / (range - dead) : 1.0f;
+            return d < 0.0f ? -fminf(v, 1.0f) : fminf(v, 1.0f);
+        }
+
+        // The aim while holding: there is no stored aim angle or distance.
+        // The aim point is the claw itself: its node position (*(claw + 0x10)
+        // + 0x40) relative to Raz's, moved each frame by the left stick as a
+        // rate (0x562640 reads it, 0x600EB0 / 0x6024A0 integrate
+        // dir * dt * magnitude * speed, the stick turned into the camera's
+        // frame), its distance capped at claw + 0x16C (min + 0x168, from
+        // TK_Min_Distance / TK_Max_Distance); the arc is worked out from it
+        // every frame. So the hand gives a wanted aim point and the stick is
+        // pushed toward it (a proportional servo), not set from the hand.
+        struct TkWorld
+        {
+            float claw[3], raz[3];
+            float min_dist, max_dist;
+            float cam_right[2], cam_fwd[2];     // level (x, z), unit
+        };
+
+        bool level_unit(float x, float z, float out[2])
+        {
+            const float l = sqrtf(x * x + z * z);
+            if (!(l > 1e-4f))
+                return false;
+            out[0] = x / l;
+            out[1] = z / l;
+            return true;
+        }
+
+        bool tk_world_seh(TkWorld* w)
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                if (!game)
+                    return false;
+                const uintptr_t ctl = *reinterpret_cast<const uintptr_t*>(game + 0x8240);
+                const unsigned idx = ctl ? *reinterpret_cast<const unsigned*>(ctl + 0x240) : 99;
+                if (idx > 3)
+                    return false;
+                const uintptr_t claw = *reinterpret_cast<const uintptr_t*>(ctl + 0x230 + 4 * idx);
+                const uintptr_t raz = *reinterpret_cast<const uintptr_t*>(game + 0x818C);
+                const uintptr_t cam = *reinterpret_cast<const uintptr_t*>(game + 0x8C98);
+                if (!claw || !raz || !cam)
+                    return false;
+                const uintptr_t cn = *reinterpret_cast<const uintptr_t*>(claw + 0x10);
+                const uintptr_t rn = *reinterpret_cast<const uintptr_t*>(raz + 0x10);
+                if (!cn || !rn)
+                    return false;
+                memcpy(w->claw, reinterpret_cast<const void*>(cn + 0x40), 12);
+                memcpy(w->raz, reinterpret_cast<const void*>(rn + 0x40), 12);
+                w->min_dist = *reinterpret_cast<const float*>(claw + 0x168);
+                w->max_dist = *reinterpret_cast<const float*>(claw + 0x16C);
+                // The view matrix (+ 0x50, rows, row vectors): the camera's
+                // right and forward in the world are its columns 0 and 2.
+                const float* v = reinterpret_cast<const float*>(cam + 0x50);
+                return level_unit(v[0], v[8], w->cam_right) && level_unit(v[2], v[10], w->cam_fwd);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        void tk_aim_frame()
+        {
+            static bool have_centre = false;
+            static float centre[3] = {};
+            static float right_x = 1.0f, right_z = 0.0f;   // the head's level right at the grab (room)
+            static float aim_fwd[2] = { 0.0f, 1.0f };        // the camera's level forward and right at the grab (world)
+            static float aim_right[2] = { 1.0f, 0.0f };
+            const Config& c = config();
+            int state = 0;
+            unsigned held = 0;
+            const bool claw = tk_claw_seh(&state, &held);
+            g_tk.state = claw ? state : -1;
+            g_tk.holding = claw && (state == 3 || state == 4 || state == 6);
+            Mat4 hand, head;
+            TkWorld w{};
+            const bool body = c.tk_hand_aim && g_body_view && g_body_drawn;
+            g_tk.active = body && g_tk.holding && vr_hand_in_room_metres(1, &hand) &&
+                          vr_head_in_room_metres(&head) && tk_world_seh(&w);
+            if (!g_tk.active)
+            {
+                if (have_centre)
+                    log("body: telekinesis hand aim ends (state %d)", g_tk.state);
+                have_centre = false;
+                g_tk.x = g_tk.y = 0.0f;
+                return;
+            }
+            // Room metres: x right, y up, z forward. The centre, the
+            // sideways direction and the world's "ahead" are taken at the grab.
+            const float* p = hand.m[3];
+            if (!have_centre)
+            {
+                memcpy(centre, p, sizeof(centre));
+                float fx = head.m[2][0], fz = head.m[2][2];
+                const float fl = sqrtf(fx * fx + fz * fz);
+                if (fl > 1e-4f)
+                {
+                    right_x = fz / fl;
+                    right_z = -fx / fl;
+                }
+                memcpy(aim_fwd, w.cam_fwd, sizeof(aim_fwd));
+                memcpy(aim_right, w.cam_right, sizeof(aim_right));
+                have_centre = true;
+                log("body: telekinesis hand aim starts (state %d, held %08X, distance %.0f .. %.0f)", state, held,
+                    w.min_dist, w.max_dist);
+            }
+            // The hand's offset (sideways, up) as an absolute aim: its
+            // direction is the aim's direction round Raz (up = ahead, as at
+            // the grab), its length past the deadzone the distance, the full
+            // tk_aim_range reaching the claw's maximum.
+            const float dx = p[0] - centre[0], dy = p[1] - centre[1], dz = p[2] - centre[2];
+            const float side = dx * right_x + dz * right_z;
+            const float up = dy * (c.tk_aim_invert_y ? -1.0f : 1.0f);
+            const float r = sqrtf(side * side + up * up);
+            g_tk.x = g_tk.y = 0.0f;
+            if (r <= c.tk_aim_deadzone)
+            {
+                vr_pad_aim_left_stick(0.0f, 0.0f);      // hold the aim where it is
+                return;
+            }
+            const float max_d = w.max_dist > 1.0f && w.max_dist < 100000.0f ? w.max_dist : 1500.0f;
+            const float span = c.tk_aim_range > c.tk_aim_deadzone ? c.tk_aim_range - c.tk_aim_deadzone : 0.01f;
+            const float dist = fminf((r - c.tk_aim_deadzone) / span, 1.0f) * max_d;
+            const float ux = side / r, uy = up / r;
+            // Ahead and right in the world: the camera's at the grab.
+            const float ax = aim_fwd[0], az = aim_fwd[1];
+            const float rx = aim_right[0], rz = aim_right[1];
+            const float want_x = (rx * ux + ax * uy) * dist;
+            const float want_z = (rz * ux + az * uy) * dist;
+            // The error to the claw's offset now, as a stick in the camera's
+            // frame (the game turns the stick by the camera): full push at
+            // tk_aim_response units off.
+            const float ex = want_x - (w.claw[0] - w.raz[0]);
+            const float ez = want_z - (w.claw[2] - w.raz[2]);
+            const float k = 1.0f / fmaxf(c.tk_aim_response, 1.0f);
+            float sx = (ex * w.cam_right[0] + ez * w.cam_right[1]) * k;
+            float sy = (ex * w.cam_fwd[0] + ez * w.cam_fwd[1]) * k;
+            const float sl = sqrtf(sx * sx + sy * sy);
+            if (sl > 1.0f)
+            {
+                sx /= sl;
+                sy /= sl;
+            }
+            g_tk.x = sx;
+            g_tk.y = sy;
+            g_tk.want_dist = dist;
+            g_tk.error = sqrtf(ex * ex + ez * ez);
+            vr_pad_aim_left_stick(sx, sy);
+        }
+    }
+
+    TkAimDebug game_tk_aim_debug()
+    {
+        return g_tk;
     }
 }

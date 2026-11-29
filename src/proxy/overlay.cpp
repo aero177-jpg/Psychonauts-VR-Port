@@ -5,6 +5,7 @@
 #include "../common/config.h"
 #include "../common/log.h"
 #include "../vr/hud.h"
+#include "../vr/menu_pointer.h"
 #include "../vr/vr_pad.h"
 #include "../vr/vr_session.h"
 
@@ -13,6 +14,7 @@
 #include "imgui_impl_dx9.h"
 #include "imgui_impl_win32.h"
 
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -67,6 +69,12 @@ namespace psyvr
         // Set at the open edge: the frame after gives the controllers a
         // visible, focused first item to start from.
         bool g_just_opened = false;
+        // A section header to open at the next frame (control pipe
+        // `overlay open <section>`); "" = none.
+        char g_open_section[48] = "";
+        // The pointer on the panel last frame (feed_pointer).
+        bool g_pointer_on = false;
+        bool g_pointer_down = false;
 
         // The controllers (vr_pad_menu_state) as ImGui sees them this frame.
         XINPUT_GAMEPAD g_pad{};
@@ -387,6 +395,33 @@ namespace psyvr
             analog(ImGuiKey_GamepadRStickRight, rx);
             analog(ImGuiKey_GamepadRStickUp, ry);
             analog(ImGuiKey_GamepadRStickDown, -ry);
+        }
+
+        // The menu pointer (menu_pointer.h) on the panel is ImGui's mouse: its
+        // position in panel pixels and the trigger as the left button. Added
+        // after the Win32 backend's own mouse events, so it wins while it is
+        // on the panel; when it leaves, the mouse is let go.
+        void feed_pointer(ImGuiIO& io)
+        {
+            float x = 0.0f, y = 0.0f;
+            bool down = false;
+            if (pointer_on_panel(&x, &y, &down))
+            {
+                io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+                io.AddMousePosEvent(x, y);
+                if (down != g_pointer_down)
+                    io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+                g_pointer_on = true;
+                g_pointer_down = down;
+            }
+            else if (g_pointer_on)
+            {
+                if (g_pointer_down)
+                    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+                io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+                g_pointer_on = false;
+                g_pointer_down = false;
+            }
         }
 
         // --- widgets ------------------------------------------------------
@@ -892,13 +927,17 @@ namespace psyvr
         void theatre_section(const Config& c)
         {
             static const char* const kModes[] = { "off", "cutscenes", "always" };
-            choice("Theatre", c.theatre_mode, kModes, 3, L"theatre", L"mode",
+            // Not "Theatre": that is the section header's label, so the same
+            // ImGui id ("Programmer error: 2 visible items with conflicting
+            // ID", seen in the headset 2026-11-27).
+            choice("Theatre mode", c.theatre_mode, kModes, 3, L"theatre", L"mode",
                    "The game as in the flat game, on a screen floating in a dark room, "
                    "still in 3D. The screen, its picture and the HUD stay where they are "
                    "when you move your head. Cutscenes = only cutscenes and scripted "
                    "camera shots; always = gameplay too (horizon lock and god mode then "
                    "show the game's own camera). The screen appears in front of you "
-                   "when it opens; recentre to bring it back.");
+                   "when it opens; recentre to bring it back. Loading screens and videos "
+                   "always play on it, even when off.");
             static const char* const kStyles[] = { "screen", "window" };
             choice("Theatre style", c.theatre_style, kStyles, 2, L"theatre", L"style",
                    "Screen = a 3D screen: the game's shot in stereo, fixed; moving your head "
@@ -964,6 +1003,105 @@ namespace psyvr
                    "The game's camera shakes (landings, explosions). Off by "
                    "default: shaking the whole world in a headset is "
                    "uncomfortable. Applies at the next level load.");
+        }
+
+        // First person in Raz's body ([body], experimental) and its swat.
+        void first_person_section(const Config& c)
+        {
+            toggle("First person in Raz's body", c.controls.first_person_body, L"controls",
+                   L"first_person_body", "Experimental. First person puts your eyes in Raz's "
+                   "head (hidden) so you see his body below you, instead of the game's own "
+                   "first-person look, which does not draw him. The right stick turns.");
+            slider("World scale (first person)", c.body_scale, 0.5f, 3.0f, "%.2f x", L"body", L"world_scale",
+                   "How many times smaller than life the world is shown. Raz's eyes are at about "
+                   "1.07 m, so at 1 the world and his body feel large.");
+            slider("Eye height", c.body_eye_height, 50.0f, 160.0f, "%.0f", L"body", L"eye_height",
+                   "Your eyes above Raz's feet, in game units (100 = 1 m at his size). His pupils "
+                   "are at 107.");
+            slider("Eye forward", c.body_eye_forward, -20.0f, 50.0f, "%.0f", L"body", L"eye_forward",
+                   "Your eyes in front of his neck, in game units. Less shows more of his collar "
+                   "looking down; more puts his body further behind you.");
+            slider("Body turn deadzone", c.body_turn_deadzone, 0.0f, 90.0f, "%.0f deg", L"body",
+                   L"turn_deadzone", "How far your head turns before his body turns after it.");
+            toggle("Body follows your lean", c.body_follow_lean, L"body", L"follow_lean",
+                   "His body slides under your head as you lean or step, so your view never leaves "
+                   "it. Off = it stays at Raz's place and leaning moves only your eyes.");
+            slider("Body turn time", c.body_turn_seconds, 0.0f, 2.0f, "%.2f s", L"body", L"turn_seconds",
+                   "How quickly his body catches up with your head once it turns. 0 = at once.");
+            static const char* const kArms[3] = { "Animated", "Hands only", "Whole arm (parked)" };
+            choice("Arms", c.body_arms, kArms, 3, L"body", L"arms",
+                   "Hands only: each of his hands is at your controller and the rest of his body "
+                   "is hidden, so arm length never matters. Whole arm: the arms reach for the "
+                   "controllers (experimental): the shoulder swings part way, the elbow follows "
+                   "the hand's line and the wrist bends at most about 55 degrees. Animated: the "
+                   "game's own arms.");
+            slider("Hand size", c.body_hand_scale, 0.4f, 2.0f, "%.2f x", L"body", L"hand_scale",
+                   "His hands' size, about the wrist.");
+            toggle("Hide wrists", c.body_hide_wrists, L"body", L"hide_wrists",
+                   "Hands only: the short wrist piece that sticks out of each glove is hidden "
+                   "too, so only the gloves show.");
+            toggle("Fingers curl", c.body_finger_curl, L"body", L"finger_curl",
+                   "His fingers curl as you press: the index finger with the trigger, the others "
+                   "with the grip.");
+            slider("Thumbs up", c.body_thumb_up, 0.0f, 1.0f, "%.2f", L"body", L"thumb_up",
+                   "With your thumb off the controller (Touch and Index controllers sense it), "
+                   "his thumb straightens this much past its resting curl.");
+            ImGui::Separator();
+            toggle("Swat for melee", c.swat_melee, L"body", L"swat_melee",
+                   "In first person in his body: a quick inward swat of your right hand (toward "
+                   "your left) presses X, the melee attack.");
+            slider("Swat speed", c.swat_speed, 0.3f, 6.0f, "%.2f m/s", L"body", L"swat_speed",
+                   "How fast the hand must move inward to count. Lower = easier, more false hits.");
+            slider("Swat cone", c.swat_cone, 5.0f, 90.0f, "%.0f deg", L"body", L"swat_cone",
+                   "How far from straight inward (level) the movement may point and still count.");
+            slider("Swat cooldown", c.swat_cooldown, 0.0f, 3.0f, "%.2f s", L"body", L"swat_cooldown",
+                   "After a swat, none counts again for this long.");
+            slider("Swat press", c.swat_press, 0.02f, 1.0f, "%.2f s", L"body", L"swat_press",
+                   "How long X is held for each swat.");
+            toggle("Left swat", c.swat_left, L"body", L"swat_left",
+                   "The same with your left hand swung toward your right: his left chop.");
+            toggle("Push for melee", c.push_melee, L"body", L"push_melee",
+                   "Both hands pushed forward together: his two-hand push.");
+            slider("Push speed", c.push_speed, 0.3f, 6.0f, "%.2f m/s", L"body", L"push_speed",
+                   "How fast both hands must move forward (the slower one counts).");
+            toggle("Each gesture its own move", c.melee_force_step, L"body", L"melee_force_step",
+                   "Right swat = right chop, left swat = left chop, push = push, whatever came "
+                   "before. Off = each gesture just presses X and the game's combo goes on in "
+                   "its own order. Needs Astralathe.");
+            const SwatDebug d = game_swat_debug();
+            if (!d.active)
+                ImGui::TextDisabled("Melee gestures: not active (needs first person in his body and a tracked hand)");
+            else
+            {
+                ImGui::Text("Right inward %5.2f m/s at %3.0f deg   peak %5.2f", d.inward_now, d.angle_now,
+                            d.inward_peak);
+                ImGui::Text("Left inward  %5.2f m/s   peak %5.2f", d.left_now, d.left_peak);
+                ImGui::Text("Push         %5.2f m/s   peak %5.2f", d.push_now, d.push_peak);
+            }
+            ImGui::Text("Gestures: %u   last %c at %.2f m/s", d.count, d.last_step ? d.last_step : '-', d.last_speed);
+            ImGui::Separator();
+            toggle("Telekinesis aimed by hand", c.tk_hand_aim, L"body", L"tk_hand_aim",
+                   "In first person in his body: while Raz holds something with telekinesis, your "
+                   "right hand places the throw's aim, from where it was at the grab: up = "
+                   "ahead, sideways = left / right, and the further the hand, the further the "
+                   "throw.");
+            slider("Aim range", c.tk_aim_range, 0.05f, 0.6f, "%.2f m", L"body", L"tk_aim_range",
+                   "How far the hand moves from the grab point for the longest throw.");
+            slider("Aim deadzone", c.tk_aim_deadzone, 0.0f, 0.15f, "%.3f m", L"body", L"tk_aim_deadzone",
+                   "Within this distance of the grab point the aim stays where it is.");
+            slider("Aim response", c.tk_aim_response, 10.0f, 1000.0f, "%.0f", L"body", L"tk_aim_response",
+                   "How quickly the aim catches up with your hand: the game moves it with the "
+                   "stick, pushed fully when the aim is this many game units off. Lower = "
+                   "snappier (may overshoot), higher = smoother.");
+            toggle("Invert aim up / down", c.tk_aim_invert_y, L"body", L"tk_aim_invert_y",
+                   "Hand down aims ahead instead.");
+            const TkAimDebug t = game_tk_aim_debug();
+            if (t.active)
+                ImGui::Text("Telekinesis: aim %.0f units, %.0f off, stick %+5.2f %+5.2f", t.want_dist, t.error,
+                            t.x, t.y);
+            else
+                ImGui::TextDisabled("Telekinesis: claw state %d, %s", t.state,
+                                    t.holding ? "holding (hand aim needs first person in his body)" : "not holding");
         }
 
         void god_section(const Config& c)
@@ -1106,6 +1244,21 @@ namespace psyvr
                    "this window. 0 = off (then only the Insert key opens it).");
         }
 
+        void pointer_section(const Config& c)
+        {
+            ImGui::TextWrapped("Point a controller at the game's menus or at this window: the cursor "
+                               "follows it (the game's own hand cursor on its menus), and the trigger "
+                               "clicks as the left mouse button. The "
+                               "game's Options pages are made for a mouse, so this is the way to reach "
+                               "all of them. On a menu the trigger is the click, not the pad's trigger.");
+            toggle("Point at menus", c.pointer_enabled, L"pointer", L"enabled",
+                   "The controller points at menus and this window. Off = only the sticks "
+                   "and buttons navigate them.");
+            static const char* const kHands[] = { "left", "right" };
+            choice("Pointing hand", c.pointer_hand, kHands, 2, L"pointer", L"hand",
+                   "Which controller points; its trigger clicks.");
+        }
+
         // `vr`: laid out for the headset panel (the window fills the
         // panel's square and stays put), else for the desktop window.
         void build_ui(bool vr)
@@ -1145,8 +1298,10 @@ namespace psyvr
                                    "pad): left stick moves, A selects, B goes "
                                    "back, right stick scrolls. On a slider: A, "
                                    "then left/right (hold a grip for slower/"
-                                   "faster), then A. The left menu button "
-                                   "closes this.");
+                                   "faster), then A. Or point the right "
+                                   "controller at it and click with its "
+                                   "trigger (Pointer below). The left menu "
+                                   "button closes this.");
             if (ImGui::Button("Recentre"))
                 vr_recenter();
             if (g_just_opened)
@@ -1155,21 +1310,35 @@ namespace psyvr
                  "as the recentre key).");
             ImGui::Spacing();
             ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-            if (ImGui::CollapsingHeader("VR"))
+            // `overlay open <section>` (control pipe): that section opened.
+            const auto header = [](const char* label) {
+                if (g_open_section[0] && strcmp(g_open_section, label) == 0)
+                {
+                    ImGui::SetNextItemOpen(true);
+                    ImGui::SetScrollHereY(0.0f);
+                    g_open_section[0] = 0;
+                }
+                return ImGui::CollapsingHeader(label);
+            };
+            if (header("VR"))
                 vr_section(c);
-            if (ImGui::CollapsingHeader("Controls (button guide)"))
+            if (header("Controls (button guide)"))
                 controls_section(c);
-            if (ImGui::CollapsingHeader("Theatre"))
+            if (header("Pointer"))
+                pointer_section(c);
+            if (header("Theatre"))
                 theatre_section(c);
-            if (ImGui::CollapsingHeader("Camera"))
+            if (header("Camera"))
                 camera_section(c);
-            if (ImGui::CollapsingHeader("God mode"))
+            if (header("God mode"))
                 god_section(c);
-            if (ImGui::CollapsingHeader("HUD"))
+            if (header("First person"))
+                first_person_section(c);
+            if (header("HUD"))
                 hud_section(c);
-            if (ImGui::CollapsingHeader("This window in VR"))
+            if (header("This window in VR"))
                 overlay_section(c);
-            if (ImGui::CollapsingHeader("Performance"))
+            if (header("Performance"))
             {
                 ImGui::TextWrapped("What a frame costs. Resolution and MSAA apply after a restart.");
                 slider("Resolution scale", c.resolution_scale, 0.5f, 1.5f, "%.2f", L"vr",
@@ -1231,6 +1400,16 @@ namespace psyvr
         return true;
     }
 
+    bool overlay_request_section(const char* section)
+    {
+        if (!g_ready || !section)
+            return false;
+        strncpy_s(g_open_section, section, _TRUNCATE);
+        if (!g_open)
+            set_open(true);
+        return true;
+    }
+
     void overlay_before_reset()
     {
         // The panel target is in D3DPOOL_DEFAULT: made again on next use.
@@ -1289,6 +1468,8 @@ namespace psyvr
             if (vr)
                 io.DisplaySize = ImVec2((float)kPanelSize, (float)kPanelSize);
             feed_gamepad(io);
+            if (vr)
+                feed_pointer(io);
             ImGui::NewFrame();
             // The focus ring on the first item from the start: by default
             // ImGui shows it only after a directional press.
@@ -1298,6 +1479,27 @@ namespace psyvr
             g_just_opened = false;
             ImGui::Render();
             g_frame_built = true;
+            // Two widgets with one id (the same label in one window): ImGui
+            // shows "Programmer error ... conflicting ID" over the hovered
+            // one. Logged so a test sweeping the pointer finds them.
+            {
+                static ImGuiID told[8] = {};
+                const ImGuiID id = ImGui::GetCurrentContext()->DebugDrawIdConflicts;
+                bool known = id == 0;
+                for (ImGuiID t : told)
+                    known = known || t == id;
+                if (!known)
+                {
+                    for (ImGuiID& t : told)
+                        if (!t)
+                        {
+                            t = id;
+                            break;
+                        }
+                    log("overlay: ImGui reports %d widgets sharing the id 0x%08X (the hovered one)",
+                        ImGui::GetCurrentContext()->DebugDrawIdConflictsCount, id);
+                }
+            }
             return true;
         }
 
@@ -1384,6 +1586,9 @@ namespace psyvr
         const float half_w = distance * tanf(config().overlay_vr_width_degrees * 0.5f * 0.01745329f);
         hud_draw_panel(g_device, back_buffer, g_panel, panel_to_room, head_to_room,
                        half_w, half_w, 0.0f, 1.0f, false);
+        // For the pointer (next frame): where the panel is in the room.
+        if (g_panel_placed)
+            pointer_set_panel(true, panel_to_room, half_w, half_w, (float)kPanelSize);
         if (!g_panel_logged)
         {
             g_panel_logged = true;

@@ -111,6 +111,7 @@ namespace psyvr
             h.vr_view_forward = vr_view_forward;
             h.lock_target = game_lock_target;
             h.theatre_eyes = game_theatre_eyes;
+            h.loading_screen = game_loading_screen;
             return &h;
         }
 
@@ -561,6 +562,24 @@ namespace psyvr
         if (!g_loaded)
             return false;
         g_api.god_seat_to_view(seat_pos, seat_rot, cam_pos, cam_rot, out);
+        return true;
+    }
+
+    bool logic_body_arms(const BodyArmsIn& in, BodyArmsOut& out)
+    {
+        Shared lock;
+        if (!g_loaded || !g_api.body_arms)
+            return false;
+        g_api.body_arms(&in, &out);
+        return true;
+    }
+
+    bool logic_body_pose(const BodyPoseIn& in, BodyPoseOut& out)
+    {
+        Shared lock;
+        if (!g_loaded || !g_api.body_pose)
+            return false;
+        g_api.body_pose(&in, &out);
         return true;
     }
 }

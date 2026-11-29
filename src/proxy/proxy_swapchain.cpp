@@ -4,7 +4,9 @@
 #include "overlay.h"
 #include "control.h"
 #include "../vr/vr_submit.h"
+#include "../vr/brightness.h"
 #include "../vr/hud.h"
+#include "../vr/menu_pointer.h"
 #include "../vr/perf_log.h"
 #include "../vr/xr_runtime.h"
 
@@ -97,6 +99,11 @@ namespace psyvr
                 IDirect3DDevice9* real = static_cast<ProxyDevice*>(_device)->_device;
                 hud_theatre_screen(real, back);
                 hud_composite(real, back, false);
+                // The game's Brightness (a gamma ramp the eyes never get from
+                // DXVK), over the world, the theatre and the HUD alike.
+                brightness_apply(real, back);
+                // Where the menu pointer points, now the menu screen is known.
+                pointer_update();
                 // The settings overlay as a panel in the room, over the HUD.
                 overlay_vr_frame(_chain, back);
                 // A pending `shot` (control.h): the eyes as the headset gets
@@ -113,6 +120,19 @@ namespace psyvr
             vr_submit_wait();
             perf_log_mark(PerfAfterWait);
             ReleaseSRWLockExclusive(&submit_lock);
+        }
+        else if (!main_thread && vr_submit_ready() && control_shot_pending())
+        {
+            // A loader thread's frame that stays off the headset (the
+            // simulator, [vr] loading_screens): a pending `shot` takes the
+            // eyes as drawn, without the theatre screen or the HUD, so
+            // loading screens can still be looked at.
+            IDirect3DSurface9* back = nullptr;
+            if (SUCCEEDED(_chain->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &back)) && back)
+            {
+                control_shot_capture(static_cast<ProxyDevice*>(_device)->_device, back);
+                back->Release();
+            }
         }
         // The settings overlay on the desktop mirror, drawn after the frame
         // has gone to the headset, so the headset never shows it twice.

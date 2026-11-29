@@ -29,4 +29,7 @@ namespace psyvr
     // Opens or closes it as the Insert key does (the pad's Start hold, vr_pad);
     // false if the overlay is not up yet.
     bool overlay_request_open(bool open);
+    // Opens it with the section whose header reads `section` expanded (the
+    // control pipe's `overlay open <section>`, for tests); false if not up.
+    bool overlay_request_section(const char* section);
 }

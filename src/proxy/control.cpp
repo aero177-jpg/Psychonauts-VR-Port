@@ -6,6 +6,7 @@
 #include "../vr/vr_submit.h"
 #include "../vr/vr_session.h"
 #include "../vr/hud.h"
+#include "../vr/menu_pointer.h"
 #include "../vr/stereo.h"
 
 #include "../common/config.h"
@@ -138,9 +139,10 @@ namespace psyvr
         Kind kind_of(const std::string& verb)
         {
             if (verb == "ping" || verb == "trace" || verb == "shot" || verb == "drawlog" || verb == "set" ||
-                verb == "overlay" || verb == "head")
+                verb == "overlay" || verb == "head" || verb == "hand" || verb == "pointer")
                 return KindFrame;
-            if (verb == "status")
+            if (verb == "status" || verb == "skeleton" || verb == "fpbody" ||
+                verb == "peek" || verb == "poke" || verb == "melee")
                 return KindGame;
             return KindNone;
         }
@@ -341,10 +343,83 @@ namespace psyvr
             else if (verb == "overlay")
             {
                 // overlay open|close: the settings panel, as the controllers' hold opens it.
-                if (t.size() != 2 || (t[1] != "open" && t[1] != "close"))
-                    *reply = "error usage: overlay open|close";
+                // overlay open <section>: open with that section's header expanded
+                // (its label as shown, e.g. "overlay open HUD").
+                if (t.size() > 2 && t[1] == "open")
+                {
+                    const std::string section = cmd.substr(cmd.find("open") + 5);
+                    *reply = section.size() < 48 && overlay_request_section(section.c_str())
+                           ? "ok" : "error overlay not ready or section name too long";
+                }
+                else if (t.size() != 2 || (t[1] != "open" && t[1] != "close"))
+                    *reply = "error usage: overlay open [<section>] | overlay close";
                 else
                     *reply = overlay_request_open(t[1] == "open") ? "ok" : "error overlay not ready";
+            }
+            else if (verb == "pointer")
+            {
+                // pointer off | pointer menu|panel <s> <t> [down]: a scripted menu
+                // pointer (menu_pointer.h) at s, t across and down the menu
+                // screen's or the settings panel's visible part (0..1), with the
+                // trigger down if `down`.
+                PointerScript s;
+                bool ok = false;
+                if (t.size() == 2 && t[1] == "off")
+                    ok = true;
+                else if ((t.size() == 4 || (t.size() == 5 && t[4] == "down")) &&
+                         (t[1] == "menu" || t[1] == "panel") && parse_float(t[2], &s.s) &&
+                         parse_float(t[3], &s.t) && s.s >= 0.0f && s.s <= 1.0f && s.t >= 0.0f && s.t <= 1.0f)
+                {
+                    ok = true;
+                    s.on = true;
+                    s.panel = t[1] == "panel";
+                    s.down = t.size() == 5;
+                }
+                if (!ok)
+                    *reply = "error usage: pointer off | pointer menu|panel <s 0..1> <t 0..1> [down]";
+                else
+                {
+                    pointer_set_script(s);
+                    *reply = s.on ? fmt("ok pointer %s %.3f %.3f%s frame %u", s.panel ? "panel" : "menu", s.s,
+                                        s.t, s.down ? " down" : "", g_frame)
+                                  : "ok pointer off";
+                }
+            }
+            else if (verb == "hand")
+            {
+                // hand <0|1> off | hand <0|1> <x> <y> <z> [<yaw> <pitch> <roll>]:
+                // a grip pose in the recentred origin, OpenXR axes (-z
+                // forward), metres and degrees (vr_set_hand_script).
+                HeadScript s;
+                bool ok = t.size() >= 3 && (t[1] == "0" || t[1] == "1");
+                const int hand = ok ? t[1][0] - '0' : 0;
+                if (ok && t.size() == 3)
+                    ok = t[2] == "off";
+                else if (ok && (t.size() == 5 || t.size() == 8))
+                {
+                    float v[6] = {};
+                    for (size_t i = 2; i < t.size() && ok; ++i)
+                        ok = parse_float(t[i], &v[i - 2]);
+                    for (int i = 0; i < 3 && ok; ++i)
+                        ok = fabsf(v[i]) <= 3.0f && fabsf(v[i + 3]) <= 180.0f;
+                    if (ok)
+                    {
+                        s.on = true;
+                        s.offset_m[0] = v[0]; s.offset_m[1] = v[1]; s.offset_m[2] = v[2];
+                        s.yaw_deg = v[3]; s.pitch_deg = v[4]; s.roll_deg = v[5];
+                    }
+                }
+                else
+                    ok = false;
+                if (!ok)
+                    *reply = "error usage: hand <0|1> off | hand <0|1> <x> <y> <z> [<yaw> <pitch> <roll>]";
+                else
+                {
+                    vr_set_hand_script(hand, s);
+                    *reply = s.on ? fmt("ok hand %d %.3f %.3f %.3f %.1f %.1f %.1f", hand, s.offset_m[0],
+                                        s.offset_m[1], s.offset_m[2], s.yaw_deg, s.pitch_deg, s.roll_deg)
+                                  : fmt("ok hand %d off", hand);
+                }
             }
             else if (verb == "head")
             {
@@ -442,6 +517,21 @@ namespace psyvr
                               game_controls_paused() ? 1 : 0);
                 *reply += fmt("\nhud_menu %d scene %d", hud_showing_menu() ? 1 : 0,
                               stereo_last_frame_had_scene() ? 1 : 0);
+            }
+            else if (verb == "skeleton")
+                *reply = game_skeleton_dump();
+            else if (verb == "peek" && t.size() == 3)
+                *reply = game_peek(t[1].c_str(), (unsigned)strtoul(t[2].c_str(), nullptr, 10));
+            else if (verb == "poke" && t.size() == 3)
+                *reply = game_poke(t[1].c_str(), (unsigned)strtoul(t[2].c_str(), nullptr, 16));
+            else if (verb == "melee")
+                *reply = game_melee_command(t.size() == 2 ? t[1].c_str() : nullptr);
+            else if (verb == "fpbody")
+            {
+                if (t.size() != 3)
+                    *reply = "error usage: fpbody <key> <value>";
+                else
+                    *reply = game_body_command(t[1].c_str(), (float)atof(t[2].c_str()));
             }
             else
                 *reply = "error unknown game command";

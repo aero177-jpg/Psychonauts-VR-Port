@@ -185,6 +185,7 @@ namespace psyvr
         }
 
         const wchar_t* const kHorizonLockNames[] = { L"off", L"auto", L"on" };
+        const wchar_t* const kHandNames[] = { L"left", L"right" };
 
     }
 
@@ -217,6 +218,7 @@ namespace psyvr
         c.max_frame_rate = read_int(L"graphics", L"max_frame_rate", c.max_frame_rate);
         c.fast_fades = read_bool(L"graphics", L"fast_fades", c.fast_fades);
         c.texture_pack_compat = read_bool(L"graphics", L"texture_pack_compat", c.texture_pack_compat);
+        c.game_brightness = read_bool(L"graphics", L"game_brightness", c.game_brightness);
         c.vsync = read_int(L"graphics", L"vsync", c.vsync);
         c.video_memory_mb = read_int(L"graphics", L"video_memory_mb", c.video_memory_mb);
 
@@ -260,6 +262,32 @@ namespace psyvr
         c.god_turn_speed = read_float(L"god", L"turn_speed", c.god_turn_speed);
         c.god_steer_camera = read_bool(L"god", L"steer_camera", c.god_steer_camera);
         c.god_aim_with_head = read_bool(L"god", L"aim_with_head", c.god_aim_with_head);
+        c.body_scale = read_float(L"body", L"world_scale", c.body_scale);
+        c.body_eye_height = read_float(L"body", L"eye_height", c.body_eye_height);
+        c.body_eye_forward = read_float(L"body", L"eye_forward", c.body_eye_forward);
+        c.body_turn_deadzone = read_float(L"body", L"turn_deadzone", c.body_turn_deadzone);
+        c.body_turn_seconds = read_float(L"body", L"turn_seconds", c.body_turn_seconds);
+        c.body_follow_lean = read_bool(L"body", L"follow_lean", c.body_follow_lean);
+        c.body_arms = read_int(L"body", L"arms", c.body_arms);
+        c.body_hand_scale = read_float(L"body", L"hand_scale", c.body_hand_scale);
+        c.body_finger_curl = read_bool(L"body", L"finger_curl", c.body_finger_curl);
+        c.body_thumb_up = read_float(L"body", L"thumb_up", c.body_thumb_up);
+        c.body_curl_test = read_float(L"body", L"curl_test", c.body_curl_test);
+        c.body_hide_wrists = read_bool(L"body", L"hide_wrists", c.body_hide_wrists);
+        c.swat_melee = read_bool(L"body", L"swat_melee", c.swat_melee);
+        c.swat_left = read_bool(L"body", L"swat_left", c.swat_left);
+        c.push_melee = read_bool(L"body", L"push_melee", c.push_melee);
+        c.push_speed = read_float(L"body", L"push_speed", c.push_speed);
+        c.melee_force_step = read_bool(L"body", L"melee_force_step", c.melee_force_step);
+        c.swat_speed = read_float(L"body", L"swat_speed", c.swat_speed);
+        c.swat_cone = read_float(L"body", L"swat_cone", c.swat_cone);
+        c.swat_cooldown = read_float(L"body", L"swat_cooldown", c.swat_cooldown);
+        c.swat_press = read_float(L"body", L"swat_press", c.swat_press);
+        c.tk_hand_aim = read_bool(L"body", L"tk_hand_aim", c.tk_hand_aim);
+        c.tk_aim_range = read_float(L"body", L"tk_aim_range", c.tk_aim_range);
+        c.tk_aim_deadzone = read_float(L"body", L"tk_aim_deadzone", c.tk_aim_deadzone);
+        c.tk_aim_invert_y = read_bool(L"body", L"tk_aim_invert_y", c.tk_aim_invert_y);
+        c.tk_aim_response = read_float(L"body", L"tk_aim_response", c.tk_aim_response);
         c.hud_enabled = read_bool(L"hud", L"enabled", c.hud_enabled);
         c.hud_distance = read_float(L"hud", L"distance", c.hud_distance);
         c.hud_width_degrees = read_float(L"hud", L"width_degrees", c.hud_width_degrees);
@@ -279,6 +307,8 @@ namespace psyvr
         c.overlay_vr_yaw_degrees = read_float(L"overlay", L"vr_yaw_degrees", c.overlay_vr_yaw_degrees);
         c.overlay_vr_pitch_degrees = read_float(L"overlay", L"vr_pitch_degrees", c.overlay_vr_pitch_degrees);
         c.overlay_vr_open_hold = read_float(L"overlay", L"vr_open_hold", c.overlay_vr_open_hold);
+        c.pointer_enabled = read_bool(L"pointer", L"enabled", c.pointer_enabled);
+        c.pointer_hand = read_choice(L"pointer", L"hand", kHandNames, 2, 1);    // unknown -> right
         ControlMap& m = c.controls;
         m.enabled = read_bool(L"controls", L"enabled", m.enabled);
         m.a = read_source(L"a", m.a);
@@ -295,6 +325,7 @@ namespace psyvr
         m.rumble = read_float(L"controls", L"rumble", m.rumble);
         m.god_toggle_hold = read_float(L"controls", L"god_toggle_hold", m.god_toggle_hold);
         m.first_person_in_cycle = read_bool(L"controls", L"first_person_in_cycle", m.first_person_in_cycle);
+        m.first_person_body = read_bool(L"controls", L"first_person_body", m.first_person_body);
         m.view_transition_seconds = read_float(L"controls", L"view_transition_seconds", m.view_transition_seconds);
 
         c.debug_head_yaw = read_float(L"debug", L"head_yaw_test", c.debug_head_yaw);
@@ -332,6 +363,23 @@ namespace psyvr
         limit_float("[god] leash", c.god_leash, 0.0f, 3.0f, 0.35f);
         limit_float("[god] leash_height", c.god_leash_height, 0.0f, 2.0f, 0.1f);
         limit_float("[god] turn_speed", c.god_turn_speed, 0.0f, 360.0f, 90.0f);
+        limit_float("[body] world_scale", c.body_scale, 0.5f, 3.0f, 1.5f);
+        limit_float("[body] eye_height", c.body_eye_height, 50.0f, 160.0f, 105.0f);
+        limit_float("[body] eye_forward", c.body_eye_forward, -20.0f, 50.0f, 24.0f);
+        limit_float("[body] turn_deadzone", c.body_turn_deadzone, 0.0f, 90.0f, 25.0f);
+        limit_float("[body] turn_seconds", c.body_turn_seconds, 0.0f, 2.0f, 0.15f);
+        limit_int("[body] arms", c.body_arms, 0, 2);
+        limit_float("[body] hand_scale", c.body_hand_scale, 0.4f, 2.0f, 1.0f);
+        limit_float("[body] thumb_up", c.body_thumb_up, 0.0f, 1.0f, 0.5f);
+        limit_float("[body] curl_test", c.body_curl_test, -1.0f, 1.0f, -1.0f);
+        limit_float("[body] push_speed", c.push_speed, 0.3f, 6.0f, 1.4f);
+        limit_float("[body] swat_speed", c.swat_speed, 0.3f, 6.0f, 1.6f);
+        limit_float("[body] swat_cone", c.swat_cone, 5.0f, 90.0f, 50.0f);
+        limit_float("[body] swat_cooldown", c.swat_cooldown, 0.0f, 3.0f, 0.5f);
+        limit_float("[body] swat_press", c.swat_press, 0.02f, 1.0f, 0.12f);
+        limit_float("[body] tk_aim_range", c.tk_aim_range, 0.05f, 0.6f, 0.25f);
+        limit_float("[body] tk_aim_response", c.tk_aim_response, 10.0f, 1000.0f, 100.0f);
+        limit_float("[body] tk_aim_deadzone", c.tk_aim_deadzone, 0.0f, 0.15f, 0.02f);
         // 0 means "leave the game's own"; otherwise a real field of view.
         if (c.cull_fov_degrees != 0.0f)
             limit_float("[vr] cull_fov_degrees", c.cull_fov_degrees, 10.0f, 179.0f, 110.0f);
@@ -472,6 +520,32 @@ namespace psyvr
         LIVE_FLOAT(god_turn_speed)
         LIVE_INT(god_steer_camera)
         LIVE_INT(god_aim_with_head)
+        LIVE_FLOAT(body_scale)
+        LIVE_FLOAT(body_eye_height)
+        LIVE_FLOAT(body_eye_forward)
+        LIVE_FLOAT(body_turn_deadzone)
+        LIVE_FLOAT(body_turn_seconds)
+        LIVE_INT(body_follow_lean)
+        LIVE_INT(body_arms)
+        LIVE_FLOAT(body_hand_scale)
+        LIVE_INT(body_finger_curl)
+        LIVE_FLOAT(body_thumb_up)
+        LIVE_FLOAT(body_curl_test)
+        LIVE_INT(body_hide_wrists)
+        LIVE_INT(swat_melee)
+        LIVE_INT(swat_left)
+        LIVE_INT(push_melee)
+        LIVE_FLOAT(push_speed)
+        LIVE_INT(melee_force_step)
+        LIVE_FLOAT(swat_speed)
+        LIVE_FLOAT(swat_cone)
+        LIVE_FLOAT(swat_cooldown)
+        LIVE_FLOAT(swat_press)
+        LIVE_INT(tk_hand_aim)
+        LIVE_FLOAT(tk_aim_range)
+        LIVE_FLOAT(tk_aim_deadzone)
+        LIVE_INT(tk_aim_invert_y)
+        LIVE_FLOAT(tk_aim_response)
         if (wcscmp(c.horizon_lock_off_levels, n.horizon_lock_off_levels) != 0)
         {
             log("config: reload horizon_lock_off_levels %ls -> %ls", c.horizon_lock_off_levels,
@@ -508,6 +582,9 @@ namespace psyvr
         LIVE_FLOAT(overlay_vr_yaw_degrees)
         LIVE_FLOAT(overlay_vr_pitch_degrees)
         LIVE_FLOAT(overlay_vr_open_hold)
+        LIVE_INT(pointer_enabled)
+        LIVE_INT(pointer_hand)
+        LIVE_INT(game_brightness)
         LIVE_FLOAT(debug_head_yaw)
         LIVE_FLOAT(debug_head_wobble)
         LIVE_FLOAT(debug_head_sway)
@@ -527,6 +604,7 @@ namespace psyvr
         LIVE_FLOAT(controls.rumble)
         LIVE_FLOAT(controls.god_toggle_hold)
         LIVE_INT(controls.first_person_in_cycle)
+        LIVE_INT(controls.first_person_body)
         LIVE_FLOAT(controls.view_transition_seconds)
         LIVE_INT(first_person_stays)
 #undef LIVE_INT

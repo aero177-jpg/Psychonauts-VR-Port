@@ -70,4 +70,11 @@ namespace psyvr
     // A short R3 for the game, as a tap gives (the view switch enters and
     // leaves the first-person look with it).
     void vr_pad_press_r3();
+    // Buttons (XINPUT_GAMEPAD_*) held for the game for this many
+    // milliseconds, on top of the controllers (a motion gesture's press).
+    void vr_pad_press_buttons(unsigned short buttons, unsigned ms);
+    // A gesture's left stick for the game (-1..1, up positive), merged with
+    // the controllers' (the larger deflection wins) for the next 150 ms; call
+    // it every frame while it lasts.
+    void vr_pad_aim_left_stick(float x, float y);
 }

@@ -55,6 +55,18 @@ namespace psyvr
         float last_pos[3] = {};
         float last_rot[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
         float last_scale = 1.0f;
+        // First person in Raz's body (god_frame.cpp body_seat): the seat's
+        // heading, level unit (world), turned by the right stick; taken from
+        // Raz's facing when the view starts (body_have false).
+        bool body_have = false;
+        float body_heading[3] = { 0.0f, 0.0f, 1.0f };
+        // The seats' frame (god_frame.cpp update_gravity): local -> world,
+        // columns. Its Y is the seats' up: world up under horizon lock, else
+        // Raz's own up, so in levels with their own gravity (Sasha's cube,
+        // the Milkman's walls) the seats turn with him as the game's camera
+        // does. Everything above that is not marked world is in this frame.
+        float grav[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+        bool grav_tilted = false;       // for the log: last frame's up was off world up
     };
 
     // How many times larger than life the world is shown at this scale: Raz's

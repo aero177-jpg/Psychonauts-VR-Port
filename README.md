@@ -14,6 +14,9 @@ own original optimisations.
 - HUD, menus and loading screens on a floating screen; a 3D lock-on reticle
 - Cutscenes on a floating theatre screen (adjustable shape)
 - In-game settings overlay (Insert, or hold the left menu button) with a Quest 3 button guide
+- A controller pointer for the game's menus and the overlay: point and pull the trigger (the
+  game's Options pages are made for a mouse)
+- The game's own Brightness setting works in the headset
 
 ## Quick start
 

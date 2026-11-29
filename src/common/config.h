@@ -55,6 +55,11 @@ namespace psyvr
         // [controls] first_person_in_cycle (live): the first-person look is
         // one of the views the hold switches through.
         bool first_person_in_cycle = true;
+        // [controls] first_person_body (live, experimental): first person in
+        // the switch is in Raz's body (his head hidden, the eyes in it, the
+        // game's chase camera underneath) instead of the game's own
+        // first-person look, which does not draw him.
+        bool first_person_body = false;
         // [controls] view_transition_seconds (live): seconds the eyes glide
         // from one view to the next (god_frame.cpp). 0 = a cut.
         float view_transition_seconds = 0.3f;
@@ -100,6 +105,11 @@ namespace psyvr
         // so where it is (search for texture_pack_compat). Off = the game's
         // own sizes only, in case a rule picks up the wrong texture.
         bool texture_pack_compat = true;
+        // [graphics] game_brightness (live): the game's own Brightness
+        // (Options -> Graphics) in the headset. The game sets it as a gamma
+        // ramp (SetGammaRamp), which only ever reached the desktop window;
+        // the mod applies it to the eye images instead (brightness.cpp).
+        bool game_brightness = true;
         // Present interval: -1 = whatever the game asks for (its own vsync
         // setting), 0 = off (immediate), 1 = on.
         int vsync = -1;
@@ -141,12 +151,13 @@ namespace psyvr
         int horizon_lock = HorizonAuto;
         // [vr] horizon_lock_off_levels (live): levels where horizon lock
         // "auto" is off, by name or the start of one (the game's names: STMU = the start
-        // menu, MMI1 / MMI2 / MMDM = the Milkman Conspiracy), separated by
-        // spaces or commas.
-        wchar_t horizon_lock_off_levels[128] = L"STMU MM";
+        // menu, SACU = Sasha's Shooting Gallery, MMI1 / MMI2 / MMDM = the Milkman
+        // Conspiracy), separated by spaces or commas.
+        wchar_t horizon_lock_off_levels[128] = L"STMU SACU MM";
         // [theatre] (live): the game as in the flat game, on a screen in a dark
         // room, in stereo (psy_theatre.h). mode: 0 = off, 1 = cutscenes,
         // 2 = always (horizon lock and god mode then show the game's own camera).
+        // Loading screens and videos show on it in every mode (game_psy.cpp).
         int theatre_mode = 1;
         int theatre_style = 0;              // 0 = screen, 1 = window (psy_theatre.h TheatreStyle)
         float theatre_depth = 1.0f;         // the eyes' separation in the game, x this
@@ -187,6 +198,56 @@ namespace psyvr
         float god_turn_speed = 90.0f;       // degrees/second at full right stick, turning the view round Raz
         bool god_steer_camera = true;       // the game's chase camera is moved onto the seat's line, so it culls from there
         bool god_aim_with_head = true;      // ...and aimed where the head looks (with the head's offset), so it culls for that
+
+        // [body] (live) first person in Raz's body ([controls] first_person_body).
+        // The world is shown body_scale times smaller than life (eyes and head
+        // movement scaled up): his eyes are at about 1.07 m, so at 1 the world
+        // and his body feel large. Eye height and forward in game units (100 =
+        // 1 m at his size) above his feet and in front of his neck. The drawn
+        // body turns to the head's heading once it is off by more than the
+        // deadzone (catching up with this time constant) and slides under the
+        // head when you lean (body_follow_lean), so the head never leaves it;
+        // only the drawing moves, not Raz.
+        float body_scale = 1.5f;
+        float body_eye_height = 105.0f;
+        float body_eye_forward = 24.0f;
+        float body_turn_deadzone = 25.0f;   // degrees
+        float body_turn_seconds = 0.15f;
+        bool body_follow_lean = true;       // the body slides under the head as you lean (off: it stays at Raz's place)
+        // His arms: 0 animated, 1 hands only (each hand at its controller,
+        // the arms folded away), 2 the whole arm by IK (parked: body_ik.cpp).
+        int body_arms = 1;
+        float body_hand_scale = 1.0f;       // the hands' size, about the wrist (0.4 .. 2)
+        bool body_finger_curl = true;       // fingers curl: index with the trigger, the rest with the grip
+        float body_thumb_up = 0.5f;         // a thumb off the controller (Touch, Index) straightens this much past rest (0 .. 1)
+        float body_curl_test = -1.0f;       // 0 .. 1 forces every finger's curl (tests); -1 = the controllers
+        bool body_hide_wrists = true;       // hands only: the wrist segment folded into the hand (just the gloves)
+        // A swat: the right hand swung inward (toward the left) faster than
+        // swat_speed (m/s), within swat_cone degrees of straight inward
+        // (level), presses X (melee) for swat_press seconds; not again for
+        // swat_cooldown seconds. Only in the body view.
+        bool swat_melee = true;
+        bool swat_left = true;              // the left hand swung inward (toward the right): the combo's left chop
+        bool push_melee = true;             // both hands pushed forward faster than push_speed: the combo's push
+        float push_speed = 1.4f;
+        bool melee_force_step = true;       // each gesture plays its own combo step (Lua hook, needs Astralathe)
+        float swat_speed = 1.6f;
+        float swat_cone = 50.0f;
+        float swat_cooldown = 0.5f;
+        float swat_press = 0.12f;
+        // Telekinesis aimed by hand: while Raz holds an object with it (the
+        // game's throw aim), the right hand's offset from where it was at the
+        // grab (sideways, up / down, in the head's heading then) places the
+        // aim: its direction round Raz (up = ahead), its length the distance,
+        // tk_aim_range metres reaching the game's maximum; within
+        // tk_aim_deadzone the aim stays put. The game moves the aim only by
+        // the left stick (a rate), so the stick is pushed toward the wanted
+        // point, fully at tk_aim_response game units off. Only in the body view.
+        bool tk_hand_aim = true;
+        float tk_aim_range = 0.25f;
+        float tk_aim_deadzone = 0.02f;
+        bool tk_aim_invert_y = false;
+        float tk_aim_response = 100.0f;
 
         // [hud]
         // The game's 2D (HUD, menus) on a screen floating in front of the
@@ -236,6 +297,11 @@ namespace psyvr
         float overlay_vr_pitch_degrees = -10.0f; // -60..60, positive = up
         float overlay_vr_open_hold = 0.6f;      // seconds Start is held, 0 = off, 0..3
 
+        // [pointer] (live): a controller points at the game's menus and this
+        // settings window (menu_pointer.h): the game's mouse cursor (or this
+        // window's) follows where it points, and its trigger clicks.
+        bool pointer_enabled = true;
+        int pointer_hand = 1;                   // 0 = left, 1 = right
 
         // [controls]
         ControlMap controls;

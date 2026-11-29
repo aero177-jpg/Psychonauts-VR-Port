@@ -69,8 +69,10 @@ namespace psyvr
         XrAction g_act_squeeze = XR_NULL_HANDLE;
         XrAction g_act_button[XrButtonCount]{};
         XrAction g_act_grip = XR_NULL_HANDLE;
+        XrAction g_act_aim = XR_NULL_HANDLE;
         XrAction g_act_haptic = XR_NULL_HANDLE;
         XrSpace g_grip_space[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
+        XrSpace g_aim_space[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
         bool g_actions_attached = false;
         bool g_input_active = false;
         bool g_profile_dirty = true;
@@ -311,6 +313,9 @@ namespace psyvr
             g_act_button[XrTouchTrigger] = make_action("trigger_touch", "Finger on the trigger", XR_ACTION_TYPE_BOOLEAN_INPUT);
             g_act_button[XrTouchThumb] = make_action("thumb_touch", "Thumb on the controller", XR_ACTION_TYPE_BOOLEAN_INPUT);
             g_act_grip = make_action("grip_pose", "Hand grip pose", XR_ACTION_TYPE_POSE_INPUT);
+            // Where the controller points (the menu pointer): every profile
+            // below defines /input/aim/pose.
+            g_act_aim = make_action("aim_pose", "Pointing pose", XR_ACTION_TYPE_POSE_INPUT);
             g_act_haptic = make_action("haptic", "Vibration", XR_ACTION_TYPE_VIBRATION_OUTPUT);
 
             // Only components the profile defines: one path it does not have
@@ -333,6 +338,7 @@ namespace psyvr
                 {&g_act_button[XrTouchThumb], 1, "/input/a/touch"},
                 {&g_act_button[XrTouchThumb], 1, "/input/b/touch"},
                 {&g_act_grip, -1, "/input/grip/pose"},
+                {&g_act_aim, -1, "/input/aim/pose"},
                 {&g_act_haptic, -1, "/output/haptic"},
             };
             suggest("/interaction_profiles/oculus/touch_controller", touch,
@@ -352,6 +358,7 @@ namespace psyvr
                 {&g_act_button[XrTouchThumb], -1, "/input/b/touch"},
                 {&g_act_button[XrTouchThumb], -1, "/input/trackpad/touch"},
                 {&g_act_grip, -1, "/input/grip/pose"},
+                {&g_act_aim, -1, "/input/aim/pose"},
                 {&g_act_haptic, -1, "/output/haptic"},
             };
             suggest("/interaction_profiles/valve/index_controller", index,
@@ -365,6 +372,7 @@ namespace psyvr
                 {&g_act_button[XrButtonMenu], -1, "/input/menu/click"},
                 {&g_act_button[XrButtonTrackpad], -1, "/input/trackpad/click"},
                 {&g_act_grip, -1, "/input/grip/pose"},
+                {&g_act_aim, -1, "/input/aim/pose"},
                 {&g_act_haptic, -1, "/output/haptic"},
             };
             suggest("/interaction_profiles/microsoft/motion_controller", wmr,
@@ -383,6 +391,7 @@ namespace psyvr
                     {&g_act_button[XrButtonSecondary], 1, "/input/b/click"},
                     {&g_act_button[XrButtonMenu], -1, "/input/menu/click"},
                     {&g_act_grip, -1, "/input/grip/pose"},
+                    {&g_act_aim, -1, "/input/aim/pose"},
                     {&g_act_haptic, -1, "/output/haptic"},
                 };
                 suggest("/interaction_profiles/hp/mixed_reality_controller", hp,
@@ -393,6 +402,7 @@ namespace psyvr
                 {&g_act_trigger, -1, "/input/select/click"},
                 {&g_act_button[XrButtonMenu], -1, "/input/menu/click"},
                 {&g_act_grip, -1, "/input/grip/pose"},
+                {&g_act_aim, -1, "/input/aim/pose"},
                 {&g_act_haptic, -1, "/output/haptic"},
             };
             suggest("/interaction_profiles/khr/simple_controller", simple,
@@ -404,6 +414,7 @@ namespace psyvr
         {
             g_actions_attached = false;
             g_grip_space[0] = g_grip_space[1] = XR_NULL_HANDLE;
+            g_aim_space[0] = g_aim_space[1] = XR_NULL_HANDLE;
             if (!create_actions())
                 return;
             XrSessionActionSetsAttachInfo attach{
@@ -421,6 +432,12 @@ namespace psyvr
                 space.poseInActionSpace.orientation.w = 1.0f;
                 ok(xrCreateActionSpace(g_session, &space, &g_grip_space[hand]),
                    "xrCreateActionSpace (grip)");
+                if (g_act_aim != XR_NULL_HANDLE)
+                {
+                    space.action = g_act_aim;
+                    ok(xrCreateActionSpace(g_session, &space, &g_aim_space[hand]),
+                       "xrCreateActionSpace (aim)");
+                }
             }
             g_actions_attached = true;
             g_profile_dirty = true;
@@ -823,6 +840,7 @@ namespace psyvr
         g_session = XR_NULL_HANDLE;
         g_local = g_view = XR_NULL_HANDLE;
         g_grip_space[0] = g_grip_space[1] = XR_NULL_HANDLE;
+        g_aim_space[0] = g_aim_space[1] = XR_NULL_HANDLE;
         g_actions_attached = false;
         g_input_active = false;
         g_running = false;
@@ -901,9 +919,18 @@ namespace psyvr
         for (int hand = 0; hand < 2; ++hand)
         {
             if (g_input_active)
+            {
                 locate(g_grip_space[hand], time, &out->poses[kPoseLeft + hand]);
+                if (g_aim_space[hand] != XR_NULL_HANDLE)
+                    locate(g_aim_space[hand], time, &out->aim[hand]);
+                else
+                    out->aim[hand] = TrackedPose{};
+            }
             else
+            {
                 out->poses[kPoseLeft + hand] = TrackedPose{};
+                out->aim[hand] = TrackedPose{};
+            }
         }
 
         XrViewLocateInfo where{XR_TYPE_VIEW_LOCATE_INFO};
@@ -945,6 +972,30 @@ namespace psyvr
                 eye.tan_top = tanf(eyes[i].fov.angleDown);
                 eye.tan_bottom = tanf(eyes[i].fov.angleUp);
                 eye.eye_to_head = mat_from_pose(eyes[i].pose);
+            }
+            // The eyes' frusta, once and whenever they change: asymmetric ones
+            // (Quest 3: 54 deg outward, 40 inward) put the straight-ahead point
+            // at different x in the two eye pictures (tools/drive.ps1 Run-Smoke).
+            static float logged[2][4] = {};
+            bool changed = false;
+            for (int i = 0; i < 2; ++i)
+            {
+                const float f[4] = {eyes[i].fov.angleLeft, eyes[i].fov.angleRight,
+                                    eyes[i].fov.angleUp, eyes[i].fov.angleDown};
+                for (int k = 0; k < 4; ++k)
+                    if (fabsf(f[k] - logged[i][k]) > 1e-4f)
+                    {
+                        logged[i][k] = f[k];
+                        changed = true;
+                    }
+            }
+            static unsigned times = 0;
+            if (changed && times++ < 8)
+            {
+                const float deg = 57.2957795f;
+                log("xr: eye fov deg (left right up down): L %.2f %.2f %.2f %.2f, R %.2f %.2f %.2f %.2f",
+                    logged[0][0] * deg, logged[0][1] * deg, logged[0][2] * deg, logged[0][3] * deg,
+                    logged[1][0] * deg, logged[1][1] * deg, logged[1][2] * deg, logged[1][3] * deg);
             }
         }
         return true;

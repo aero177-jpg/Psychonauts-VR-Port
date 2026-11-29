@@ -124,6 +124,26 @@ int main()
     CHECK(config_reload_live());
     CHECK(config().horizon_lock == Config::HorizonOff);
 
+    // [pointer] enabled / hand (left / right, numbers too), [graphics]
+    // game_brightness: defaults on, right; all live
+    write_ini("[pointer]\r\n[graphics]\r\n");
+    load_config();
+    CHECK(config().pointer_enabled);
+    CHECK(config().pointer_hand == 1);
+    CHECK(config().game_brightness);
+    CHECK(read_ini().find("hand=right") != std::string::npos);
+    write_ini("[pointer]\r\nhand=LEFT\r\n");
+    load_config();
+    CHECK(config().pointer_hand == 0);
+    write_ini("[pointer]\r\nhand=both\r\n");
+    load_config();
+    CHECK(config().pointer_hand == 1);
+    write_ini("[pointer]\r\nenabled=0\r\nhand=0\r\n[graphics]\r\ngame_brightness=0\r\n");
+    CHECK(config_reload_live());
+    CHECK(!config().pointer_enabled);
+    CHECK(config().pointer_hand == 0);
+    CHECK(!config().game_brightness);
+
     // [debug] head_wobble: default off, clamped
     write_ini("[debug]\r\n");
     load_config();
@@ -242,6 +262,25 @@ int main()
     write_ini("[hud]\r\nbody_locked=0\r\n");
     CHECK(config_reload_live());
     CHECK(!config().hud_body_locked);
+
+    // [body] follow_lean and the telekinesis hand aim: defaults, clamp, live
+    write_ini("[body]\r\n");
+    load_config();
+    CHECK(config().body_follow_lean);
+    CHECK(config().tk_hand_aim);
+    CHECK(config().tk_aim_range == 0.25f);
+    CHECK(config().tk_aim_deadzone == 0.02f);
+    CHECK(!config().tk_aim_invert_y);
+    write_ini("[body]\r\ntk_aim_range=5\r\ntk_aim_deadzone=-1\r\n");
+    load_config();
+    CHECK(config().tk_aim_range == 0.6f);
+    CHECK(config().tk_aim_deadzone == 0.0f);
+    write_ini("[body]\r\nfollow_lean=0\r\ntk_hand_aim=0\r\ntk_aim_range=0.4\r\ntk_aim_invert_y=1\r\n");
+    CHECK(config_reload_live());
+    CHECK(!config().body_follow_lean);
+    CHECK(!config().tk_hand_aim);
+    CHECK(config().tk_aim_range == 0.4f);
+    CHECK(config().tk_aim_invert_y);
 
     // [hud] lock_reticle / lock_reticle_height: defaults, clamp, live
     write_ini("[hud]\r\n");

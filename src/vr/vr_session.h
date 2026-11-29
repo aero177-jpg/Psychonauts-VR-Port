@@ -50,6 +50,12 @@ namespace psyvr
     void vr_set_head_script(const HeadScript& script);
     HeadScript vr_head_script();
 
+    // A scripted controller grip pose (the pipe's `hand`, for testing without
+    // controllers): relative to the recentred origin, OpenXR axes (x right,
+    // y up, -z forward), metres; yaw about y, then pitch about x, then roll
+    // about z, degrees. While on it replaces that hand's tracked pose.
+    void vr_set_hand_script(int hand, const HeadScript& script);
+
     // Head space -> room space (the recentred origin), row-vector, in metres,
     // left-handed: for things placed in the room rather than in the game.
     bool vr_head_in_room_metres(Mat4* out);
@@ -66,6 +72,11 @@ namespace psyvr
     // The same grip pose in room metres (like vr_head_in_room_metres; hand
     // scripts included), for the theatre's god hands.
     bool vr_hand_in_room_metres(int hand, Mat4* out);
+
+    // The controller's aim pose in room metres (where it points: +z of the
+    // result is the ray, its origin the last row), for the menu pointer. The
+    // grip pose when the runtime gives no aim pose. False while untracked.
+    bool vr_aim_in_room_metres(int hand, Mat4* out);
 
     // Horizon lock: a rotation of game view space (row-vector, rotation only)
     // from the game camera's view to the view the eyes are placed in (the same

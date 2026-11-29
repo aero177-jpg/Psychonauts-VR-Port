@@ -11,6 +11,7 @@
 
 #include "rt_scale.h"
 #include "msaa_cap.h"
+#include "../vr/brightness.h"
 #include "../vr/stereo.h"
 #include "../vr/vr_submit.h"
 #include "trace.h"
@@ -57,6 +58,7 @@ namespace psyvr
         {
             stereo_fade_release();
             hud_release();
+            brightness_release();
             overlay_device_closing(_device);
             vr_submit_device_closing(_device);
             if (_device)
@@ -161,7 +163,8 @@ namespace psyvr
         STDMETHOD(GetBackBuffer)(THIS_ UINT iSwapChain, UINT iBackBuffer, D3DBACKBUFFER_TYPE Type, IDirect3DSurface9** ppBackBuffer) { return _device->GetBackBuffer(iSwapChain, iBackBuffer, Type, ppBackBuffer); }
         STDMETHOD(GetRasterStatus)(THIS_ UINT iSwapChain, D3DRASTER_STATUS* pRasterStatus) { return _device->GetRasterStatus(iSwapChain, pRasterStatus); }
         STDMETHOD(SetDialogBoxMode)(THIS_ BOOL bEnableDialogs) { return _device->SetDialogBoxMode(bEnableDialogs); }
-        STDMETHOD_(void, SetGammaRamp)(THIS_ UINT iSwapChain, DWORD Flags, CONST D3DGAMMARAMP* pRamp) { _device->SetGammaRamp(iSwapChain, Flags, pRamp); }
+        // The game's Brightness: in VR kept for the eye images (brightness.h).
+        STDMETHOD_(void, SetGammaRamp)(THIS_ UINT iSwapChain, DWORD Flags, CONST D3DGAMMARAMP* pRamp) { if (!brightness_take_ramp(pRamp)) _device->SetGammaRamp(iSwapChain, Flags, pRamp); }
         STDMETHOD_(void, GetGammaRamp)(THIS_ UINT iSwapChain, D3DGAMMARAMP* pRamp) { _device->GetGammaRamp(iSwapChain, pRamp); }
         STDMETHOD(CreateTexture)(THIS_ UINT Width, UINT Height, UINT Levels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, IDirect3DTexture9** ppTexture, HANDLE* pSharedHandle);
         STDMETHOD(CreateVolumeTexture)(THIS_ UINT Width, UINT Height, UINT Depth, UINT Levels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, IDirect3DVolumeTexture9** ppVolumeTexture, HANDLE* pSharedHandle) { return _device->CreateVolumeTexture(Width, Height, Depth, Levels, Usage, Format, Pool, ppVolumeTexture, pSharedHandle); }

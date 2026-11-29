@@ -659,6 +659,7 @@ namespace psyvr
 
         vr_submit_release_targets();
         hud_release();
+        brightness_release();
         overlay_before_reset();
         stereo_fade_release();
         const HRESULT hr = _device->Reset(pPresentationParameters);

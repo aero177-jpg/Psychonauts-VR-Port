@@ -21,6 +21,8 @@ namespace psyvr
         bool g_head_valid = false;
         Mat34 g_hand[2]{};                  // controller grip poses, left, right
         bool g_hand_valid[2] = {};
+        Mat34 g_aim[2]{};                   // controller aim poses (the menu pointer)
+        bool g_aim_valid[2] = {};
 
         // Recentre origin: yaw and position only, so looking down when
         // recentring does not tilt the world.
@@ -153,6 +155,10 @@ namespace psyvr
             g_hand_valid[h] = p.bPoseIsValid;
             if (p.bPoseIsValid)
                 g_hand[h] = p.mDeviceToAbsoluteTracking;
+            const TrackedPose& a = frame.aim[h];
+            g_aim_valid[h] = a.bPoseIsValid;
+            if (a.bPoseIsValid)
+                g_aim[h] = a.mDeviceToAbsoluteTracking;
         }
         if (hmd.bPoseIsValid)
         {
@@ -253,6 +259,7 @@ namespace psyvr
     namespace
     {
         HeadScript g_head_script;
+        HeadScript g_hand_script[2];     // vr_set_hand_script
 
         // A rotation by `deg` about axis 0 (x), 1 (y) or 2 (z), OpenXR axes.
         Mat34 axis_rotation(int axis, float deg)
@@ -353,6 +360,12 @@ namespace psyvr
         return g_head_script;
     }
 
+    void vr_set_hand_script(int hand, const HeadScript& script)
+    {
+        if (hand >= 0 && hand <= 1)
+            g_hand_script[hand] = script;
+    }
+
     bool vr_head_in_room_metres(Mat4* out)
     {
         if (!out || !g_head_valid || !g_have_origin)
@@ -369,6 +382,16 @@ namespace psyvr
         {
             if (hand < 0 || hand > 1 || !g_have_origin)
                 return false;
+            const HeadScript& s = g_hand_script[hand];
+            if (s.on)
+            {
+                Mat34 m = compose(axis_rotation(1, s.yaw_deg),
+                                  compose(axis_rotation(0, s.pitch_deg), axis_rotation(2, s.roll_deg)));
+                for (int i = 0; i < 3; ++i)
+                    m.m[i][3] = s.offset_m[i];
+                *out = m;
+                return true;
+            }
             if (!g_hand_valid[hand])
                 return false;
             *out = compose(origin_inverse(), debug_yaw(g_hand[hand]));
@@ -391,6 +414,16 @@ namespace psyvr
         if (!out || !hand_pose_in_origin(hand, &p))
             return false;
         *out = game_from_xr_pose(p.m, 1.0f);
+        return true;
+    }
+
+    bool vr_aim_in_room_metres(int hand, Mat4* out)
+    {
+        if (!out || hand < 0 || hand > 1 || !g_have_origin)
+            return false;
+        if (!g_aim_valid[hand])
+            return vr_hand_in_room_metres(hand, out);
+        *out = game_from_xr_pose(compose(origin_inverse(), debug_yaw(g_aim[hand])).m, 1.0f);
         return true;
     }
 

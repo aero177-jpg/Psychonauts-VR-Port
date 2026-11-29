@@ -143,6 +143,70 @@ namespace psyvr
             seat.have = false;
         }
 
+        // First person in Raz's body (kGodViewBody). The seat is latched to
+        // his body, not to his animated head (as the Legend mod's: following
+        // the head bone made idle and walk clips sway the view): his origin,
+        // [body] eye_height up, the world [body] world_scale times smaller.
+        // The drawn body is placed under the head by the shim (body_pose,
+        // with its eye_forward), so the seat has no forward offset.
+        const float kBodyCameraBack = 150.0f;
+
+        // Camera -> world for a level heading (hx, hz): columns X = Y x Z,
+        // Y = up, Z = -forward (as level_rot).
+        void heading_rot(float hx, float hz, float rot[3][3])
+        {
+            const float r[3][3] = { { -hz, 0.0f, -hx }, { 0.0f, 1.0f, 0.0f }, { hx, 0.0f, -hz } };
+            memcpy(rot, r, sizeof(r));
+        }
+
+        void body_seat(const GodFrameIn& in, GodSeatState& seat, GodFrameOut& out)
+        {
+            float fx = 0.0f, fz = 1.0f;
+            if (in.raz_fwd_ok)
+            {
+                const float h = sqrtf(in.raz_fwd[0] * in.raz_fwd[0] + in.raz_fwd[2] * in.raz_fwd[2]);
+                if (h > 1e-3f)
+                {
+                    fx = in.raz_fwd[0] / h;
+                    fz = in.raz_fwd[2] / h;
+                }
+            }
+            // On entry and on a view reset the view faces where Raz does.
+            if (!seat.body_have || in.reset)
+            {
+                seat.body_heading[0] = fx;
+                seat.body_heading[1] = 0.0f;
+                seat.body_heading[2] = fz;
+                seat.body_have = true;
+                log("god: body view: eyes %.0f up, world x%.2f smaller; heading %.2f %.2f",
+                    config().body_eye_height, config().body_scale, fx, fz);
+            }
+            // The right stick turns (right = to the right), smoothly.
+            const float step = in.dt_ms > 0.0f && in.dt_ms < 100.0f ? in.dt_ms * 0.001f : 0.0f;
+            if (in.pad_ok && !in.stick_clicked && !in.stick_settling)
+            {
+                const float a = shaped(in.stick_x) * config().god_turn_speed * 0.01745329f * step;
+                if (a != 0.0f)
+                {
+                    const float hx = seat.body_heading[0], hz = seat.body_heading[2];
+                    const float rx = -hz, rz = hx;      // the view's right (X column)
+                    float nx = hx * cosf(a) + rx * sinf(a), nz = hz * cosf(a) + rz * sinf(a);
+                    const float n = sqrtf(nx * nx + nz * nz);
+                    if (n > 1e-3f)
+                    {
+                        seat.body_heading[0] = nx / n;
+                        seat.body_heading[2] = nz / n;
+                    }
+                }
+            }
+            heading_rot(seat.body_heading[0], seat.body_heading[2], out.rot);
+            out.pos[0] = in.raz[0];
+            out.pos[1] = in.raz[1] + config().body_eye_height;
+            out.pos[2] = in.raz[2];
+            out.scale = config().body_scale;
+            seat.have = false;
+        }
+
         // A plain view: what the draws show without a seat (the game camera,
         // levelled under horizon lock as update_horizon_lock does), so a
         // glide ends exactly where the plain path takes over.
@@ -267,12 +331,165 @@ namespace psyvr
             memcpy(seat.last_rot, out.rot, sizeof(seat.last_rot));
             seat.last_scale = out.scale;
         }
+
+        // The seats' frame (GodSeatState::grav). Levels with their own
+        // gravity (Sasha's Shooting Gallery, the Milkman Conspiracy) let Raz
+        // stand on walls; the game's camera rolls with him so he stands up on
+        // screen, and horizon lock is off there (auto). The seats (god mode,
+        // the body view, the level seat) are built with +Y up, so they are
+        // built in this frame instead, its Y on Raz's up, and turned back to
+        // the world. Its Y eases to the target (kGravSeconds) by the
+        // shortest turn, so it never flips, and a turn of the frame turns the
+        // seat's centre about Raz with it (the seat state is local).
+        const float kGravSeconds = 0.25f;
+
+        void m3_mul(const float a[3][3], const float b[3][3], float o[3][3])
+        {
+            float t[3][3];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    t[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+            memcpy(o, t, sizeof(t));
+        }
+
+        // a^T b
+        void m3_tmul(const float a[3][3], const float b[3][3], float o[3][3])
+        {
+            float t[3][3];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    t[i][j] = a[0][i] * b[0][j] + a[1][i] * b[1][j] + a[2][i] * b[2][j];
+            memcpy(o, t, sizeof(t));
+        }
+
+        void m3_vec(const float a[3][3], const float v[3], float o[3])
+        {
+            float t[3];
+            for (int i = 0; i < 3; ++i)
+                t[i] = a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2];
+            memcpy(o, t, sizeof(t));
+        }
+
+        // a^T v
+        void m3_tvec(const float a[3][3], const float v[3], float o[3])
+        {
+            float t[3];
+            for (int i = 0; i < 3; ++i)
+                t[i] = a[0][i] * v[0] + a[1][i] * v[1] + a[2][i] * v[2];
+            memcpy(o, t, sizeof(t));
+        }
+
+        bool normalize3(float v[3])
+        {
+            const float n = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (!(n > 1e-6f))
+                return false;
+            for (int k = 0; k < 3; ++k)
+                v[k] /= n;
+            return true;
+        }
+
+        // Columns orthonormal again, keeping Y (the up) and the heading.
+        void m3_orthonormalize(float g[3][3])
+        {
+            float y[3] = { g[0][1], g[1][1], g[2][1] }, z[3] = { g[0][2], g[1][2], g[2][2] };
+            if (!normalize3(y))
+                return;
+            const float d = z[0] * y[0] + z[1] * y[1] + z[2] * y[2];
+            for (int k = 0; k < 3; ++k)
+                z[k] -= d * y[k];
+            if (!normalize3(z))
+                return;
+            const float x[3] = { y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0] };
+            for (int k = 0; k < 3; ++k)
+            {
+                g[k][0] = x[k];
+                g[k][1] = y[k];
+                g[k][2] = z[k];
+            }
+        }
+
+        // Eases seat.grav's Y toward the target up; true if it turned, with
+        // the world turn in `d`.
+        bool update_gravity(const GodFrameIn& in, GodSeatState& seat, float d[3][3])
+        {
+            float t[3] = { 0.0f, 1.0f, 0.0f };
+            if (!in.lock && in.raz_up_ok)
+            {
+                float u[3] = { in.raz_up[0], in.raz_up[1], in.raz_up[2] };
+                if (normalize3(u))
+                    memcpy(t, u, sizeof(t));
+            }
+            const bool tilted = t[1] < 0.9986f;     // 3 deg
+            if (tilted != seat.grav_tilted)
+            {
+                seat.grav_tilted = tilted;
+                log("god: seats' up %s (Raz's up %.2f %.2f %.2f)", tilted ? "follows Raz" : "is world up", t[0], t[1], t[2]);
+            }
+            const float u[3] = { seat.grav[0][1], seat.grav[1][1], seat.grav[2][1] };
+            const float c = fminf(fmaxf(u[0] * t[0] + u[1] * t[1] + u[2] * t[2], -1.0f), 1.0f);
+            const float angle = acosf(c);
+            if (angle < 1e-4f)
+                return false;
+            float axis[3] = { u[1] * t[2] - u[2] * t[1], u[2] * t[0] - u[0] * t[2], u[0] * t[1] - u[1] * t[0] };
+            if (!normalize3(axis))
+            {
+                // Straight opposite: about the frame's own X.
+                axis[0] = seat.grav[0][0];
+                axis[1] = seat.grav[1][0];
+                axis[2] = seat.grav[2][0];
+            }
+            // A cut (no view last frame) goes there at once.
+            const float dt = in.real_dt > 0.0f && in.real_dt < 0.1f ? in.real_dt : 0.0f;
+            const float k = seat.view_kind < 0 ? 1.0f : 1.0f - expf(-dt / kGravSeconds);
+            const float a = angle * k;
+            if (a < 1e-6f)
+                return false;
+            // Rodrigues: d = I cos a + sin a [axis]x + (1 - cos a) axis axis^T.
+            const float ca = cosf(a), sa = sinf(a), v = 1.0f - ca;
+            const float x = axis[0], y = axis[1], z = axis[2];
+            const float r[3][3] = { { ca + x * x * v, x * y * v - z * sa, x * z * v + y * sa },
+                                    { y * x * v + z * sa, ca + y * y * v, y * z * v - x * sa },
+                                    { z * x * v - y * sa, z * y * v + x * sa, ca + z * z * v } };
+            memcpy(d, r, sizeof(r));
+            m3_mul(d, seat.grav, seat.grav);
+            m3_orthonormalize(seat.grav);
+            return true;
+        }
+
+        // The seat (out.pos / out.rot, the seats' frame) into the world.
+        void seat_to_world(const GodSeatState& seat, GodFrameOut& out)
+        {
+            m3_vec(seat.grav, out.pos, out.pos);
+            m3_mul(seat.grav, out.rot, out.rot);
+        }
     }
 
-    void god_frame(const GodFrameIn& in, GodSeatState& seat, GodFrameOut& out)
+    void god_frame(const GodFrameIn& world_in, GodSeatState& seat, GodFrameOut& out)
     {
         out.write_count = 0;
         out.seat = false;
+        // The seats are worked out in the seats' frame (update_gravity):
+        // `in` is the input in it; camera_writes and the glide take world.
+        float g_old[3][3], d[3][3];
+        memcpy(g_old, seat.grav, sizeof(g_old));
+        const bool turned = update_gravity(world_in, seat, d);
+        if (turned && seat.have)
+        {
+            // The centre turns about Raz with the frame.
+            float a[3];
+            m3_vec(g_old, seat.anchor, a);
+            const float rel[3] = { a[0] - world_in.raz[0], a[1] - world_in.raz[1], a[2] - world_in.raz[2] };
+            m3_vec(d, rel, a);
+            for (int k = 0; k < 3; ++k)
+                a[k] += world_in.raz[k];
+            m3_tvec(seat.grav, a, seat.anchor);
+        }
+        GodFrameIn in = world_in;
+        m3_tvec(seat.grav, world_in.raz, in.raz);
+        m3_tvec(seat.grav, world_in.cam_pos, in.cam_pos);
+        m3_tvec(seat.grav, world_in.raz_fwd, in.raz_fwd);
+        m3_tmul(seat.grav, world_in.cam_rot, in.cam_rot);
         const bool level = in.view == kGodViewLevel;
         // A recentre (both stick clicks) is also the full reset of the
         // stick's session values, as in the Underworld mod.
@@ -316,23 +533,49 @@ namespace psyvr
         }
         adjusting = in.view != kGodViewPlain && in.pad_ok && in.stick_clicked &&
                     (adjusting || shaped(in.stick_x) != 0.0f || shaped(in.stick_y) != 0.0f);
-        if (in.view == kGodViewPlain)
+        if (in.view != kGodViewBody)
+            seat.body_have = false;
+        if (in.view == kGodViewBody)
         {
-            plain_view(in, seat, out);
+            body_seat(in, seat, out);
+            out.seat = true;
+            seat_to_world(seat, out);
+            camera_writes(world_in, out, true);
+            // The game camera this far behind the eyes (level heading): with
+            // it inside Raz the game does not draw him at all (nor his
+            // shadow; a cull on the camera's position, not traced yet).
+            // Culling and movement only need its direction.
+            float back[3];
+            m3_vec(seat.grav, seat.body_heading, back);
+            for (unsigned i = 0; i < out.write_count; ++i)
+                if (out.writes[i].offset == 0x08)
+                {
+                    float p[3];
+                    memcpy(p, out.writes[i].bytes, 12);
+                    for (int k = 0; k < 3; ++k)
+                        p[k] -= back[k] * kBodyCameraBack;
+                    memcpy(out.writes[i].bytes, p, 12);
+                }
+        }
+        else if (in.view == kGodViewPlain)
+        {
+            // The game camera itself: from the world input, so no frame.
+            plain_view(world_in, seat, out);
             // First person under horizon lock: the levelled camera becomes a
             // seat and the game camera is aimed along the head, so the
             // culling follows the eyes, not the stick's hidden pitch.
             if (in.first_person && in.lock)
             {
                 out.seat = true;
-                camera_writes(in, out, true);
+                camera_writes(world_in, out, true);
             }
         }
         else if (level)
         {
             level_seat(in, seat, out);
             out.seat = true;
-            camera_writes(in, out, true);
+            seat_to_world(seat, out);
+            camera_writes(world_in, out, true);
         }
         else
         {
@@ -348,7 +591,8 @@ namespace psyvr
                 log("god: seat on (Raz at %.0f %.0f %.0f, seat %.0f %.0f %.0f, x%.1f)", in.raz[0], in.raz[1],
                     in.raz[2], out.pos[0], out.pos[1], out.pos[2], out.scale);
             out.seat = true;
-            camera_writes(in, out, false);
+            seat_to_world(seat, out);
+            camera_writes(world_in, out, false);
         }
         // After the writes: the game culls for the view being glided to.
         glide(in, seat, out);

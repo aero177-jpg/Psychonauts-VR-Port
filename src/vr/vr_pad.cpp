@@ -1,5 +1,6 @@
 #include "vr_pad.h"
 #include "dpad_gesture.h"
+#include "menu_pointer.h"
 #include "pad_script.h"
 #include "vr_session.h"
 #include "xr_runtime.h"
@@ -390,6 +391,10 @@ namespace psyvr
         bool g_rc_fired = false;            // the hold toggled god mode
         bool g_rc_pushed = false;           // clicked and pushed: adjusting the view
         ULONGLONG g_r3_pulse_until = 0;     // a tap's R3 reaches the game until then
+        ULONGLONG g_press_until = 0;        // vr_pad_press_buttons
+        WORD g_press_buttons = 0;
+        ULONGLONG g_aim_until = 0;          // vr_pad_aim_left_stick
+        SHORT g_aim_x = 0, g_aim_y = 0;
         VrRightStick g_rs;
         volatile LONG g_god_toggle_pending = 0;
         volatile LONG g_view_reset_pending = 0;
@@ -509,8 +514,28 @@ namespace psyvr
                 pad.sThumbRY = merge_axis(pad.sThumbRY, r.sThumbRY);
             }
             apply_script(pad);
+            // The menu pointer on a game menu (menu_pointer.h): its trigger is
+            // the left mouse button (game_psy.cpp), not a trigger.
+            {
+                int hand = 1;
+                if (pointer_owns_trigger(&hand))
+                {
+                    if (hand == 0)
+                        pad.bLeftTrigger = 0;
+                    else
+                        pad.bRightTrigger = 0;
+                }
+            }
             start_hold(pad);
             right_click(pad);
+            if (GetTickCount64() < g_press_until)
+                pad.wButtons |= g_press_buttons;
+            // A hand standing in for the left stick.
+            if (GetTickCount64() < g_aim_until)
+            {
+                pad.sThumbLX = merge_axis(pad.sThumbLX, g_aim_x);
+                pad.sThumbLY = merge_axis(pad.sThumbLY, g_aim_y);
+            }
             // The settings overlay navigates with it instead.
             if (overlay_takes(pad))
                 pad = XINPUT_GAMEPAD{};
@@ -649,6 +674,19 @@ namespace psyvr
     void vr_pad_press_r3()
     {
         g_r3_pulse_until = GetTickCount64() + kR3PulseMs;
+    }
+
+    void vr_pad_press_buttons(unsigned short buttons, unsigned ms)
+    {
+        g_press_buttons = buttons;
+        g_press_until = GetTickCount64() + ms;
+    }
+
+    void vr_pad_aim_left_stick(float x, float y)
+    {
+        g_aim_x = axis(fminf(fmaxf(x, -1.0f), 1.0f));
+        g_aim_y = axis(fminf(fmaxf(y, -1.0f), 1.0f));
+        g_aim_until = GetTickCount64() + 150;
     }
 
     void vr_keyboard_frame()

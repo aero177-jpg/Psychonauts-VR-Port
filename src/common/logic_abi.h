@@ -20,6 +20,7 @@
 
 #include "config.h"
 #include "../vr/god_frame.h"
+#include "../vr/body_ik.h"
 #include "../vr/psy_theatre.h"
 #include "../vr/vr_math.h"
 
@@ -29,7 +30,7 @@
 
 namespace psyvr
 {
-    const unsigned kLogicAbiVersion = 27;       // 27: Config debug_astralathe_console
+    const unsigned kLogicAbiVersion = 36;       // 36: GodFrameIn raz_up, GodSeatState grav, BodyPoseIn grav. 35: LogicHost loading_screen. 34: Config body_hide_wrists. 33: Config swat_left, push_*, melee_force_step, tk_aim_response. 32: BodyArmIn shoulder, BodyArmOut shoulder, Config body_thumb_up. 31: Config body_arms int, hand_scale, finger_curl, curl_test; BodyArmsIn mode / hand_scale, BodyArmOut fold. 30: Config body_follow_lean, tk_*. 29: Config first_person_body, GodSeatState body_*, LogicApi body_arms / body_pose, Config body_*
 
     // The shim -> the logic.
     struct LogicHost
@@ -50,6 +51,9 @@ namespace psyvr
         // game_psy.h: game_theatre_eyes (the theatre shows: its virtual
         // eyes, psy_theatre.h).
         bool (*theatre_eyes)(TheatreEyes* out);
+        // game_psy.h: game_loading_screen (the calling thread is a loader
+        // thread drawing a loading screen).
+        bool (*loading_screen)();
     };
 
     // The logic -> the shim: stereo.h's functions, one each.
@@ -85,6 +89,9 @@ namespace psyvr
         void (*god_frame)(const GodFrameIn* in, GodSeatState* seat, GodFrameOut* out);
         void (*god_seat_to_view)(const float seat_pos[3], const float seat_rot[3][3],
                                  const float cam_pos[3], const float cam_rot[3][3], Mat4* out);
+        // First person in Raz's body (body_ik.h): his arms to the controllers.
+        void (*body_arms)(const BodyArmsIn* in, BodyArmsOut* out);
+        void (*body_pose)(const BodyPoseIn* in, BodyPoseOut* out);
     };
 }
 

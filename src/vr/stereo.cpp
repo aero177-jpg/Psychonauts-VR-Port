@@ -145,6 +145,11 @@ namespace psyvr
         Kind g_kind = KindMono;
         bool g_patched_wvp = false;
         uint64_t g_patched_bb = 0;      // billboard registers holding an eye's values
+        // A loading screen's 2D backdrop (KindPicture from 2D art): the
+        // factor its x is scaled by in each eye (c10.x, c11.x), so the eye
+        // shows the middle of the game's 2D screen at the theatre's shape,
+        // as the 3D is. 0 = not one.
+        float g_backdrop_x = 0.0f;
 
         unsigned g_counts[8] = {};
         unsigned g_frame_index = 0;
@@ -985,6 +990,7 @@ namespace psyvr
     int stereo_plan_draw()
     {
         g_fullscreen_sprite = false;
+        g_backdrop_x = 0.0f;
         const int plan = plan_fade(plan_game_draw());
         frame_sum_draw(plan);
         log_small_texture_2d(plan);
@@ -1050,6 +1056,32 @@ namespace psyvr
                 ++g_counts[g_kind];
                 return mode == 2 ? 3 : 0;
             }
+        }
+        // A loading screen's 2D backdrop: 2D art drawn before any camera
+        // draw of a loader thread's frame, e.g. the vortex behind the falling
+        // Raz while the main menu loads (a 512 x 512 texture on a rotating
+        // quad larger than the screen; docs/findings.md 2026-11-28). On the
+        // HUD screen it sat in front of Raz and filled the game's wide 2D
+        // screen; drawn into each eye like the other loading screens'
+        // pictures, it is behind him, at the theatre's shape.
+        if (g_kind == Kind2D && !g_frame_scene && g_tex0_w >= 64 && g_tex0_h >= 64 && game_loading_screen())
+        {
+            g_kind = KindPicture;
+            ++g_counts[KindScreen];
+            // c10 = (2 / width, -2 / height) of the 2D screen in units:
+            // its shape is |c10.y| / |c10.x|. In the theatre's screen style
+            // the eye shows the game's view at the theatre's shape, so x is
+            // scaled about the middle to show that much of the 2D screen.
+            g_backdrop_x = 1.0f;
+            TheatreEyes theatre{};
+            if (game_theatre_eyes(&theatre) && theatre.style == kTheatreScreen && theatre.aspect > 0.1f &&
+                fabsf(g_c[10][0]) > 1e-6f)
+                g_backdrop_x = fabsf(g_c[10][1]) / fabsf(g_c[10][0]) / theatre.aspect;
+            static unsigned told = 0;
+            if (told++ < 4)
+                log("stereo: a loading screen's 2D backdrop (%ux%u texture): drawn into each eye, x scaled %.3f",
+                    g_tex0_w, g_tex0_h, g_backdrop_x);
+            return 1;
         }
         // Sprite.vsh (screen position = v0 * c10 + c11) scaled to cover the
         // whole screen (the game's full-screen triangle: c10 (2, -4), c11
@@ -1140,6 +1172,15 @@ namespace psyvr
         if (g_kind == KindReticle)
         {
             device->SetVertexShaderConstantF(10, &g_reticle_c[eye][0][0], 2);
+            g_patched_bb |= (1ull << 10) | (1ull << 11);
+        }
+        if (g_kind == KindPicture && g_backdrop_x > 0.0f && g_backdrop_x != 1.0f)
+        {
+            float c[2][4];
+            memcpy(c, g_c[10], sizeof(c));
+            c[0][0] *= g_backdrop_x;
+            c[1][0] *= g_backdrop_x;
+            device->SetVertexShaderConstantF(10, &c[0][0], 2);
             g_patched_bb |= (1ull << 10) | (1ull << 11);
         }
         if (g_kind == KindCamera)

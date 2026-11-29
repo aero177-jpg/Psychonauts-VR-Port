@@ -38,6 +38,9 @@ namespace psyvr
         kGodViewGod = 1,            // god mode's seat
         kGodViewLevel = 2,          // classic view under horizon lock: the seat is the game camera
                                     // itself, turned level (its yaw only); the camera is aimed
+        kGodViewBody = 3,           // first person in Raz's body ([controls] first_person_body): the
+                                    // seat at his eyes, the game's chase camera underneath (so he is
+                                    // drawn), the camera aimed along the head
     };
 
     struct GodFrameIn
@@ -67,6 +70,10 @@ namespace psyvr
         Mat4 head;                  // vr_head_in_room_metres
         bool fov_ok;                // vr_eye_fov_extent
         float fov_up, fov_down, fov_side;
+        // Raz's up (his body matrix's second row), world: the seats' up
+        // when horizon lock does not apply (GodSeatState::grav).
+        bool raz_up_ok;
+        float raz_up[3];
     };
 
     struct GodWrite

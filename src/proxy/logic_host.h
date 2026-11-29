@@ -15,6 +15,7 @@
 // reload.
 
 #include "../vr/god_frame.h"
+#include "../vr/body_ik.h"
 
 namespace psyvr
 {
@@ -29,4 +30,7 @@ namespace psyvr
     bool logic_god_frame(const GodFrameIn& in, GodSeatState& seat, GodFrameOut& out);
     bool logic_god_seat_to_view(const float seat_pos[3], const float seat_rot[3][3], const float cam_pos[3],
                                 const float cam_rot[3][3], Mat4* out);
+    // First person in Raz's body (body_ik.h), forwarded; false with no logic loaded.
+    bool logic_body_arms(const BodyArmsIn& in, BodyArmsOut& out);
+    bool logic_body_pose(const BodyPoseIn& in, BodyPoseOut& out);
 }

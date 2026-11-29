@@ -91,6 +91,9 @@ namespace psyvr
     struct XrFrame
     {
         TrackedPose poses[kPoseCount];
+        // The controllers' aim poses (hand 0 left, 1 right): where each
+        // points, -Z along the ray. For the menu pointer.
+        TrackedPose aim[2];
         XrEyeView eyes[2];
         bool eyes_valid;
         // The eyes located in LOCAL space (what the layer is submitted

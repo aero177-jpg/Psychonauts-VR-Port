@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 // Everything that reads or writes Psychonauts.exe's own memory, kept in one
 // place. Addresses are from the Steam build; each hook and code patch checks
 // the original bytes before writing.
@@ -71,10 +72,69 @@ namespace psyvr
     // when it does not show.
     struct TheatreEyes;
     bool game_theatre_eyes(TheatreEyes* out);
+    // A loading screen is being drawn: the calling thread is not the one the
+    // VR session submits from (the game's loader thread draws and presents
+    // loading screens, docs/findings.md 2026-11-17). False before VR runs.
+    bool game_loading_screen();
 
     // Addresses of the game's stored XInput GetState / SetState function
     // pointers, for the VR pad hook (vr_pad.cpp): the exe's import slots for
     // xinput1_3, made writable. nullptr = not the expected exe, no hook.
     void* game_xinput_get_state_slot();
     void* game_xinput_set_state_slot();
+
+    // First-person body research (docs/findings.md, "Raz's skeleton"). Game
+    // thread (the pipe's `skeleton` command). The dump: Raz's mesh,
+    // its skeletons and every bone (name, parent, flags, skeleton-space
+    // position, local quaternion and offset), one line each, "ok" first.
+    std::string game_skeleton_dump();
+    // The pipe's `fpbody <key> <value>`: `hide 1` collapses Raz's neck and
+    // head (neckJA_1's subtree and the hat skeleton) to the top of his spine
+    // after each of his entity updates, in any view (the body view does it
+    // on its own).
+    std::string game_body_command(const char* key, float value);
+
+    // The melee gestures' live numbers, for the overlay ([body] swat_*,
+    // push_*): the right hand's inward speed now and its recent peak (m/s,
+    // decaying) and its angle from straight inward (degrees), the left
+    // hand's inward speed, the push's forward speed (the slower hand), how
+    // many gestures have pressed X, the speed and combo step ('a'..'c') of
+    // the last one.
+    struct SwatDebug
+    {
+        bool active;                // the body view is showing and a hand is tracked
+        float inward_now, inward_peak;
+        float angle_now;
+        float left_now, left_peak;
+        float push_now, push_peak;
+        unsigned count;
+        float last_speed;
+        char last_step;
+    };
+    // Asks the game's Lua for this step of the melee combo ('a' right chop,
+    // 'b' left chop, 'c' push) on the next melee press; 0 takes the request
+    // back. False if it cannot (no Lua hook: needs Astralathe and the PsyVR
+    // mod folder).
+    bool game_melee_step(char step);
+    // Control pipe: "melee a|b|c" forces that step and presses X.
+    std::string game_melee_command(const char* step);
+    SwatDebug game_swat_debug();
+    // Telekinesis aimed by hand ([body] tk_*), for the overlay: the player's
+    // claw state (-1 unreadable), whether it holds something (the throw
+    // aim), whether the hand aims now, the left stick it gives, the
+    // distance the hand asks for and how far the aim is from it (units).
+    struct TkAimDebug
+    {
+        int state;
+        bool holding;
+        bool active;
+        float x, y;
+        float want_dist, error;
+    };
+    TkAimDebug game_tk_aim_debug();
+    // The pipe's `peek <where> <dwords>` / `poke <where> <hex dword>`, for
+    // research: `where` is a hex address or raz / mesh (Raz's entity, his
+    // mesh instance) with an optional +hex offset.
+    std::string game_peek(const char* where, unsigned count);
+    std::string game_poke(const char* where, unsigned value);
 }

@@ -36,6 +36,8 @@ set SRC=%SRC% "%ROOT%src\vr\vr_session.cpp"
 set SRC=%SRC% "%ROOT%src\vr\vr_submit.cpp"
 set SRC=%SRC% "%ROOT%src\proxy\logic_host.cpp"
 set SRC=%SRC% "%ROOT%src\vr\hud.cpp"
+set SRC=%SRC% "%ROOT%src\vr\menu_pointer.cpp"
+set SRC=%SRC% "%ROOT%src\vr\brightness.cpp"
 set SRC=%SRC% "%ROOT%src\vr\vr_pad.cpp"
 set SRC=%SRC% "%ROOT%src\vr\pad_script.cpp"
 set SRC=%SRC% "%ROOT%src\vr\dpad_gesture.cpp"
@@ -102,6 +104,7 @@ set LSRC=%LSRC% "%ROOT%src\vr\stereo.cpp"
 set LSRC=%LSRC% "%ROOT%src\vr\vr_math.cpp"
 set LSRC=%LSRC% "%ROOT%src\vr\god_frame.cpp"
 set LSRC=%LSRC% "%ROOT%src\vr\god_seat.cpp"
+set LSRC=%LSRC% "%ROOT%src\vr\body_ik.cpp"
 
 echo Compiling logic...
 del /q "%LOGICOUT%\*.obj" 2>nul

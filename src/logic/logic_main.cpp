@@ -59,6 +59,11 @@ namespace psyvr
         return g_host->theatre_eyes(out);
     }
 
+    bool game_loading_screen()
+    {
+        return g_host->loading_screen();
+    }
+
     Mat4 vr_eye_projection(int eye, float near_z, float far_z)
     {
         Mat4 m = Mat4::identity();
@@ -82,6 +87,16 @@ namespace psyvr
                               Mat4* out)
         {
             *out = god_seat_to_game_view(sp, sr, cp, cr);
+        }
+
+        void body_arms_api(const BodyArmsIn* in, BodyArmsOut* out)
+        {
+            body_arms(*in, *out);
+        }
+
+        void body_pose_api(const BodyPoseIn* in, BodyPoseOut* out)
+        {
+            body_pose(*in, *out);
         }
     }
 }
@@ -133,6 +148,8 @@ extern "C" bool psyvr_logic_create(const psyvr::LogicHost* host, psyvr::LogicApi
     api->end = stereo_end;
     api->god_frame = god_frame_api;
     api->god_seat_to_view = god_seat_to_view;
+    api->body_arms = body_arms_api;
+    api->body_pose = body_pose_api;
     return true;
 }
 

@@ -496,8 +496,13 @@ function Wait-Status([string]$Level, [int]$TimeoutSec = 60) {
 # -Save <name>: the named test save goes into the test slot and the Astralathe
 # test mod picks Continue on the main menu, so the game goes straight to that
 # save's level (-Continue alone = -Save gpc). Without either: the main menu.
+# -Level <code>: instead the test mod loads that level straight from the main
+# menu (Global.levelScript:loadNewLevel, as the game's own scripts do; codes
+# in docs/LEVELS.md, e.g. CARE, MCTC), with no save and no story state.
 # Refuses when the game is already running, unless -Force (then kills it).
-function Start-TestGame([string[]]$Ini = @(), [switch]$Continue, [string]$Save = '', [switch]$Force) {
+function Start-TestGame([string[]]$Ini = @(), [switch]$Continue, [string]$Save = '', [string]$Level = '', [switch]$Force) {
+    if ($Level -and ($Save -or $Continue)) { throw "Start-TestGame: -Level and -Save / -Continue exclude each other" }
+    if ($Level -and $Level -notmatch '^[A-Za-z0-9]{4}$') { throw "Start-TestGame: -Level takes a 4-character level code (e.g. CARE, MMI1)" }
     if ($Continue -and -not $Save) { $Save = 'gpc' }
     if ($Save) { $Continue = $true; if (-not $TestSaves.Contains($Save)) { throw "unknown test save '$Save'" } }
     if (Get-Process -Name $GameExe -ErrorAction SilentlyContinue) {
@@ -509,6 +514,17 @@ function Start-TestGame([string[]]$Ini = @(), [switch]$Continue, [string]$Save =
     Save-UserIni | Out-Null
     $mod = Join-Path $GameDir "ModResource\PsyVRTest"
     Remove-Item $mod -Recurse -Force -ErrorAction SilentlyContinue
+    if ($Level) {
+        if (-not (Test-Path (Join-Path $GameDir 'dsound.dll'))) { throw "Start-TestGame -Level: Astralathe is not installed" }
+        New-Item -ItemType Directory -Force (Join-Path $GameDir 'ModResource') | Out-Null
+        Copy-Item "$RepoDir\tools\astralathe_test_mod\PsyVRTest" (Join-Path $GameDir "ModResource") -Recurse -Force
+        $hook = Join-Path $mod 'Scripts\st\STMU_hooks.lua'
+        $text = [IO.File]::ReadAllText($hook)
+        $call = "GamePrint(""psyvr: test hook - level $($Level.ToUpper())"")`r`n`t`tGlobal.levelScript:loadNewLevel('$($Level.ToUpper())')"
+        $text = $text -replace 'GamePrint\("psyvr: test hook - Continue"\)\r?\n\s*MainMenuProcessSelection\(2\)', $call
+        if ($text -notmatch 'loadNewLevel') { throw "Start-TestGame -Level: the test hook's Continue call was not found" }
+        [IO.File]::WriteAllText($hook, $text)
+    }
     if ($Continue) {
         if (-not (Test-Path (Join-Path $GameDir 'dsound.dll'))) { throw "Start-TestGame -Continue: Astralathe is not installed" }
         New-Item -ItemType Directory -Force (Join-Path $GameDir 'ModResource') | Out-Null
@@ -567,10 +583,12 @@ function Set-SimDisplaySettings {
 # with -Save / -Continue for that save's level), then -Wait more seconds;
 # reports whether the game is alive plus the key log lines. Stops it unless -Keep.
 function Quick-Vr([string[]]$Ini = @(), [int]$Wait = 10, [switch]$Keep, [switch]$Continue, [string]$Save = '',
-                  [switch]$Force = $true) {
+                  [string]$Level = '', [switch]$Force = $true) {
     if ($Continue -and -not $Save) { $Save = 'gpc' }
-    Start-TestGame -Ini $Ini -Save $Save -Force:$Force
+    Start-TestGame -Ini $Ini -Save $Save -Level $Level -Force:$Force
     if ($null -eq (Wait-Log $PsyLog 'first frame accepted' 300)) { 'no VR frame (see psyvr.log)' }
+    elseif ($Level -and $null -eq (Wait-Status $Level.ToUpper() 300)) { "never reached level $($Level.ToUpper())" }
+    elseif ($Level) { "in level $($Level.ToUpper()) (loaded from the main menu)" }
     elseif ($Save -and $null -eq (Wait-Status (Get-SaveLevel $Save) 300)) { "never reached $(Get-SaveLevel $Save -Long)" }
     elseif ($Save) { "in $(Get-SaveLevel $Save -Long) (save '$Save')" }
     for ($t = 0; $t -lt $Wait; $t += 2) {
@@ -623,6 +641,11 @@ public static class Eyes {
     // (R(x+s) ~ L(x), in scaled pixels, ties to the smaller |s|), its cost, the
     // cost at s = 0 (mean abs grey difference).
     public static double[] Compare(string left, string right, int width, int bands, int maxShift) {
+        return Compare(left, right, width, bands, maxShift, 0);
+    }
+    // The search runs over offset +- maxShift (scaled pixels): asymmetric eye
+    // frusta put far things a fixed distance apart in the two pictures.
+    public static double[] Compare(string left, string right, int width, int bands, int maxShift, int offset) {
         int w, h, sw, w2, h2, sw2;
         var L = Load(left, width, out w, out h, out sw);
         var R = Load(right, width, out w2, out h2, out sw2);
@@ -638,13 +661,15 @@ public static class Eyes {
         for (int b = 0; b < bands; b++) {
             int y0 = h * b / bands, y1 = h * (b + 1) / bands;
             double best = double.MaxValue, c0 = 0; int bestS = 0;
+            int margin = Math.Abs(offset) + maxShift;
+            if (2 * margin >= w) throw new ArgumentException("offset + maxShift too large for the picture");
             for (int k = 0; k <= 2 * maxShift; k++) {
-                int s = (k % 2 == 1) ? -(k + 1) / 2 : k / 2;     // 0, -1, 1, -2, 2 ...
+                int s = offset + ((k % 2 == 1) ? -(k + 1) / 2 : k / 2);     // offset, -1, +1, -2, +2 ...
                 double c = 0; int m = 0;
                 for (int y = y0; y < y1; y++)
-                    for (int x = maxShift; x < w - maxShift; x++) { c += Math.Abs(gr[y * w + x + s] - gl[y * w + x]); m++; }
+                    for (int x = margin; x < w - margin; x++) { c += Math.Abs(gr[y * w + x + s] - gl[y * w + x]); m++; }
                 c /= Math.Max(1, m);
-                if (s == 0) c0 = c;
+                if (s == offset) c0 = c;
                 if (c < best) { best = c; bestS = s; }
             }
             res[4 + 3 * b] = bestS; res[5 + 3 * b] = best; res[6 + 3 * b] = c0;
@@ -662,21 +687,47 @@ public static class Eyes {
 # first) the best x shift with R(x+s) ~ L(x), in pixels of the eye picture.
 # With parallel eyes and a symmetric view, distant things have shift ~0 and
 # nearer ones a negative shift; a positive shift means crossed eyes.
-function Compare-Eyes([string]$Left, [string]$Right, [int]$Bands = 5, [int]$Width = 480, [int]$MaxShift = 40) {
-    $r = [PsyDrive.Eyes]::Compare($Left, $Right, $Width, $Bands, $MaxShift)
-    $scale = $r[3] / $Width
+# -Offset (pixels of the eye picture, Get-EyeOffset): where far things sit with
+# asymmetric eye frusta; the search is centred there and Rel = Shift - Offset
+# is the shift the sign rules above apply to. Cost0 is the cost at the offset.
+function Compare-Eyes([string]$Left, [string]$Right, [int]$Bands = 5, [int]$Width = 480, [int]$MaxShift = 40,
+                      [double]$Offset = 0) {
+    $srcW = [Drawing.Image]::FromFile($Left)
+    try { $scale = $srcW.Width / $Width } finally { $srcW.Dispose() }
+    $off = [int][Math]::Round($Offset / $scale)
+    $r = [PsyDrive.Eyes]::Compare($Left, $Right, $Width, $Bands, $MaxShift, $off)
     $bandList = for ($b = 0; $b -lt $Bands; $b++) {
+        $shift = [Math]::Round($r[4 + 3 * $b] * $scale, 1)
         [pscustomobject]@{
             Rows = '{0}-{1}%' -f [int](100 * $b / $Bands), [int](100 * ($b + 1) / $Bands)
-            Shift = [Math]::Round($r[4 + 3 * $b] * $scale, 1)
+            Shift = $shift
+            Rel = [Math]::Round($shift - $off * $scale, 1)
             Cost = [Math]::Round($r[5 + 3 * $b], 2)
             Cost0 = [Math]::Round($r[6 + 3 * $b], 2)
         }
     }
     [pscustomobject]@{
         MeanDiff = [Math]::Round($r[0], 2); LumL = [Math]::Round($r[1], 1); LumR = [Math]::Round($r[2], 1)
-        PxPerStep = [Math]::Round($scale, 2); Bands = @($bandList)
+        PxPerStep = [Math]::Round($scale, 2); Offset = [Math]::Round($off * $scale, 1); Bands = @($bandList)
     }
+}
+
+# Where a point straight ahead at infinity lands in the right eye's picture
+# minus the left's, in pixels of an eye picture $EyeWidth wide, from the eyes'
+# frusta the mod logs (`xr: eye fov deg`, the last one). 0 for symmetric eyes
+# or when the line is missing. Quest 3 profile at 1280: about -310.
+function Get-EyeOffset([int]$EyeWidth = 1280, [string]$Log = $PsyLog, [string]$Image = '') {
+    if ($Image) { $img = [Drawing.Image]::FromFile($Image); try { $EyeWidth = $img.Width } finally { $img.Dispose() } }
+    $line = Read-LogLines $Log | Where-Object { $_ -match 'xr: eye fov deg' } | Select-Object -Last 1
+    if (-not $line) { return 0.0 }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $n = @([regex]::Matches(($line -replace '^.*\):', ''), '-?\d+(\.\d+)?') | ForEach-Object { [double]::Parse($_.Value, $inv) })
+    if ($n.Count -lt 8) { return 0.0 }
+    $ahead = foreach ($e in 0, 1) {
+        $tl = [Math]::Tan($n[4 * $e] * [Math]::PI / 180); $tr = [Math]::Tan($n[4 * $e + 1] * [Math]::PI / 180)
+        $EyeWidth * (-$tl) / ($tr - $tl)
+    }
+    return [Math]::Round($ahead[1] - $ahead[0], 1)
 }
 
 # The OpenXR simulator's frame rate, read from its preview window's title.
@@ -840,9 +891,10 @@ function Psy-Sweep([string]$Name = 'sweep', [string[]]$Poses = @('basic'), [int]
     }
     finally { try { Psy-Head -Off | Out-Null } catch { } }
     $ref = Join-Path $dir $list[0].Left
+    $eyeOff = Get-EyeOffset -Image $ref
     foreach ($p in $list) {
-        $st = Compare-Eyes (Join-Path $dir $p.Left) (Join-Path $dir $p.Right)
-        $p | Add-Member Stereo ([pscustomobject]@{ MeanDiff = $st.MeanDiff; Shifts = @($st.Bands | ForEach-Object Shift) })
+        $st = Compare-Eyes (Join-Path $dir $p.Left) (Join-Path $dir $p.Right) -Offset $eyeOff
+        $p | Add-Member Stereo ([pscustomobject]@{ MeanDiff = $st.MeanDiff; Offset = $st.Offset; Shifts = @($st.Bands | ForEach-Object Rel) })
         if ($p -ne $list[0]) {
             $mv = Compare-Eyes $ref (Join-Path $dir $p.Left)
             $p | Add-Member VsReference ([pscustomobject]@{ MeanDiff = $mv.MeanDiff; Shifts = @($mv.Bands | ForEach-Object Shift) })
@@ -889,13 +941,13 @@ function Run-Smoke([string[]]$Ini = @(), [string]$Save = 'gpc', [int]$Settle = 8
             $shot = Psy-Shot smoke
             Copy-Item $shot[0], $shot[1], $shot[2] $out -Force
             $l = Join-Path $out (Split-Path $shot[0] -Leaf); $r = Join-Path $out (Split-Path $shot[1] -Leaf)
-            $eyes = Compare-Eyes $l $r
+            $eyes = Compare-Eyes $l $r -Offset (Get-EyeOffset -Image $l)
             Add-Check 'eyes not black' ($eyes.LumL -gt 8 -and $eyes.LumR -gt 8) ("mean grey L {0} R {1}" -f $eyes.LumL, $eyes.LumR)
             Add-Check 'eyes differ (stereo)' ($eyes.MeanDiff -ge 0.5) ("mean RGB difference {0}" -f $eyes.MeanDiff)
-            $shifts = @($eyes.Bands | ForEach-Object Shift)
+            $shifts = @($eyes.Bands | ForEach-Object Rel)
             $crossed = @($shifts | Where-Object { $_ -gt $eyes.PxPerStep })
             $near = @($shifts | Where-Object { $_ -lt -$eyes.PxPerStep })
-            Add-Check 'disparity sign (nearer = negative)' ($crossed.Count -eq 0 -and $near.Count -gt 0) ("band shifts px: " + ($shifts -join ', '))
+            Add-Check 'disparity sign (nearer = negative)' ($crossed.Count -eq 0 -and $near.Count -gt 0) (("band shifts px, from far things at {0}: " -f $eyes.Offset) + ($shifts -join ', '))
             $simFps = Get-SimFps
         }
         $p = Get-Process -Name $GameExe -ErrorAction SilentlyContinue

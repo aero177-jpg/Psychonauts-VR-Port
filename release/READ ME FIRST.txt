@@ -174,6 +174,13 @@ controls and on-screen prompts apply. A real pad plugged in still works.
  Both stick clicks ........ recentre the view
  Keyboard: F8 recentre, Insert the settings overlay
 
+ Pointing at a menu ... point the right controller at the game's menus or the
+                        settings overlay: the cursor follows it (the game's own
+                        hand cursor on its menus) and the trigger clicks. The game's
+                        Options pages are made for a mouse; this reaches all of
+                        them. On a menu the trigger is the click, not the
+                        pad's trigger. [pointer] in psyvr.ini: on / off, hand.
+
 The settings overlay's "Controls (button guide)" section draws these on a
 pair of Quest 3 controllers and follows any remapping you make in psyvr.ini.
 

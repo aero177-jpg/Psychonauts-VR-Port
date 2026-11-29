@@ -8,6 +8,7 @@
 #include "../common/log.h"
 
 #include <cmath>
+#include <cstring>
 
 namespace psyvr
 {
@@ -171,11 +172,24 @@ namespace psyvr
         g_theatre_failed = false;
     }
 
-    namespace { bool g_last_menu = false; }
+    namespace
+    {
+        bool g_last_menu = false;
+        // The menu screen as hud_composite drew it this frame (the pointer).
+        HudMenuScreen g_menu_screen;
+    }
 
     bool hud_showing_menu()
     {
         return g_last_menu;
+    }
+
+    bool hud_menu_screen(HudMenuScreen* out)
+    {
+        if (!out || !g_menu_screen.valid)
+            return false;
+        *out = g_menu_screen;
+        return true;
     }
 
     bool hud_enabled()
@@ -319,6 +333,7 @@ namespace psyvr
     {
         const bool used = g_used_this_frame;
         g_used_this_frame = false;
+        g_menu_screen.valid = false;
         if (!used || !g_texture || !back_buffer)
             return;
 
@@ -435,6 +450,22 @@ namespace psyvr
                 half_w = w.half_w;
                 half_h = half_w / screen_aspect;
             }
+        }
+        // For the pointer: where the menu screen is in the room. Head-locked
+        // (head_to_room left identity) screen_to_room is in head space.
+        if (menu)
+        {
+            Mat4 head = Mat4::identity();
+            const bool head_locked = memcmp(&head_to_room, &head, sizeof(head)) == 0;
+            g_menu_screen.screen_to_room = screen_to_room;
+            if (head_locked && vr_head_in_room_metres(&head))
+                g_menu_screen.screen_to_room = screen_to_room * head;
+            g_menu_screen.half_w = half_w;
+            g_menu_screen.half_h = half_h;
+            g_menu_screen.u0 = hud_u0;
+            g_menu_screen.u1 = hud_u1;
+            g_menu_screen.screen_aspect = screen_aspect;
+            g_menu_screen.valid = true;
         }
         // A menu or loading screen: all of the game's drawing went to the
         // HUD texture, so the eyes still hold whatever was there before.

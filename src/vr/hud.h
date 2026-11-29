@@ -23,6 +23,21 @@ namespace psyvr
     // behind it: menus, loading), false = the gameplay HUD. For the overlay.
     bool hud_showing_menu();
 
+    // The menu screen (menus, loading, pause) as drawn this frame, for the
+    // pointer: screen space -> room metres (+z away from the viewer), its
+    // half size in metres, and the part of the game's 2D screen it shows
+    // ([u0, u1] across; the 2D screen is screen_aspect wide to 1 high, and
+    // the game's 640 x 480 layout sits in its middle at full height).
+    struct HudMenuScreen
+    {
+        bool valid = false;
+        Mat4 screen_to_room = Mat4::identity();
+        float half_w = 0.0f, half_h = 0.0f;
+        float u0 = 0.0f, u1 = 1.0f;
+        float screen_aspect = 4.0f / 3.0f;
+    };
+    bool hud_menu_screen(HudMenuScreen* out);
+
     // Issues one game draw into the HUD texture instead of the current
     // target. `draw` performs the draw on the real device.
     template <typename Draw>
