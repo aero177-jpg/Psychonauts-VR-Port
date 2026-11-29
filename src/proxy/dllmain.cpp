@@ -56,6 +56,9 @@ extern "C"
         // The first frame is far off, but by now SteamStub has run: this is
         // the earliest point where the game's code is readable.
         log_install_crash_handler();
+        // Which build this is, from its code, before any hook of ours
+        // changes the bytes the fingerprint compares (game_psy.h).
+        game_is_supported_build();
 
         // Before the backend, not after: DXVK creates its Vulkan instance
         // inside Direct3DCreate9, and by then it has to know which Vulkan

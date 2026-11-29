@@ -999,6 +999,19 @@ namespace psyvr
 
     namespace
     {
+    // A loading screen's 2D backdrop drawn into each eye (kind P), laid out
+    // for a 2D screen of shape `shape` (width / height): the factor its x is
+    // scaled by about the middle. In the theatre's screen style the eye is
+    // shown at the theatre's shape (as the 3D is drawn), so the eye shows the
+    // middle of that screen at the theatre's shape; 1 otherwise.
+    float picture_x_scale(float shape)
+    {
+        TheatreEyes theatre{};
+        if (shape > 0.1f && game_theatre_eyes(&theatre) && theatre.style == kTheatreScreen && theatre.aspect > 0.1f)
+            return shape / theatre.aspect;
+        return 1.0f;
+    }
+
     int plan_game_draw()
     {
         if (!g_rt_stereo)
@@ -1063,20 +1076,19 @@ namespace psyvr
         // quad larger than the screen; docs/findings.md 2026-11-28). On the
         // HUD screen it sat in front of Raz and filled the game's wide 2D
         // screen; drawn into each eye like the other loading screens'
-        // pictures, it is behind him, at the theatre's shape.
-        if (g_kind == Kind2D && !g_frame_scene && g_tex0_w >= 64 && g_tex0_h >= 64 && game_loading_screen())
+        // pictures, it is behind him, at the theatre's shape. Not the
+        // full-screen triangle (|c10| >= 2, below): the level loads' 640 x 480
+        // sky is one, already the eye's shape; its c10 (2, -2) read as a
+        // square screen and squeezed it to 3/4 of the theatre's width (user
+        // 2026-11-29).
+        if (g_kind == Kind2D && !g_frame_scene && g_tex0_w >= 64 && g_tex0_h >= 64 &&
+            !(fabsf(g_c[10][0]) >= 1.99f && fabsf(g_c[10][1]) >= 1.99f) && game_loading_screen())
         {
             g_kind = KindPicture;
             ++g_counts[KindScreen];
             // c10 = (2 / width, -2 / height) of the 2D screen in units:
-            // its shape is |c10.y| / |c10.x|. In the theatre's screen style
-            // the eye shows the game's view at the theatre's shape, so x is
-            // scaled about the middle to show that much of the 2D screen.
-            g_backdrop_x = 1.0f;
-            TheatreEyes theatre{};
-            if (game_theatre_eyes(&theatre) && theatre.style == kTheatreScreen && theatre.aspect > 0.1f &&
-                fabsf(g_c[10][0]) > 1e-6f)
-                g_backdrop_x = fabsf(g_c[10][1]) / fabsf(g_c[10][0]) / theatre.aspect;
+            // its shape is |c10.y| / |c10.x|.
+            g_backdrop_x = fabsf(g_c[10][0]) > 1e-6f ? picture_x_scale(fabsf(g_c[10][1]) / fabsf(g_c[10][0])) : 1.0f;
             static unsigned told = 0;
             if (told++ < 4)
                 log("stereo: a loading screen's 2D backdrop (%ux%u texture): drawn into each eye, x scaled %.3f",
@@ -1104,6 +1116,20 @@ namespace psyvr
             if (told++ < 4)
                 log("stereo: a frozen copy of the scene (menu over a paused game): black instead");
             return 5;
+        }
+        // A loading screen's first frames lay a copy of the last gameplay
+        // frame (the back-buffer-sized render target on stage 0, a 512 x 512
+        // wipe mask on stage 1, its own shader, after the birds) over the sky
+        // and wipe it away. Drawn once across the side-by-side buffer it
+        // showed half of that frame in each eye; left out, the loading screen
+        // shows from its first frame (user 2026-11-29; docs/findings.md).
+        if (g_kind == KindScreen && g_rt_stereo && g_tex0_is_target && g_tex0_w == g_back_w &&
+            g_tex0_h == g_back_h && g_rt_w == g_back_w && !g_rt_texture && game_loading_screen())
+        {
+            static unsigned told = 0;
+            if (told++ < 4)
+                log("stereo: a loading screen's copy of the last frame: left out");
+            return 3;
         }
         if (fullscreen_sprite && g_rt_stereo && config().debug_skip_fullscreen &&
             !(first_into_target && !g_blend))

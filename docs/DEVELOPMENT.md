@@ -61,7 +61,8 @@ Requirements: Windows, Visual Studio (or the Build Tools) with the C++ x86 tools
 - `package.bat [folder] [zip]`: assembles the release package into `%USERPROFILE%\Desktop\PsyVRmod`.
 - `test.bat`: offline checks, no game needed (maths, settings loader, and that the embedded default
   ini matches `release\psyvr.sample.ini`; after editing the sample run
-  `py -3 -I tools\gen_default_ini.py`).
+  `py -3 -I tools\gen_default_ini.py`; and that the code fingerprint in
+  `src\common\code_fingerprint.h` matches the installer's `$CodeFingerprint`).
 - `xrprobe.bat [runtime.json]`: reports what the 32-bit OpenXR runtime offers.
 
 ## Testing
@@ -88,3 +89,7 @@ another file (the test harness uses it).
   differ, so another game build runs with those features missing.
 - The mod holds its camera settings (no shake, the wider cull FOV) every frame in native code; with
   Astralathe installed it also writes a small mod (`ModResource\PsyVR`) that sets them at level start.
+- Changing a default: change it in `release/psyvr.sample.ini` (then regenerate `default_ini.h`) and
+  in `config.cpp`. Players who keep their `psyvr.ini` over an update keep the old value, so if they
+  need the new one, add an entry to `src/common/settings_changes.h` and raise `kSettingsVersion`
+  and `[meta] settings_version` in the sample (`configtest` checks they agree).

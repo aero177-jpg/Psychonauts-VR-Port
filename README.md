@@ -1,11 +1,11 @@
 # Psychonauts VR mod
 
-A VR mod for the Steam version of Psychonauts (2005): stereo rendering with 6DoF head tracking,
+A VR mod for Psychonauts (2005), Steam and non-Steam copies: stereo rendering with 6DoF head tracking,
 your VR controllers as the game's pad, and the HUD and menus on a floating screen.
 
-**Version:** 0.1.1. Tested on the Steam build only. If something looks wrong, it may come from one of the performance options
-(all can be switched off in the settings overlay), or simply from this being an old game with its
-own original optimisations.
+**Version:** 0.1.1. Tested with the Steam copy and the itch.io copy. If something looks wrong, it
+may come from one of the performance options (all can be switched off in the settings overlay), or
+simply from this being an old game with its own original optimisations.
 
 ## Features
 
@@ -17,17 +17,24 @@ own original optimisations.
 - A controller pointer for the game's menus and the overlay: point and pull the trigger (the
   game's Options pages are made for a mouse)
 - The game's own Brightness setting works in the headset
+- Jump to any world from your loaded save, keeping its progress, in the overlay's Levels
+  section (with all powers and the global items on request; autosave turns off so no save
+  is replaced)
 
 ## Quick start
 
-You need Psychonauts from Steam, a Vulkan-capable GPU, and a headset with a 32-bit OpenXR
-runtime.
+You need Psychonauts for Windows (from Steam or elsewhere), a Vulkan-capable GPU, and a headset
+with a 32-bit OpenXR runtime.
 
 1. Download the zip from [Releases](../../releases) (not the source code) and extract all of it.
-2. Run `Install.bat`. A window finds the game (Steam, GOG, other installs, or Browse), checks your
-   set-up and installs the mod and [Astralathe](https://gitlab.com/scrunguscrungus/astralathe),
-   which it needs. `Uninstall.bat` removes them again.
-3. Connect your headset and start the game from Steam.
+2. Run `Install.bat`. A window looks for the game. **Non-Steam copy not found?** Paste the path to
+   its `Psychonauts.exe` (or its folder) into the window and click *Use this path* (or use
+   Browse). It checks your set-up and installs the mod and
+   [Astralathe](https://gitlab.com/scrunguscrungus/astralathe), which it needs. `Uninstall.bat`
+   removes them again. Updating resets your VR settings unless you untick that box (the old
+   `psyvr.ini` is kept as a backup).
+3. Connect your headset and start the game as you usually do (or with `Play Psychonauts VR.bat` in the
+   game folder).
 
 `READ ME FIRST.txt` in the zip ([copy](release/READ%20ME%20FIRST.txt)) has the controls, settings
 and troubleshooting. Settings live in `psyvr.ini` beside the game; the full list with comments is
@@ -61,7 +68,7 @@ Astralathe needs; the steps are in `READ ME FIRST.txt` under *HD texture packs*.
 |---|---|---|
 | `[vr] resolution_scale` | `1` | Each eye's render size. Lower is faster. |
 | `[graphics] msaa` | `2` | `4` is sharper and slower, `0` is off. |
-| `[graphics] fast_fades` | `1` | Cheaper fading of distant things, same picture. |
+| `[graphics] fast_fades` | `0` | `1` = cheaper fading of distant things. |
 | `[vr] cull_fov_degrees` | `99` | How wide the game draws. Raise it if things pop out at the edges. |
 | `[camera] chase_radius_scale` | `0.756` | Camera distance behind Raz. |
 | `[theatre] mode` | `1` | `0` off, `1` cutscenes on a screen, `2` always. |
@@ -72,8 +79,12 @@ game folder. The overlay changes the same settings while you play.
 
 ## Caveats
 
-- **Tested on the Steam build only** (`Psychonauts.exe` stamp `0x568C5772`). On another build, patches that do not
-  match are skipped, so features may be missing. The installer warns.
+- **Non-Steam copies work**: paste the path in the installer if it does not find yours. The mod does
+  not need Steam, only the same game code as the Steam build (`Psychonauts.exe` stamp
+  `0x568C5772`); the installer and `psyvr.log` check it at eleven places and say what they found.
+  The itch.io copy's `Psychonauts.exe` is identical to Steam's (installing, loading and saving were
+  tested there in the OpenXR simulator). On a copy whose code differs the installer warns: patches
+  that do not match are skipped, so features may be missing or VR may not work.
 - **It is a `d3d9.dll`.** ReShade and other d3d9 mods are moved aside on install and put back on
   uninstall.
 - **It changes `DisplaySettings.ini`** (the game's resolution is set to the headset's); your copy is

@@ -71,7 +71,7 @@ namespace psyvr
             log("---- summary ------------------------------------------------");
             log("mod build %s %s", __DATE__, __TIME__);
             log("game %S: %s", exe,
-                game_is_supported_build() ? "the Steam build the mod was made for"
+                game_is_supported_build() ? "the Steam build the mod was made for, or the same code"
                                           : "not the Steam build the mod was made for; "
                                             "hooks whose code differs are skipped (see below)");
             log("backend %S", backend_path());

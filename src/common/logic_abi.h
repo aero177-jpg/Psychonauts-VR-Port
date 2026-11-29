@@ -30,7 +30,7 @@
 
 namespace psyvr
 {
-    const unsigned kLogicAbiVersion = 36;       // 36: GodFrameIn raz_up, GodSeatState grav, BodyPoseIn grav. 35: LogicHost loading_screen. 34: Config body_hide_wrists. 33: Config swat_left, push_*, melee_force_step, tk_aim_response. 32: BodyArmIn shoulder, BodyArmOut shoulder, Config body_thumb_up. 31: Config body_arms int, hand_scale, finger_curl, curl_test; BodyArmsIn mode / hand_scale, BodyArmOut fold. 30: Config body_follow_lean, tk_*. 29: Config first_person_body, GodSeatState body_*, LogicApi body_arms / body_pose, Config body_*
+    const unsigned kLogicAbiVersion = 41;       // 41: Config raise_float. 40: Config body_turn_raz, BodyPoseOut turn. 39: Config pound_melee. 38: Config melee_strike_ms. 37: Config tk_aim_hand / near / far / smooth (no tk_aim_range / deadzone / invert_y / response). 36: GodFrameIn raz_up, GodSeatState grav, BodyPoseIn grav. 35: LogicHost loading_screen. 34: Config body_hide_wrists. 33: Config swat_left, push_*, melee_force_step, tk_aim_response. 32: BodyArmIn shoulder, BodyArmOut shoulder, Config body_thumb_up. 31: Config body_arms int, hand_scale, finger_curl, curl_test; BodyArmsIn mode / hand_scale, BodyArmOut fold. 30: Config body_follow_lean, tk_*. 29: Config first_person_body, GodSeatState body_*, LogicApi body_arms / body_pose, Config body_*
 
     // The shim -> the logic.
     struct LogicHost

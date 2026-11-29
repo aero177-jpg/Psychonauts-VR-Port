@@ -5,19 +5,22 @@
 # the checks, then Install / Uninstall / Unpack on a click. -NoPrompt runs
 # the same steps as text, without asking anything (tests, scripts).
 #
-#   -Game <path>       the game folder (the one with Psychonauts.exe); found automatically if omitted
+#   -Game <path>       the game folder, or Psychonauts.exe itself; found automatically if omitted
 #   -Uninstall         remove the mod instead (window: opens with Uninstall as the default button)
 #   -Unpack            also prepare for HD texture packs: Astralathe's one-time unpack of the
 #                      game's files (about 420 MB). In the window: the tick box.
 #   -UnpackOnly        only that unpack, for an install made without it
+#   -KeepSettings      keep an existing psyvr.ini. Without it an install over one resets the
+#                      settings: the file is renamed (psyvr.backup-<date>.ini) and the mod
+#                      writes fresh defaults at its next start. In the window: the tick box.
 #   -NoPrompt          no window, never ask, never wait for Enter
-#   -Force             install even though Psychonauts.exe is not the tested Steam build
+#   -Force             install even though Psychonauts.exe is a different build (code unlike the Steam one)
 #   -SteamRoot <path>  use this Steam folder instead of the registry (tests)
 #   -Source <dir>      the folder with the files to install (default: ..\Game files)
 #   -AutoRun           (internal) the window runs its action at once: the elevated restart
 #
 # Psychonauts.exe, psyvr.ini, psyvr.log and saves (profiles\) are never
-# modified or deleted. DisplaySettings.ini is changed by the mod itself at its
+# modified or deleted (a settings reset only renames psyvr.ini). DisplaySettings.ini is changed by the mod itself at its
 # first VR start (it keeps the player's copy as DisplaySettings.ini.psyvr-backup);
 # Uninstall puts that copy back.
 #
@@ -30,6 +33,7 @@ param(
     [switch]$Uninstall,
     [switch]$Unpack,
     [switch]$UnpackOnly,
+    [switch]$KeepSettings,
     [switch]$NoPrompt,
     [switch]$Force,
     [string]$SteamRoot = '',
@@ -75,6 +79,29 @@ function Say([string]$Text) {
 function Test-GameFolder([string]$Dir) {
     if (-not $Dir) { return $false }
     try { return (Test-Path -LiteralPath (Join-Path $Dir 'Psychonauts.exe') -PathType Leaf) } catch { return $false }
+}
+
+# A pasted or given path (the folder, or Psychonauts.exe itself; quotes and
+# spaces around it, as "Copy as path" adds, are dropped) -> @{ Dir; Error }.
+function Resolve-GamePath([string]$Text) {
+    $p = ([string]$Text).Trim().Trim('"').Trim()
+    if (-not $p) { return @{ Dir = ''; Error = 'Paste the path to Psychonauts.exe or to its folder.' } }
+    try { $p = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($p)) }
+    catch { return @{ Dir = ''; Error = ('"' + $p + '" is not a valid path.') } }
+    if (Test-Path -LiteralPath $p -PathType Leaf) {
+        $leaf = Split-Path -Leaf $p
+        if ($leaf -ine 'Psychonauts.exe') {
+            return @{ Dir = ''; Error = ('"' + $leaf + '" is not Psychonauts.exe. The mod needs the game''s own Psychonauts.exe ' +
+                '(a launcher or a renamed copy will not do): paste the path to that file or to its folder.') }
+        }
+        $p = Split-Path $p
+    }
+    elseif (-not (Test-Path -LiteralPath $p -PathType Container)) {
+        return @{ Dir = ''; Error = ('"' + $p + '" does not exist.') }
+    }
+    $p = $p.TrimEnd('\')
+    if (-not (Test-GameFolder $p)) { return @{ Dir = ''; Error = ('Psychonauts.exe was not found in "' + $p + '".') } }
+    return @{ Dir = (Get-DiskPath $p); Error = '' }
 }
 
 function Get-SteamRootPath {
@@ -178,7 +205,7 @@ function Find-GameCandidates {
     $seen = @{}
     $list = @()
     $sources = @(
-        @{ From = 'given'; Dirs = @($(if ($Game) { $Game })) },
+        @{ From = 'given'; Dirs = @($(if ($Game) { (Resolve-GamePath $Game).Dir })) },
         @{ From = 'Steam'; Dirs = @(Find-SteamGames) },
         @{ From = 'installed programs'; Dirs = @(Find-RegisteredGames) },
         @{ From = 'found on disk'; Dirs = @(Find-CommonGames) }
@@ -214,10 +241,68 @@ function Get-PeStamp([string]$Path) {
     } finally { $fs.Close() }
 }
 
+# Code sites that identify the build the mod's addresses come from: the first 16
+# bytes of eleven functions of the Steam build (src/common/code_fingerprint.h;
+# test.bat checks the two lists match). An exe with the Steam build stamp is
+# known by that (the itch.io copy's is the same file); any other copy whose
+# code matches here is the same compile, and every address holds.
+$CodeFingerprint = @(
+    @(0x405470, '558BEC0FB6450C85C0746A8B4D080FB6'),
+    @(0x4C15A0, '558BEC83EC48894DB88B4DB8E8DF4702'),
+    @(0x4CDF20, '558BEC51894DFC8B45FCD940308BE55D'),
+    @(0x56A7C0, '558BEC83EC0C8B450850E85147140083'),
+    @(0x5C0C70, '558BEC83EC188B450850E8A1E20E0083'),
+    @(0x600EB0, '558BEC81ECAC030000898DC0FCFFFF8B'),
+    @(0x6024A0, '558BEC83E4F081EC980600005657898C'),
+    @(0x6AF5C0, '558BEC8B45088B08C701010000008B55'),
+    @(0x6AF7B0, '558BEC83EC10837D0C00750E8B450850'),
+    @(0x6AFBF0, '558BEC518B45088B08894DFC8B550C52'),
+    @(0x6B0CA0, '558BEC83EC108B450C8945FC8B4DFC83')
+)
+
+# How many fingerprint sites hold the Steam build's bytes in the exe on disk
+# (virtual address -> file offset through the section table); -1 if unreadable.
+function Get-CodeMatch([string]$Path) {
+    try {
+        $b = [IO.File]::ReadAllBytes($Path)
+        if ($b.Length -lt 0x40 -or [BitConverter]::ToUInt16($b, 0) -ne 0x5A4D) { return -1 }
+        $pe = [BitConverter]::ToInt32($b, 0x3C)
+        if ($pe -lt 0 -or $pe + 0xF8 -gt $b.Length -or [BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { return -1 }
+        $sections = [BitConverter]::ToUInt16($b, $pe + 6)
+        $optSize = [BitConverter]::ToUInt16($b, $pe + 20)
+        $imageBase = [BitConverter]::ToUInt32($b, $pe + 24 + 28)
+        $table = $pe + 24 + $optSize
+        $matched = 0
+        foreach ($site in $CodeFingerprint) {
+            $rva = [int64]$site[0] - $imageBase
+            for ($s = 0; $s -lt $sections; $s++) {
+                $h = $table + 40 * $s
+                if ($h + 40 -gt $b.Length) { break }
+                $va = [BitConverter]::ToUInt32($b, $h + 12); $rawSize = [BitConverter]::ToUInt32($b, $h + 16)
+                $raw = [BitConverter]::ToUInt32($b, $h + 20)
+                if ($rva -ge $va -and $rva + 16 -le $va + $rawSize) {
+                    $off = [int64]$raw + ($rva - $va)
+                    if ($off + 16 -gt $b.Length) { break }
+                    $hex = -join ($b[$off..($off + 15)] | ForEach-Object { $_.ToString('X2') })
+                    if ($hex -eq $site[1]) { $matched++ }
+                    break
+                }
+            }
+        }
+        return $matched
+    } catch { return -1 }
+}
+
+# Kind: 'steam' (the tested Steam build), 'same' (another copy with the same
+# code), 'other' (a different build). Ok for the first two.
 function Test-SupportedBuild([string]$GameDir) {
+    $exe = Join-Path $GameDir 'Psychonauts.exe'
     $stamp = $null
-    try { $stamp = Get-PeStamp (Join-Path $GameDir 'Psychonauts.exe') } catch { }
-    return @{ Ok = ($null -ne $stamp -and [uint32]$stamp -eq $SupportedStamp);
+    try { $stamp = Get-PeStamp $exe } catch { }
+    $kind = 'other'
+    if ($null -ne $stamp -and [uint32]$stamp -eq $SupportedStamp) { $kind = 'steam' }
+    elseif ($null -ne $stamp -and (Get-CodeMatch $exe) -eq $CodeFingerprint.Count) { $kind = 'same' }
+    return @{ Ok = ($kind -ne 'other'); Kind = $kind;
               Shown = $(if ($null -ne $stamp) { '0x{0:X8}' -f [uint32]$stamp } else { 'not a valid program' }) }
 }
 
@@ -276,13 +361,16 @@ function Get-OtherAstraMods([string]$GameDir) {
 }
 
 # The checks shown before anything is done: @{ Level ('ok','warn','error','info'); Text }.
-function Get-Checks([string]$GameDir, [bool]$WantUnpack) {
+function Get-Checks([string]$GameDir, [bool]$WantUnpack, [bool]$ResetSettings) {
     $c = @()
     $b = Test-SupportedBuild $GameDir
-    if ($b.Ok) { $c += @{ Level = 'ok'; Text = 'Psychonauts, the Steam build the mod is tested on.' } }
+    if ($b.Kind -eq 'steam') { $c += @{ Level = 'ok'; Text = 'Psychonauts, the build the mod is tested on (Steam''s).' } }
+    elseif ($b.Kind -eq 'same') {
+        $c += @{ Level = 'ok'; Text = ('Psychonauts, a copy with the same code as the Steam build: supported.') }
+    }
     else {
-        $c += @{ Level = 'warn'; Text = ('Psychonauts.exe is not the tested Steam build (build stamp ' + $b.Shown +
-            '). It may work with features missing, or not at all; psyvr.log lists what was skipped.') }
+        $c += @{ Level = 'warn'; Text = ('Psychonauts.exe is a different build from the Steam one the mod is made for (build stamp ' +
+            $b.Shown + ', and its code differs). VR may run with features missing, or not at all; psyvr.log lists what was skipped.') }
     }
     if (Test-Running) { $c += @{ Level = 'error'; Text = 'The game is running. Close it first.' } }
     if (-not (Test-Writable $GameDir)) {
@@ -312,7 +400,14 @@ function Get-Checks([string]$GameDir, [bool]$WantUnpack) {
     }
     $mf = Read-Manifest $GameDir
     if ($mf.Exists) {
-        $c += @{ Level = 'info'; Text = ('The VR mod ' + $(if ($mf.Version) { $mf.Version + ' ' }) + 'is installed: Install updates it (psyvr.ini is kept).') }
+        $c += @{ Level = 'info'; Text = ('The VR mod ' + $(if ($mf.Version) { $mf.Version + ' ' }) + 'is installed: Install updates it.') }
+    }
+    if (Test-Path -LiteralPath (Join-Path $GameDir 'psyvr.ini') -PathType Leaf) {
+        if ($ResetSettings) {
+            $c += @{ Level = 'info'; Text = 'Your VR settings will be reset to the defaults (untick the box below to keep them).' }
+        } else {
+            $c += @{ Level = 'info'; Text = 'Your VR settings are kept; any this update must change are changed at the next start.' }
+        }
     }
     if (Test-AstraInstalled $GameDir) {
         $c += @{ Level = 'ok'; Text = 'Astralathe is installed: kept as it is.' }
@@ -472,12 +567,23 @@ function Restore-DisplaySettings([string]$GameDir) {
     if (Test-Path -LiteralPath $mk -PathType Leaf) { Remove-Item -LiteralPath $mk -Force }
 }
 
-function Invoke-Install([string]$GameDir, [bool]$DoUnpack) {
+function Invoke-Install([string]$GameDir, [bool]$DoUnpack, [bool]$ResetSettings) {
     if (-not (Test-Path -LiteralPath $Source -PathType Container)) {
         throw ('The "Game files" folder was not found at "' + $Source + '". Unzip the whole package first.')
     }
     $payload = @(Get-ChildItem -LiteralPath $Source -File)
     if ($payload.Count -eq 0) { throw ('"' + $Source + '" is empty.') }
+
+    # Settings reset: the old file is renamed, never deleted; the mod writes
+    # the commented defaults at its next start.
+    $ini = Join-Path $GameDir 'psyvr.ini'
+    if ($ResetSettings -and (Test-Path -LiteralPath $ini -PathType Leaf)) {
+        $old = 'psyvr.backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.ini'
+        Move-Item -LiteralPath $ini -Destination (Join-Path $GameDir $old)
+        Say ('VR settings reset to the defaults; your old psyvr.ini is kept as ' + $old)
+    } elseif (Test-Path -LiteralPath $ini -PathType Leaf) {
+        Say 'VR settings (psyvr.ini) kept.'
+    }
 
     $oldManifest = Read-Manifest $GameDir
     $backupName = ''
@@ -559,9 +665,12 @@ function Invoke-Install([string]$GameDir, [bool]$DoUnpack) {
     Say ''
     Say 'Installed. How to play:'
     Say '  1. Connect your headset to this PC (tested: Quest 3 with Virtual Desktop).'
-    Say '  2. Start Psychonauts from Steam as usual, or run'
+    if ($GameDir -like '*\steamapps\common\*') { Say '  2. Start Psychonauts from Steam as usual, or run' }
+    else { Say '  2. Start Psychonauts.exe as you usually do, or run' }
     Say '     "Play Psychonauts VR.bat" from the game folder.'
-    Say 'Settings are written to psyvr.ini in the game folder on the first run.'
+    if (-not (Test-Path -LiteralPath (Join-Path $GameDir 'psyvr.ini') -PathType Leaf)) {
+        Say 'Settings are written to psyvr.ini in the game folder on the first run.'
+    }
 }
 
 # --------------------------------------------------------------- uninstall
@@ -666,12 +775,13 @@ function Invoke-Uninstall([string]$GameDir) {
 }
 
 # ------------------------------------------------------------- elevation
-function Restart-Elevated([string]$GameDir, [string]$Action, [bool]$WithUnpack) {
+function Restart-Elevated([string]$GameDir, [string]$Action, [bool]$WithUnpack, [bool]$ResetSettings) {
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $PSCommandPath + '"'),
                  '-Game', ('"' + $GameDir + '"'))
     if ($Action -eq 'uninstall') { $argList += '-Uninstall' }
     if ($Action -eq 'unpack') { $argList += '-UnpackOnly' }
     if ($WithUnpack) { $argList += '-Unpack' }
+    if (-not $ResetSettings) { $argList += '-KeepSettings' }
     if ($Force) { $argList += '-Force' }
     if ($Source) { $argList += @('-Source', ('"' + $Source + '"')) }
     if ($NoPrompt) { $argList += '-NoPrompt' } else { $argList += '-AutoRun' }
@@ -699,8 +809,9 @@ function Invoke-TextMode {
     Write-Host '=================='
     $gameDir = ''
     if ($Game) {
-        if (-not (Test-GameFolder $Game)) { Stop-With ('Psychonauts.exe was not found in "' + $Game + '".') }
-        $gameDir = $Game
+        $given = Resolve-GamePath $Game
+        if ($given.Error) { Stop-With $given.Error }
+        $gameDir = $given.Dir
     } else {
         $found = @(Find-GameCandidates)
         if ($found.Count) { $gameDir = $found[0].Path }
@@ -718,7 +829,7 @@ function Invoke-TextMode {
         if ($NoPrompt -or (Test-Admin)) { Stop-With ('The game folder is not writable: ' + $gameDir) }
         Write-Host 'The game folder needs administrator rights; asking Windows for them...'
         $action = if ($Uninstall) { 'uninstall' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
-        try { exit (Restart-Elevated $gameDir $action $Unpack.IsPresent) }
+        try { exit (Restart-Elevated $gameDir $action $Unpack.IsPresent (-not $KeepSettings)) }
         catch { Stop-With 'The game folder is not writable. Right-click Install.bat and choose "Run as administrator".' }
     }
     try {
@@ -730,8 +841,8 @@ function Invoke-TextMode {
             $b = Test-SupportedBuild $gameDir
             if (-not $b.Ok) {
                 Write-Host ''
-                Write-Host ('WARNING: this Psychonauts.exe is not the tested Steam build (build stamp ' + $b.Shown + ',')
-                Write-Host '         expected 0x568C5772). On another build the mod skips every game patch'
+                Write-Host ('WARNING: this Psychonauts.exe is a different build (build stamp ' + $b.Shown + ', and its')
+                Write-Host '         code differs from the Steam build). The mod skips every game patch'
                 Write-Host '         whose code differs, so VR may run with features missing, or not at all.'
                 $go = $Force.IsPresent
                 if (-not $go) {
@@ -740,10 +851,10 @@ function Invoke-TextMode {
                 }
                 if (-not $go) { Stop-With 'Cancelled; nothing was installed.' }
             }
-            Invoke-Install $gameDir $Unpack.IsPresent
+            Invoke-Install $gameDir $Unpack.IsPresent (-not $KeepSettings)
             Write-Host ''
             Write-Host 'Checks:'
-            foreach ($c in @(Get-Checks $gameDir $false)) {
+            foreach ($c in @(Get-Checks $gameDir $false $false)) {
                 Write-Host ('  {0,-7} {1}' -f $c.Level.ToUpperInvariant(), $c.Text)
             }
         }
@@ -775,8 +886,9 @@ function Show-InstallerWindow {
     $layout.Dock = 'Fill'
     $layout.Padding = New-Object System.Windows.Forms.Padding(12)
     $layout.ColumnCount = 1
-    $layout.RowCount = 8
-    foreach ($s in @('AutoSize', 'AutoSize', 'AutoSize', 'Percent', 'AutoSize', 'AutoSize', 'AutoSize', 'Percent')) {
+    $layout.RowCount = 11
+    # title, game label, game row, paste label, paste row, checks, texture-pack box, settings box, buttons, log label, log
+    foreach ($s in @('AutoSize', 'AutoSize', 'AutoSize', 'AutoSize', 'AutoSize', 'Percent', 'AutoSize', 'AutoSize', 'AutoSize', 'AutoSize', 'Percent')) {
         if ($s -eq 'Percent') { [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 50))) }
         else { [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize'))) }
     }
@@ -786,14 +898,14 @@ function Show-InstallerWindow {
     $title.Text = 'Stereoscopic VR for Psychonauts (2005). Installs the mod and Astralathe, which it needs.'
     $title.AutoSize = $true
     $title.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
-    $layout.Controls.Add($title)
+    $layout.Controls.Add($title, 0, 0)
 
     # Game folder: the folders found, plus Browse.
     $gameLabel = New-Object System.Windows.Forms.Label
     $gameLabel.Text = 'Game folder (the one with Psychonauts.exe):'
     $gameLabel.Font = $bold
     $gameLabel.AutoSize = $true
-    $layout.Controls.Add($gameLabel)
+    $layout.Controls.Add($gameLabel, 0, 1)
 
     $gameRow = New-Object System.Windows.Forms.TableLayoutPanel
     $gameRow.ColumnCount = 2
@@ -810,7 +922,29 @@ function Show-InstallerWindow {
     $browse.AutoSize = $true
     $gameRow.Controls.Add($combo, 0, 0)
     $gameRow.Controls.Add($browse, 1, 0)
-    $layout.Controls.Add($gameRow)
+    $layout.Controls.Add($gameRow, 0, 2)
+
+    # Or a pasted path (e.g. File Explorer's "Copy as path" of Psychonauts.exe).
+    $pasteLabel = New-Object System.Windows.Forms.Label
+    $pasteLabel.Text = 'Or paste the path to Psychonauts.exe (or its folder), e.g. a GOG or other non-Steam copy:'
+    $pasteLabel.AutoSize = $true
+    $pasteLabel.Margin = New-Object System.Windows.Forms.Padding(3, 6, 3, 0)
+    $layout.Controls.Add($pasteLabel, 0, 3)
+    $pasteRow = New-Object System.Windows.Forms.TableLayoutPanel
+    $pasteRow.ColumnCount = 2
+    $pasteRow.RowCount = 1
+    $pasteRow.Dock = 'Fill'
+    $pasteRow.AutoSize = $true
+    [void]$pasteRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
+    [void]$pasteRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+    $pasteBox = New-Object System.Windows.Forms.TextBox
+    $pasteBox.Dock = 'Fill'
+    $pasteUse = New-Object System.Windows.Forms.Button
+    $pasteUse.Text = 'Use this path'
+    $pasteUse.AutoSize = $true
+    $pasteRow.Controls.Add($pasteBox, 0, 0)
+    $pasteRow.Controls.Add($pasteUse, 1, 0)
+    $layout.Controls.Add($pasteRow, 0, 4)
 
     $checks = New-Object System.Windows.Forms.ListView
     $checks.View = 'Details'
@@ -820,7 +954,7 @@ function Show-InstallerWindow {
     $checks.MinimumSize = New-Object System.Drawing.Size(0, 120)
     [void]$checks.Columns.Add('', 28)
     [void]$checks.Columns.Add('', 640)
-    $layout.Controls.Add($checks)
+    $layout.Controls.Add($checks, 0, 5)
 
     $unpackBox = New-Object System.Windows.Forms.CheckBox
     $unpackBox.Text = ('Also prepare for HD texture packs (about ' + $UnpackMB + ' MB, 2 minutes; not needed for VR, can be done later)')
@@ -828,7 +962,16 @@ function Show-InstallerWindow {
     $unpackBox.Checked = $Unpack.IsPresent
     $unpackText = $unpackBox.Text
     $unpackBox.Margin = New-Object System.Windows.Forms.Padding(3, 8, 3, 4)
-    $layout.Controls.Add($unpackBox)
+    $layout.Controls.Add($unpackBox, 0, 6)
+
+    # Only when a psyvr.ini is there (an update or a reinstall).
+    $resetBox = New-Object System.Windows.Forms.CheckBox
+    $resetBox.Text = 'Reset VR settings to the defaults (your psyvr.ini is kept as a backup)'
+    $resetBox.AutoSize = $true
+    $resetBox.Checked = -not $KeepSettings.IsPresent
+    $resetBox.Margin = New-Object System.Windows.Forms.Padding(3, 0, 3, 4)
+    $resetBox.Visible = $false
+    $layout.Controls.Add($resetBox, 0, 7)
 
     $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
     $buttons.AutoSize = $true
@@ -850,13 +993,13 @@ function Show-InstallerWindow {
     $closeBtn.Text = 'Close'
     $closeBtn.AutoSize = $true
     foreach ($b in @($installBtn, $uninstallBtn, $unpackBtn, $readmeBtn, $closeBtn)) { $buttons.Controls.Add($b) }
-    $layout.Controls.Add($buttons)
+    $layout.Controls.Add($buttons, 0, 8)
 
     $logLabel = New-Object System.Windows.Forms.Label
     $logLabel.Text = 'What was done:'
     $logLabel.AutoSize = $true
     $logLabel.Margin = New-Object System.Windows.Forms.Padding(3, 8, 3, 0)
-    $layout.Controls.Add($logLabel)
+    $layout.Controls.Add($logLabel, 0, 9)
 
     $log = New-Object System.Windows.Forms.TextBox
     $log.Multiline = $true
@@ -865,7 +1008,7 @@ function Show-InstallerWindow {
     $log.Dock = 'Fill'
     $log.Font = New-Object System.Drawing.Font('Consolas', 9)
     $log.MinimumSize = New-Object System.Drawing.Size(0, 100)
-    $layout.Controls.Add($log)
+    $layout.Controls.Add($log, 0, 10)
 
     # Confirmed: the elevated restart's first action was already confirmed
     # in the window that started it.
@@ -885,10 +1028,12 @@ function Show-InstallerWindow {
             $item.ForeColor = [System.Drawing.Color]::Firebrick
             [void]$checks.Items.Add($item)
             $installBtn.Enabled = $false; $uninstallBtn.Enabled = $false; $unpackBtn.Enabled = $false
+            $resetBox.Visible = $false
             return
         }
+        $resetBox.Visible = Test-Path -LiteralPath (Join-Path $g 'psyvr.ini') -PathType Leaf
         $blocked = $false
-        foreach ($c in @(Get-Checks $g $unpackBox.Checked)) {
+        foreach ($c in @(Get-Checks $g $unpackBox.Checked $resetBox.Checked)) {
             $mark = switch ($c.Level) { 'ok' { $okMark } 'warn' { $warnMark } 'error' { $errMark } default { $infoMark } }
             $item = New-Object System.Windows.Forms.ListViewItem($mark)
             [void]$item.SubItems.Add($c.Text)
@@ -933,7 +1078,7 @@ function Show-InstallerWindow {
         $confirmed = $state.Confirmed
         $state.Confirmed = $false
         if ($Action -eq 'install' -and -not $confirmed -and -not (Test-SupportedBuild $g).Ok -and -not $Force) {
-            $r = [System.Windows.Forms.MessageBox]::Show($form, ('This Psychonauts.exe is not the Steam build the mod was tested on. ' +
+            $r = [System.Windows.Forms.MessageBox]::Show($form, ('This Psychonauts.exe is a different build from the Steam one the mod is made for (its code differs). ' +
                 'The mod skips every game patch whose code differs, so VR may run with features missing, or not at all.' +
                 "`r`n`r`nInstall anyway?"), 'Psychonauts VR', 'YesNo', 'Warning')
             if ($r -ne 'Yes') { return }
@@ -947,17 +1092,17 @@ function Show-InstallerWindow {
             if (Test-Admin) { Say ('The game folder is not writable: ' + $g); return }
             Say 'The game folder needs administrator rights; asking Windows for them...'
             try {
-                $code = Restart-Elevated $g $Action $unpackBox.Checked
+                $code = Restart-Elevated $g $Action $unpackBox.Checked $resetBox.Checked
                 Say $(if ($code -eq 0) { 'Done (in the administrator window).' } else { 'The administrator run reported a problem (exit code ' + $code + ').' })
             } catch { Say 'Administrator rights were not given; nothing was changed.' }
             & $refresh
             return
         }
         $state.Busy = $true
-        foreach ($b in @($installBtn, $uninstallBtn, $unpackBtn, $browse, $combo)) { $b.Enabled = $false }
+        foreach ($b in @($installBtn, $uninstallBtn, $unpackBtn, $browse, $combo, $pasteBox, $pasteUse, $resetBox)) { $b.Enabled = $false }
         $form.Cursor = 'WaitCursor'
         try {
-            if ($Action -eq 'install') { Invoke-Install $g $unpackBox.Checked }
+            if ($Action -eq 'install') { Invoke-Install $g $unpackBox.Checked $resetBox.Checked }
             elseif ($Action -eq 'uninstall') { Invoke-Uninstall $g }
             else { [void](Invoke-Unpack $g) }
         } catch {
@@ -965,11 +1110,27 @@ function Show-InstallerWindow {
         } finally {
             $form.Cursor = 'Default'
             $state.Busy = $false
-            $browse.Enabled = $true; $combo.Enabled = $true
+            $browse.Enabled = $true; $combo.Enabled = $true; $pasteBox.Enabled = $true; $pasteUse.Enabled = $true; $resetBox.Enabled = $true
             Say ''
             & $refresh
         }
     }
+
+    $usePasted = {
+        $r = Resolve-GamePath $pasteBox.Text
+        if ($r.Error) {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $r.Error, 'Psychonauts VR')
+            return
+        }
+        Say ('Using ' + $r.Dir)
+        & $addGame $r.Dir
+        $pasteBox.Text = ''
+    }
+    $pasteUse.Add_Click({ & $usePasted })
+    $pasteBox.Add_KeyDown({
+        param($s, $e)
+        if ($e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; & $usePasted }
+    })
 
     $browse.Add_Click({
         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
@@ -983,6 +1144,7 @@ function Show-InstallerWindow {
     })
     $combo.Add_SelectedIndexChanged({ & $refresh })
     $unpackBox.Add_CheckedChanged({ if (-not $state.Busy) { & $refresh } })
+    $resetBox.Add_CheckedChanged({ if (-not $state.Busy) { & $refresh } })
     $installBtn.Add_Click({ & $run 'install' })
     $uninstallBtn.Add_Click({ & $run 'uninstall' })
     $unpackBtn.Add_Click({ & $run 'unpack' })

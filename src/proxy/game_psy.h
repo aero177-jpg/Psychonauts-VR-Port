@@ -8,8 +8,10 @@
 namespace psyvr
 {
     // True when the host is the Steam Psychonauts.exe the addresses were taken
-    // from (PE TimeDateStamp 0x568C5772). Informational (log, `status`): the
-    // hooks check their own bytes.
+    // from (PE TimeDateStamp 0x568C5772), or another exe with the same code
+    // (common/code_fingerprint.h; first called at Direct3DCreate9, before any
+    // hook). Gates the calls into game functions that are not checked
+    // themselves (Lua); the hooks check their own bytes.
     bool game_is_supported_build();
 
     // In VR, before the game creates its device: makes the game's own idea of
@@ -121,17 +123,46 @@ namespace psyvr
     SwatDebug game_swat_debug();
     // Telekinesis aimed by hand ([body] tk_*), for the overlay: the player's
     // claw state (-1 unreadable), whether it holds something (the throw
-    // aim), whether the hand aims now, the left stick it gives, the
-    // distance the hand asks for and how far the aim is from it (units).
+    // aim), whether the hand aims now, the hand's level distance from the
+    // neck (m), the throw distance it asks for, how far the aim point is
+    // from it (units) and the stick magnitude given to the game.
     struct TkAimDebug
     {
         int state;
         bool holding;
         bool active;
-        float x, y;
+        float hand_m;
         float want_dist, error;
+        float magnitude;
     };
     TkAimDebug game_tk_aim_debug();
+    // The pipe's lua <source>: runs the source in the game's Lua VM
+    // (lua_dostring, at the frame boundary). For tests, e.g. giving Raz a
+    // power in a level loaded without a save.
+    std::string game_lua(const char* source);
+
+    // Levels (the overlay's Levels section): jump from a loaded save to the
+    // start of a world, keeping the save's progress (powers, rank, items and
+    // story flags travel with Global.levelScript:loadNewLevel). Before a jump
+    // the game's level-load autosave (always slot 0) is turned off until the
+    // game restarts, so a jump never replaces a save; manual saves still work.
+    struct LevelEntry
+    {
+        const char* code;   // loadNewLevel's level code (docs/LEVELS.md)
+        const char* name;
+    };
+    const LevelEntry* game_levels(unsigned* count);
+    // Why nothing can be done now (main menu, loading ...), or nullptr.
+    const char* game_levels_blocked();
+    // Any thread; done at the next game frame: 1 + index into game_levels()
+    // = jump there, -1 = all powers, -2 = the global items (given again after
+    // every later level load this session, as some exist only in the camp
+    // and the asylum).
+    void game_levels_request(int what);
+    // The autosave has been turned off (by a jump or [debug] autosave = 0).
+    bool game_autosave_off();
+    // The pipe's `levels <code>|powers|items|status` (the overlay's path).
+    std::string game_levels_command(const char* what);
     // The pipe's `peek <where> <dwords>` / `poke <where> <hex dword>`, for
     // research: `where` is a hex address or raz / mesh (Raz's entity, his
     // mesh instance) with an optional +hex offset.

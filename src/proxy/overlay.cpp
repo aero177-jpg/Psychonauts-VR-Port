@@ -1005,47 +1005,95 @@ namespace psyvr
                    "uncomfortable. Applies at the next level load.");
         }
 
-        // First person in Raz's body ([body], experimental) and its swat.
+        // One of the two preset buttons, lit while it is the one in use.
+        void preset_button(const char* label, BodyPreset preset, bool lit, float width, const char* tip)
+        {
+            if (lit)
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.55f, 0.25f, 1.0f));
+            if (ImGui::Button(label, ImVec2(width, 0.0f)))
+            {
+                config_select_body_preset(preset);
+                log("overlay: first-person preset %s", preset == BodyPresetHands ? "hands only" : "full body");
+            }
+            if (lit)
+                ImGui::PopStyleColor();
+            help(tip);
+        }
+
+        // First person in Raz's body ([body]) and its gestures.
         void first_person_section(const Config& c)
         {
-            toggle("First person in Raz's body", c.controls.first_person_body, L"controls",
-                   L"first_person_body", "Experimental. First person puts your eyes in Raz's "
-                   "head (hidden) so you see his body below you, instead of the game's own "
-                   "first-person look, which does not draw him. The right stick turns.");
+            const BodyPreset preset = config_body_preset(c.body_arms);
+            const bool body = c.controls.first_person_body;
+            const bool full = preset == BodyPresetFull;
+            const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+            preset_button("Full body", BodyPresetFull, body && full, half,
+                          "You see Raz's body below you.");
+            ImGui::SameLine();
+            preset_button("Hands only", BodyPresetHands, body && !full, half,
+                          "Only his gloves, at your controllers, in a smaller world seen from higher up.");
+            if (!body)
+                ImGui::TextWrapped("First person is now the game's own look, which does not draw Raz. "
+                                   "Pick a preset to use his body.");
+            if (ImGui::Button("Reset preset"))
+            {
+                config_reset_body_preset();
+                log("overlay: first-person preset reset");
+            }
+            help("Puts this preset's world scale, eye height, hand size, arms, body turn and "
+                 "lean back to the mod's values. Otherwise your changes to each preset are kept "
+                 "when you switch.");
+            if (full)
+            {
+                bool ik = c.body_arms == 2;
+                if (ImGui::Checkbox("IK arms (experimental)", &ik))
+                {
+                    config_save_setting(L"body", L"arms", ik ? L"2" : L"0");
+                    log("overlay: saved [body] arms = %d", ik ? 2 : 0);
+                }
+                help("His whole arms reach for your controllers: the shoulder swings part way and "
+                     "the elbow follows the hand's line. Off = the game's own arm animation.");
+            }
             slider("World scale (first person)", c.body_scale, 0.5f, 3.0f, "%.2f x", L"body", L"world_scale",
                    "How many times smaller than life the world is shown. Raz's eyes are at about "
                    "1.07 m, so at 1 the world and his body feel large.");
-            slider("Eye height", c.body_eye_height, 50.0f, 160.0f, "%.0f", L"body", L"eye_height",
+            slider("Eye height", c.body_eye_height, 50.0f, 220.0f, "%.0f", L"body", L"eye_height",
                    "Your eyes above Raz's feet, in game units (100 = 1 m at his size). His pupils "
                    "are at 107.");
-            slider("Eye forward", c.body_eye_forward, -20.0f, 50.0f, "%.0f", L"body", L"eye_forward",
-                   "Your eyes in front of his neck, in game units. Less shows more of his collar "
-                   "looking down; more puts his body further behind you.");
+            toggle("Raz turns with your head", c.body_turn_raz, L"body", L"turn_raz",
+                   "While he stands still, Raz turns to where you look once your head is the turn "
+                   "deadzone off, so melee and lock-on go that way. Not while locked on or holding "
+                   "something with telekinesis. Off = only the drawn body turns.");
             slider("Body turn deadzone", c.body_turn_deadzone, 0.0f, 90.0f, "%.0f deg", L"body",
-                   L"turn_deadzone", "How far your head turns before his body turns after it.");
-            toggle("Body follows your lean", c.body_follow_lean, L"body", L"follow_lean",
-                   "His body slides under your head as you lean or step, so your view never leaves "
-                   "it. Off = it stays at Raz's place and leaning moves only your eyes.");
+                   L"turn_deadzone", "How far your head turns before his body (and Raz, above) turns after it.");
             slider("Body turn time", c.body_turn_seconds, 0.0f, 2.0f, "%.2f s", L"body", L"turn_seconds",
                    "How quickly his body catches up with your head once it turns. 0 = at once.");
-            static const char* const kArms[3] = { "Animated", "Hands only", "Whole arm (parked)" };
-            choice("Arms", c.body_arms, kArms, 3, L"body", L"arms",
-                   "Hands only: each of his hands is at your controller and the rest of his body "
-                   "is hidden, so arm length never matters. Whole arm: the arms reach for the "
-                   "controllers (experimental): the shoulder swings part way, the elbow follows "
-                   "the hand's line and the wrist bends at most about 55 degrees. Animated: the "
-                   "game's own arms.");
-            slider("Hand size", c.body_hand_scale, 0.4f, 2.0f, "%.2f x", L"body", L"hand_scale",
-                   "His hands' size, about the wrist.");
-            toggle("Hide wrists", c.body_hide_wrists, L"body", L"hide_wrists",
-                   "Hands only: the short wrist piece that sticks out of each glove is hidden "
-                   "too, so only the gloves show.");
-            toggle("Fingers curl", c.body_finger_curl, L"body", L"finger_curl",
-                   "His fingers curl as you press: the index finger with the trigger, the others "
-                   "with the grip.");
-            slider("Thumbs up", c.body_thumb_up, 0.0f, 1.0f, "%.2f", L"body", L"thumb_up",
-                   "With your thumb off the controller (Touch and Index controllers sense it), "
-                   "his thumb straightens this much past its resting curl.");
+            // These place the drawn body, which hands only does not show.
+            if (full)
+            {
+                slider("Eye forward", c.body_eye_forward, -20.0f, 50.0f, "%.0f", L"body", L"eye_forward",
+                       "Your eyes in front of his neck, in game units. Less shows more of his collar "
+                       "looking down; more puts his body further behind you.");
+                toggle("Body follows your lean", c.body_follow_lean, L"body", L"follow_lean",
+                       "His body slides under your head as you lean or step, so your view never leaves "
+                       "it. Off = it stays at Raz's place and leaning moves only your eyes.");
+            }
+            // The hands follow the controllers: hands only, or IK arms.
+            if (c.body_arms != 0)
+            {
+                slider("Hand size", c.body_hand_scale, 0.4f, 2.0f, "%.2f x", L"body", L"hand_scale",
+                       "His hands' size, about the wrist.");
+                if (!full)
+                    toggle("Hide wrists", c.body_hide_wrists, L"body", L"hide_wrists",
+                           "The short wrist piece that sticks out of each glove is hidden "
+                           "too, so only the gloves show.");
+                toggle("Fingers curl", c.body_finger_curl, L"body", L"finger_curl",
+                       "His fingers curl as you press: the index finger with the trigger, the others "
+                       "with the grip.");
+                slider("Thumbs up", c.body_thumb_up, 0.0f, 1.0f, "%.2f", L"body", L"thumb_up",
+                       "With your thumb off the controller (Touch and Index controllers sense it), "
+                       "his thumb straightens this much past its resting curl.");
+            }
             ImGui::Separator();
             toggle("Swat for melee", c.swat_melee, L"body", L"swat_melee",
                    "In first person in his body: a quick inward swat of your right hand (toward "
@@ -1061,13 +1109,22 @@ namespace psyvr
             toggle("Left swat", c.swat_left, L"body", L"swat_left",
                    "The same with your left hand swung toward your right: his left chop.");
             toggle("Push for melee", c.push_melee, L"body", L"push_melee",
-                   "Both hands pushed forward together: his two-hand push.");
+                   "Your right hand pushed forward: his two-hand push.");
             slider("Push speed", c.push_speed, 0.3f, 6.0f, "%.2f m/s", L"body", L"push_speed",
-                   "How fast both hands must move forward (the slower one counts).");
+                   "How fast the hand must move forward (or down, for the ground pound).");
+            toggle("Push down for ground pound", c.pound_melee, L"body", L"pound_melee",
+                   "In the air (mid double jump), your right hand pushed down presses X: the "
+                   "ground pound. On the ground it does nothing. Needs Astralathe.");
+            toggle("Raise hand to float", c.raise_float, L"body", L"raise_float",
+                   "In the air, your right hand raised above your head holds the left trigger "
+                   "(lock-on / float): Raz floats down while it stays up.");
             toggle("Each gesture its own move", c.melee_force_step, L"body", L"melee_force_step",
                    "Right swat = right chop, left swat = left chop, push = push, whatever came "
                    "before. Off = each gesture just presses X and the game's combo goes on in "
                    "its own order. Needs Astralathe.");
+            slider("Strike time", c.melee_strike_ms, 0.0f, 300.0f, "%.0f ms", L"body", L"melee_strike_ms",
+                   "How soon after your gesture the attack strikes: its wind-up plays faster. "
+                   "0 = the game's own timing (150-280 ms). Needs Astralathe.");
             const SwatDebug d = game_swat_debug();
             if (!d.active)
                 ImGui::TextDisabled("Melee gestures: not active (needs first person in his body and a tracked hand)");
@@ -1081,24 +1138,24 @@ namespace psyvr
             ImGui::Text("Gestures: %u   last %c at %.2f m/s", d.count, d.last_step ? d.last_step : '-', d.last_speed);
             ImGui::Separator();
             toggle("Telekinesis aimed by hand", c.tk_hand_aim, L"body", L"tk_hand_aim",
-                   "In first person in his body: while Raz holds something with telekinesis, your "
-                   "right hand places the throw's aim, from where it was at the grab: up = "
-                   "ahead, sideways = left / right, and the further the hand, the further the "
-                   "throw.");
-            slider("Aim range", c.tk_aim_range, 0.05f, 0.6f, "%.2f m", L"body", L"tk_aim_range",
-                   "How far the hand moves from the grab point for the longest throw.");
-            slider("Aim deadzone", c.tk_aim_deadzone, 0.0f, 0.15f, "%.3f m", L"body", L"tk_aim_deadzone",
-                   "Within this distance of the grab point the aim stays where it is.");
-            slider("Aim response", c.tk_aim_response, 10.0f, 1000.0f, "%.0f", L"body", L"tk_aim_response",
-                   "How quickly the aim catches up with your hand: the game moves it with the "
-                   "stick, pushed fully when the aim is this many game units off. Lower = "
-                   "snappier (may overshoot), higher = smoother.");
-            toggle("Invert aim up / down", c.tk_aim_invert_y, L"body", L"tk_aim_invert_y",
-                   "Hand down aims ahead instead.");
+                   "In first person in his body: while Raz holds something with telekinesis, move "
+                   "your hand over the floor to aim the throw. The direction from your neck to "
+                   "your hand (seen from above) is the direction round Raz; the further out, the "
+                   "further the throw. Height does not count.");
+            static const char* const kTkHands[] = { "left", "right" };
+            choice("Aiming hand", c.tk_aim_hand, kTkHands, 2, L"body", L"tk_aim_hand",
+                   "Which hand aims the throw.");
+            slider("Shortest throw at", c.tk_aim_near, 0.0f, 0.5f, "%.2f m", L"body", L"tk_aim_near",
+                   "The hand's distance from your neck (level) for the game's shortest throw; "
+                   "closer is the same.");
+            slider("Longest throw at", c.tk_aim_far, 0.1f, 1.0f, "%.2f m", L"body", L"tk_aim_far",
+                   "The hand's distance from your neck (level) for the game's longest throw; "
+                   "further is the same.");
+            slider("Aim smoothing", c.tk_aim_smooth, 0.0f, 0.5f, "%.2f s", L"body", L"tk_aim_smooth",
+                   "How long the aim takes to glide to your hand. 0 = at once.");
             const TkAimDebug t = game_tk_aim_debug();
             if (t.active)
-                ImGui::Text("Telekinesis: aim %.0f units, %.0f off, stick %+5.2f %+5.2f", t.want_dist, t.error,
-                            t.x, t.y);
+                ImGui::Text("Telekinesis: hand %.2f m -> %.0f units, %.0f off", t.hand_m, t.want_dist, t.error);
             else
                 ImGui::TextDisabled("Telekinesis: claw state %d, %s", t.state,
                                     t.holding ? "holding (hand aim needs first person in his body)" : "not holding");
@@ -1244,6 +1301,55 @@ namespace psyvr
                    "this window. 0 = off (then only the Insert key opens it).");
         }
 
+        // Jump to a world from a loaded save, keeping its progress.
+        void levels_section()
+        {
+            ImGui::TextWrapped("Go to the start of a world from your loaded save, keeping its "
+                               "powers, rank, items and story progress. Autosave turns off "
+                               "for the rest of this session, so the jump never replaces a save; "
+                               "save from the pause menu to keep where you are.");
+            const char* blocked = game_levels_blocked();
+            if (blocked)
+                ImGui::TextDisabled("Not now: %s.", blocked);
+            else if (game_autosave_off())
+                ImGui::TextDisabled("Autosave is off until the game restarts.");
+            static int sel = 0;
+            unsigned n = 0;
+            const LevelEntry* levels = game_levels(&n);
+            if (sel < 0 || sel >= (int)n)
+                sel = 0;
+            ImGui::Combo("World", &sel, [](void* data, int i) -> const char* {
+                return static_cast<const LevelEntry*>(data)[i].name;
+            }, const_cast<LevelEntry*>(levels), (int)n);
+            ImGui::BeginDisabled(blocked != nullptr);
+            if (ImGui::Button("Go"))
+            {
+                game_levels_request(sel + 1);
+                log("overlay: levels jump to %s asked for", levels[sel].code);
+            }
+            help("Loads that world's first area, or the area of a mind you were last "
+                 "in. A world you have finished loads as a revisit, as it does through "
+                 "its door in the game.");
+            if (ImGui::Button("All powers"))
+            {
+                game_levels_request(-1);
+                log("overlay: levels all powers asked for");
+            }
+            help("Every psychic power, kept in later saves (the game's own All Powers "
+                 "cheat). Blast, levitation and shield go on empty buttons.");
+            if (ImGui::Button("Global items"))
+            {
+                game_levels_request(-2);
+                log("overlay: levels global items asked for");
+            }
+            help("Cobweb Duster, Smelling Salts, Mental Magnet and the PSI ball "
+                 "colouriser. The Dowsing Rod, Brainer and Sea Urchin Whistle exist "
+                 "only at the camp and the asylum: after this, they are given again "
+                 "each time you get there, for the rest of this session. The game "
+                 "shows what you got: close that (B) before Go, which waits for it.");
+            ImGui::EndDisabled();
+        }
+
         void pointer_section(const Config& c)
         {
             ImGui::TextWrapped("Point a controller at the game's menus or at this window: the cursor "
@@ -1324,6 +1430,8 @@ namespace psyvr
                 vr_section(c);
             if (header("Controls (button guide)"))
                 controls_section(c);
+            if (header("Levels"))
+                levels_section();
             if (header("Pointer"))
                 pointer_section(c);
             if (header("Theatre"))

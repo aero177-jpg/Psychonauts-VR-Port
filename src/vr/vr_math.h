@@ -99,6 +99,14 @@ namespace psyvr
                             const float* wrist3, const float* target3,
                             float* solved_elbow3, float* solved_wrist3);
 
+    // A hand's twist about its own line. `axis` is that unit line, `across`
+    // and `third` the unit directions at right angles to it and each other,
+    // `neutral` where `across` would point with no twist (any length, need not
+    // be at right angles). Turns across and third back about the axis so that
+    // across is at most max_radians from neutral.
+    void limit_twist(const float* axis3, const float* neutral3, float max_radians,
+                     float* across3, float* third3);
+
     // The shortest rigid rotation from identity to `rotation`, scaled by a
     // fraction. Used by the gameplay HUD to retain a small, comfortable part
     // of the current head angle without temporal smoothing or drift.

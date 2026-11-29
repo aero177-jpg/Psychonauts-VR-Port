@@ -92,6 +92,7 @@ namespace psyvr
     {
         bool ok;
         Mat4 move;
+        float turn;                 // radians about the seats' up (grav's Y) from Raz's facing to the drawn body's
     };
 
     void body_pose(const BodyPoseIn& in, BodyPoseOut& out);

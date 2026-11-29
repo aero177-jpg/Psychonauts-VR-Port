@@ -22,8 +22,11 @@ namespace psyvr
         const float kElbowOut = 0.6f, kElbowDown = 1.0f, kElbowBack = 0.3f;
         // ...blended this much toward the forearm in line with the hand.
         const float kElbowFromHand = 0.6f;
-        // The wrist bends at most this far off the forearm's line.
-        const float kWristMaxDeg = 55.0f;
+        // The wrist bends at most this far off the forearm's line...
+        const float kWristMaxDeg = 40.0f;
+        // ...and the hand twists at most this far about it, either way, from
+        // where the forearm alone would carry it.
+        const float kWristTwistMaxDeg = 80.0f;
         // The shoulder joint turns this fraction of the way toward the
         // target, at most this far.
         const float kShoulderFollow = 0.35f, kShoulderMaxDeg = 25.0f;
@@ -300,6 +303,19 @@ namespace psyvr
                 }
             }
 
+            // The twist: the animated hand carried along by the forearm's
+            // move is the untwisted one.
+            float along_n[3], across_n[3];
+            dir_mul(along_s, out.fore, along_n);
+            dir_mul(across_s, out.fore, across_n);
+            if (norm3(along_n) && norm3(across_n))
+            {
+                const Mat4 onto = rotation_between(along_n, ft[0]);
+                float neutral[3];
+                dir_mul(across_n, onto, neutral);
+                limit_twist(ft[0], neutral, kWristTwistMaxDeg * 0.01745329f, ft[1], ft[2]);
+            }
+
             // The hand: the wrist's new matrix (at the solved wrist), as a
             // move from its animated one.
             Mat4 N = rotation_to(ft);
@@ -344,6 +360,7 @@ namespace psyvr
         in.raz_world = world_in.raz_world * to_local;
         out.ok = false;
         out.move = Mat4::identity();
+        out.turn = 0.0f;
         if (!in.head_ok)
             return;
         const Config& c = config();
@@ -388,6 +405,7 @@ namespace psyvr
         if (rx * rx + rz * rz < 1e-8f)
             return;
         const float a = wrap_pi(g_body_yaw - atan2f(rx, rz));
+        out.turn = a;
         Mat4 turn = Mat4::identity();
         turn.m[0][0] = cosf(a);
         turn.m[0][2] = -sinf(a);

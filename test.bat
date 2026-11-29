@@ -5,6 +5,8 @@ rem   src\test\mathtest.cpp    pose mirroring, recentre, projection, inverse
 rem   src\test\configtest.cpp  the settings loader (first-run file, clamping,
 rem                            live reload)
 rem   the embedded default psyvr.ini matches release\psyvr.sample.ini
+rem   the code fingerprint in src\common\code_fingerprint.h matches the
+rem                            installer's copy (tools\check_fingerprint.ps1)
 rem Exits non-zero if anything fails. Run by full path.
 
 set "ROOT=%~dp0"
@@ -41,4 +43,6 @@ if not errorlevel 1 (
     python -I "%ROOT%tools\gen_default_ini.py" --check
     if errorlevel 1 exit /b 1
 )
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\check_fingerprint.ps1"
+if errorlevel 1 exit /b 1
 exit /b 0

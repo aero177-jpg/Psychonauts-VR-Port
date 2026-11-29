@@ -2,7 +2,7 @@ PSYCHONAUTS  --  VR MOD
 ======================
 
 This adds stereoscopic VR, head tracking, a floating menu/HUD screen and
-motion-controller input to the Steam version of Psychonauts (2005).
+motion-controller input to Psychonauts (2005), Steam and non-Steam copies.
 
 If something looks wrong, it may come from one of the
 performance options (the settings overlay can switch them off) or from the
@@ -11,8 +11,9 @@ game's own original optimisations.
 
 WHAT YOU NEED
 -------------
- * Psychonauts from Steam (Psychonauts.exe). Other versions (GOG, disc) are
-   untested; see KNOWN LIMITS.
+ * Psychonauts for Windows, from Steam or elsewhere. For a non-Steam copy
+   the installer does not find, paste the path to its Psychonauts.exe
+   (install step 2).
  * A headset with a 32-bit OpenXR runtime (for example Virtual Desktop's,
    which is found automatically). If yours is not found, set
    [vr] xr_runtime_json in psyvr.ini.
@@ -37,13 +38,14 @@ INSTALL
     click More info, then Run anyway. A window opens: it looks for the game
     (Steam, GOG, other installed copies, the usual folders on every drive),
     shows what it found and checks the rest of the set-up, then installs on
-    a click. If it lists more than one game folder, pick the one you play;
-    if it finds none, click Browse and choose the folder that contains
-    Psychonauts.exe. Only the Steam build has been tested; another build
-    gets a warning and you can install anyway.
+    a click. If it lists more than one game folder, pick the one you play.
+    NON-STEAM COPY NOT LISTED? Paste the path to its Psychonauts.exe (in
+    File Explorer: Shift + right-click it, "Copy as path") or to its folder
+    into the box and click "Use this path", or click Browse. The installer
+    checks the game's code and warns if it is not one the mod supports.
  3. Connect your headset to the PC, then start the game
-    from Steam as usual, or with "Play Psychonauts VR.bat" from the game
-    folder.
+    as you usually do (from Steam, or Psychonauts.exe), or with
+    "Play Psychonauts VR.bat" from the game folder.
 
 The first run writes psyvr.ini and psyvr.log next to the game.
 
@@ -55,8 +57,12 @@ If another mod already put a d3d9.dll in the game folder (ReShade, for
 example), the installer keeps it as d3d9.dll.psyvr-backup (this mod IS a
 d3d9.dll and only one can be there); Uninstall.bat puts it back.
 
-Updating: unzip the new package and run its Install.bat. Your settings
-(psyvr.ini) are kept.
+Updating: unzip the new package and run its Install.bat. By default it
+resets the VR settings to the new defaults: your psyvr.ini is renamed to
+psyvr.backup-<date>.ini (nothing is deleted). Untick "Reset VR settings" to
+keep your psyvr.ini instead; then the few settings an update has to change
+are changed once at the next start, except values you chose yourself
+(psyvr.log lists each change).
 
 The first start after installing shows a black console window ("Astralathe
 Output") for a moment; the mod hides it once the game is up. Its messages go
@@ -131,7 +137,7 @@ VR, no DXVK, and no psyvr.ini or psyvr.log is written (Astralathe's fixes
 stay on). The next "Play ... VR"
 start is a mod start again.
 
-From Steam instead: right-click the game > Properties > Launch Options, and
+Steam copy, from Steam instead: right-click the game > Properties > Launch Options, and
 enter:   cmd /c "set PSYVR_DISABLE=1&& %command%"   (clear it to use the mod).
 Or create an empty file named psyvr_off.flag in the game folder (delete it to
 turn the mod back on). Either way the game keeps the VR resolution in
@@ -193,7 +199,10 @@ VIEWS
    seat above and behind him, like a tabletop. The right stick turns the view
    round Raz and zooms; clicked in and pushed, it resizes Raz and raises or
    lowers the seat.
- * First person: through Raz's eyes.
+ * First person: through Raz's eyes, in his body. The settings overlay's
+   First person section has two presets: Full body, and Hands only (just his
+   gloves at your controllers, in a smaller world seen from higher up).
+   Full body also has experimental IK arms that follow your controllers.
  * Cutscenes play on a floating screen in a dark room ([theatre] mode = 1).
 
 
@@ -214,8 +223,8 @@ setting with its default and what it does. A few useful ones:
    [god] raz_height_cm     how tall Raz looks in god mode
    [graphics] msaa         2 by default; 4 is sharper and slower, 0 is off
    [graphics] max_frame_rate   0 = unlocked
-   [graphics] fast_fades   on: things fading in or out far away cost much less
-                           (same picture); off = the game's own way
+   [graphics] fast_fades   off by default; on = things fading in or out far
+                           away cost much less; off = the game's own way
    [graphics] texture_pack_compat   on: allow for larger replacement textures
    [vr] loading_screens    2 = loading screens shown on the floating screen
 
@@ -243,9 +252,12 @@ TROUBLESHOOTING
 
 KNOWN LIMITS
 ------------
- * Tested on the Steam build only (Psychonauts.exe, build stamp 0x568C5772).
-   On another build each game patch whose code differs is skipped (psyvr.log
-   lists them), so VR may run with features missing, or not at all.
+ * Tested with the Steam copy and the itch.io copy (its Psychonauts.exe is
+   identical to Steam's). Non-Steam copies work: the mod does not need
+   Steam, only the same game code, which the installer and psyvr.log check.
+   On a copy whose code differs each game patch that does not match is
+   skipped (psyvr.log lists them), so VR may run with features missing, or
+   not at all.
  * Change the game's resolution only with the mod off: the mod sets it for the
    headset, and a change while the game runs is not handled.
  * New and not yet tried much in a headset: god mode (the seat can pass

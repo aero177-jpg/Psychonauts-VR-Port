@@ -1,6 +1,7 @@
 #include "config.h"
 #include "default_ini.h"
 #include "log.h"
+#include "settings_changes.h"
 
 #include <cmath>
 #include <cstdarg>
@@ -268,6 +269,7 @@ namespace psyvr
         c.body_turn_deadzone = read_float(L"body", L"turn_deadzone", c.body_turn_deadzone);
         c.body_turn_seconds = read_float(L"body", L"turn_seconds", c.body_turn_seconds);
         c.body_follow_lean = read_bool(L"body", L"follow_lean", c.body_follow_lean);
+        c.body_turn_raz = read_bool(L"body", L"turn_raz", c.body_turn_raz);
         c.body_arms = read_int(L"body", L"arms", c.body_arms);
         c.body_hand_scale = read_float(L"body", L"hand_scale", c.body_hand_scale);
         c.body_finger_curl = read_bool(L"body", L"finger_curl", c.body_finger_curl);
@@ -278,16 +280,19 @@ namespace psyvr
         c.swat_left = read_bool(L"body", L"swat_left", c.swat_left);
         c.push_melee = read_bool(L"body", L"push_melee", c.push_melee);
         c.push_speed = read_float(L"body", L"push_speed", c.push_speed);
+        c.pound_melee = read_bool(L"body", L"pound_melee", c.pound_melee);
+        c.raise_float = read_bool(L"body", L"raise_float", c.raise_float);
         c.melee_force_step = read_bool(L"body", L"melee_force_step", c.melee_force_step);
+        c.melee_strike_ms = read_float(L"body", L"melee_strike_ms", c.melee_strike_ms);
         c.swat_speed = read_float(L"body", L"swat_speed", c.swat_speed);
         c.swat_cone = read_float(L"body", L"swat_cone", c.swat_cone);
         c.swat_cooldown = read_float(L"body", L"swat_cooldown", c.swat_cooldown);
         c.swat_press = read_float(L"body", L"swat_press", c.swat_press);
         c.tk_hand_aim = read_bool(L"body", L"tk_hand_aim", c.tk_hand_aim);
-        c.tk_aim_range = read_float(L"body", L"tk_aim_range", c.tk_aim_range);
-        c.tk_aim_deadzone = read_float(L"body", L"tk_aim_deadzone", c.tk_aim_deadzone);
-        c.tk_aim_invert_y = read_bool(L"body", L"tk_aim_invert_y", c.tk_aim_invert_y);
-        c.tk_aim_response = read_float(L"body", L"tk_aim_response", c.tk_aim_response);
+        c.tk_aim_hand = read_int(L"body", L"tk_aim_hand", c.tk_aim_hand);
+        c.tk_aim_near = read_float(L"body", L"tk_aim_near", c.tk_aim_near);
+        c.tk_aim_far = read_float(L"body", L"tk_aim_far", c.tk_aim_far);
+        c.tk_aim_smooth = read_float(L"body", L"tk_aim_smooth", c.tk_aim_smooth);
         c.hud_enabled = read_bool(L"hud", L"enabled", c.hud_enabled);
         c.hud_distance = read_float(L"hud", L"distance", c.hud_distance);
         c.hud_width_degrees = read_float(L"hud", L"width_degrees", c.hud_width_degrees);
@@ -336,6 +341,7 @@ namespace psyvr
         c.debug_hot_reload = read_bool(L"debug", L"hot_reload", c.debug_hot_reload);
         c.debug_control_pipe = read_bool(L"debug", L"control_pipe", c.debug_control_pipe);
         c.debug_astralathe_console = read_bool(L"debug", L"show_astralathe_console", c.debug_astralathe_console);
+        c.debug_autosave = read_bool(L"debug", L"autosave", c.debug_autosave);
 
         // Sensible ranges: a typo should not become a 100000 m HUD or a
         // negative window.
@@ -364,22 +370,26 @@ namespace psyvr
         limit_float("[god] leash_height", c.god_leash_height, 0.0f, 2.0f, 0.1f);
         limit_float("[god] turn_speed", c.god_turn_speed, 0.0f, 360.0f, 90.0f);
         limit_float("[body] world_scale", c.body_scale, 0.5f, 3.0f, 1.5f);
-        limit_float("[body] eye_height", c.body_eye_height, 50.0f, 160.0f, 105.0f);
+        limit_float("[body] eye_height", c.body_eye_height, 50.0f, 220.0f, 105.0f);
         limit_float("[body] eye_forward", c.body_eye_forward, -20.0f, 50.0f, 24.0f);
-        limit_float("[body] turn_deadzone", c.body_turn_deadzone, 0.0f, 90.0f, 25.0f);
+        limit_float("[body] turn_deadzone", c.body_turn_deadzone, 0.0f, 90.0f, 70.0f);
         limit_float("[body] turn_seconds", c.body_turn_seconds, 0.0f, 2.0f, 0.15f);
         limit_int("[body] arms", c.body_arms, 0, 2);
         limit_float("[body] hand_scale", c.body_hand_scale, 0.4f, 2.0f, 1.0f);
         limit_float("[body] thumb_up", c.body_thumb_up, 0.0f, 1.0f, 0.5f);
         limit_float("[body] curl_test", c.body_curl_test, -1.0f, 1.0f, -1.0f);
         limit_float("[body] push_speed", c.push_speed, 0.3f, 6.0f, 1.4f);
+        limit_float("[body] melee_strike_ms", c.melee_strike_ms, 0.0f, 300.0f, 80.0f);
         limit_float("[body] swat_speed", c.swat_speed, 0.3f, 6.0f, 1.6f);
         limit_float("[body] swat_cone", c.swat_cone, 5.0f, 90.0f, 50.0f);
         limit_float("[body] swat_cooldown", c.swat_cooldown, 0.0f, 3.0f, 0.5f);
         limit_float("[body] swat_press", c.swat_press, 0.02f, 1.0f, 0.12f);
-        limit_float("[body] tk_aim_range", c.tk_aim_range, 0.05f, 0.6f, 0.25f);
-        limit_float("[body] tk_aim_response", c.tk_aim_response, 10.0f, 1000.0f, 100.0f);
-        limit_float("[body] tk_aim_deadzone", c.tk_aim_deadzone, 0.0f, 0.15f, 0.02f);
+        limit_int("[body] tk_aim_hand", c.tk_aim_hand, 0, 1);
+        limit_float("[body] tk_aim_near", c.tk_aim_near, 0.0f, 0.5f, 0.15f);
+        limit_float("[body] tk_aim_far", c.tk_aim_far, 0.1f, 1.0f, 0.55f);
+        limit_float("[body] tk_aim_smooth", c.tk_aim_smooth, 0.0f, 0.5f, 0.05f);
+        if (c.tk_aim_far < c.tk_aim_near + 0.05f)
+            c.tk_aim_far = c.tk_aim_near + 0.05f;
         // 0 means "leave the game's own"; otherwise a real field of view.
         if (c.cull_fov_degrees != 0.0f)
             limit_float("[vr] cull_fov_degrees", c.cull_fov_degrees, 10.0f, 179.0f, 110.0f);
@@ -408,6 +418,40 @@ namespace psyvr
         limit_float("[debug] head_wobble", c.debug_head_wobble, 0.0f, 90.0f, 0.0f);
         limit_float("[debug] head_sway_test", c.debug_head_sway, 0.0f, 50.0f, 0.0f);
         limit_float("[debug] hang_exit_seconds", c.debug_hang_exit, 0.0f, 600.0f, 0.0f);
+    }
+
+    // settings_changes.h: once per file, the changes newer than its
+    // [meta] settings_version, then the current number.
+    void apply_setting_changes()
+    {
+        const int have = (int)GetPrivateProfileIntW(L"meta", L"settings_version", 0, g_path);
+        if (have >= kSettingsVersion)
+            return;
+        for (const SettingChange& s : kSettingChanges)
+        {
+            if (s.version <= have)
+                continue;
+            wchar_t now[512]{};
+            GetPrivateProfileStringW(s.section, s.key, L"\x01", now, _countof(now), g_path);
+            if (now[0] == L'\x01')
+                continue;   // not in the file: the new default is added as usual
+            if (_wcsicmp(now, s.new_value) == 0)
+                continue;
+            if (s.old_value && _wcsicmp(now, s.old_value) != 0)
+            {
+                warn("settings update %d: kept your [%ls] %ls = %ls (the new default is %ls)",
+                     s.version, s.section, s.key, now, s.new_value);
+                continue;
+            }
+            WritePrivateProfileStringW(s.section, s.key, s.new_value, g_path);
+            warn("settings update %d: [%ls] %ls = %ls (was %ls)", s.version, s.section, s.key,
+                 s.new_value, now);
+        }
+        wchar_t text[16]{};
+        swprintf_s(text, L"%d", kSettingsVersion);
+        WritePrivateProfileStringW(L"meta", L"settings_version", text, g_path);
+        WritePrivateProfileStringW(nullptr, nullptr, nullptr, g_path);  // flush
+        warn("psyvr.ini settings_version %d -> %d", have, kSettingsVersion);
     }
     }   // namespace
 
@@ -447,6 +491,7 @@ namespace psyvr
                 g_created_default = written == n;
             }
         }
+        apply_setting_changes();
         read_all(g_config);
     }
 
@@ -468,6 +513,69 @@ namespace psyvr
     void config_request_reload()
     {
         g_reload_requested = true;
+    }
+
+    namespace
+    {
+        struct PresetKey
+        {
+            const wchar_t* key;
+            const wchar_t* value[2];        // full body, hands only
+        };
+        const PresetKey kBodyPresetKeys[] = {
+            { L"world_scale",   { L"1.5", L"2.6" } },
+            { L"turn_deadzone", { L"70",  L"10" } },
+            { L"eye_height",    { L"105", L"175" } },
+            { L"hand_scale",    { L"1",   L"1.2" } },
+            { L"follow_lean",   { L"1",   L"0" } },
+            { L"arms",          { L"0",   L"1" } },
+        };
+        const wchar_t* const kBodyPresetSection[2] = { L"body_full", L"body_hands" };
+
+        // The preset in the file: it may be ahead of config() until the reload.
+        BodyPreset body_preset_in_file()
+        {
+            return config_body_preset((int)GetPrivateProfileIntW(L"body", L"arms", g_config.body_arms, g_path));
+        }
+    }
+
+    BodyPreset config_body_preset(int body_arms)
+    {
+        return body_arms == 1 ? BodyPresetHands : BodyPresetFull;
+    }
+
+    void config_select_body_preset(BodyPreset preset)
+    {
+        if (!g_path[0])
+            return;
+        const BodyPreset now = body_preset_in_file();
+        if (preset != now)
+        {
+            for (const PresetKey& k : kBodyPresetKeys)
+            {
+                wchar_t text[64]{};
+                GetPrivateProfileStringW(L"body", k.key, L"", text, _countof(text), g_path);
+                if (text[0])
+                    WritePrivateProfileStringW(kBodyPresetSection[now], k.key, text, g_path);
+                GetPrivateProfileStringW(kBodyPresetSection[preset], k.key, k.value[preset], text,
+                                         _countof(text), g_path);
+                // The saved arms must still belong to this preset (a
+                // hand-edited file could hold the other's).
+                if (wcscmp(k.key, L"arms") == 0 && config_body_preset(_wtoi(text)) != preset)
+                    wcscpy_s(text, k.value[preset]);
+                WritePrivateProfileStringW(L"body", k.key, text, g_path);
+            }
+        }
+        config_save_setting(L"controls", L"first_person_body", L"1");   // flushes, asks for the reload
+    }
+
+    void config_reset_body_preset()
+    {
+        if (!g_path[0])
+            return;
+        const BodyPreset now = body_preset_in_file();
+        for (const PresetKey& k : kBodyPresetKeys)
+            config_save_setting(L"body", k.key, k.value[now]);
     }
 
 
@@ -526,6 +634,7 @@ namespace psyvr
         LIVE_FLOAT(body_turn_deadzone)
         LIVE_FLOAT(body_turn_seconds)
         LIVE_INT(body_follow_lean)
+        LIVE_INT(body_turn_raz)
         LIVE_INT(body_arms)
         LIVE_FLOAT(body_hand_scale)
         LIVE_INT(body_finger_curl)
@@ -536,16 +645,19 @@ namespace psyvr
         LIVE_INT(swat_left)
         LIVE_INT(push_melee)
         LIVE_FLOAT(push_speed)
+        LIVE_INT(pound_melee)
+        LIVE_INT(raise_float)
         LIVE_INT(melee_force_step)
+        LIVE_FLOAT(melee_strike_ms)
         LIVE_FLOAT(swat_speed)
         LIVE_FLOAT(swat_cone)
         LIVE_FLOAT(swat_cooldown)
         LIVE_FLOAT(swat_press)
         LIVE_INT(tk_hand_aim)
-        LIVE_FLOAT(tk_aim_range)
-        LIVE_FLOAT(tk_aim_deadzone)
-        LIVE_INT(tk_aim_invert_y)
-        LIVE_FLOAT(tk_aim_response)
+        LIVE_INT(tk_aim_hand)
+        LIVE_FLOAT(tk_aim_near)
+        LIVE_FLOAT(tk_aim_far)
+        LIVE_FLOAT(tk_aim_smooth)
         if (wcscmp(c.horizon_lock_off_levels, n.horizon_lock_off_levels) != 0)
         {
             log("config: reload horizon_lock_off_levels %ls -> %ls", c.horizon_lock_off_levels,

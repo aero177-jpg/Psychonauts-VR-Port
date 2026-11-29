@@ -196,6 +196,37 @@ namespace psyvr
         return controller_to_head * translation(x, y, z);
     }
 
+    void limit_twist(const float* axis3, const float* neutral3, float max_radians,
+                     float* across3, float* third3)
+    {
+        const float* a = axis3;
+        const auto dot = [](const float* x, const float* y) { return x[0]*y[0] + x[1]*y[1] + x[2]*y[2]; };
+        float n[3];
+        const float along = dot(a, neutral3);
+        for (int i = 0; i < 3; ++i)
+            n[i] = neutral3[i] - along * a[i];
+        if (!(dot(n, n) > 1e-8f))
+            return;
+        const float side[3] = { n[1]*across3[2] - n[2]*across3[1], n[2]*across3[0] - n[0]*across3[2],
+                                n[0]*across3[1] - n[1]*across3[0] };
+        const float angle = atan2f(dot(side, a), dot(n, across3));
+        if (!(fabsf(angle) > max_radians))
+            return;
+        const float turn = (angle > 0.0f ? max_radians : -max_radians) - angle;
+        const float cs = cosf(turn), sn = sinf(turn);
+        float* both[2] = { across3, third3 };
+        for (float* v : both)
+        {
+            const float x[3] = { a[1]*v[2] - a[2]*v[1], a[2]*v[0] - a[0]*v[2], a[0]*v[1] - a[1]*v[0] };
+            const float k = dot(a, v) * (1.0f - cs);
+            float r[3];
+            for (int i = 0; i < 3; ++i)
+                r[i] = v[i] * cs + x[i] * sn + a[i] * k;
+            for (int i = 0; i < 3; ++i)
+                v[i] = r[i];
+        }
+    }
+
     Mat4 rotation_between(const float* from3, const float* to3)
     {
         Mat4 result = Mat4::identity();

@@ -55,11 +55,11 @@ namespace psyvr
         // [controls] first_person_in_cycle (live): the first-person look is
         // one of the views the hold switches through.
         bool first_person_in_cycle = true;
-        // [controls] first_person_body (live, experimental): first person in
-        // the switch is in Raz's body (his head hidden, the eyes in it, the
-        // game's chase camera underneath) instead of the game's own
-        // first-person look, which does not draw him.
-        bool first_person_body = false;
+        // [controls] first_person_body (live): first person in the switch is
+        // in Raz's body (his head hidden, the eyes in it, the game's chase
+        // camera underneath) instead of the game's own first-person look,
+        // which does not draw him. The [body] presets turn it on.
+        bool first_person_body = true;
         // [controls] view_transition_seconds (live): seconds the eyes glide
         // from one view to the next (god_frame.cpp). 0 = a cut.
         float view_transition_seconds = 0.3f;
@@ -96,9 +96,9 @@ namespace psyvr
         int max_frame_rate = 0;
         // [graphics] fast_fades (live): things fading in or out are drawn
         // only where they are, not through two passes over the whole frame
-        // each (stereo.cpp, "Fading objects"). The same picture; 0 = the
-        // game's own way, for comparison.
-        bool fast_fades = true;
+        // each (stereo.cpp, "Fading objects"). Off by default; 0 = the
+        // game's own way.
+        bool fast_fades = false;
         // [graphics] texture_pack_compat (live): allow for texture packs that
         // replace the game's textures with larger ones (Shibanauts HD), where
         // the mod recognises a draw by its texture's size. Each such rule says
@@ -211,12 +211,17 @@ namespace psyvr
         float body_scale = 1.5f;
         float body_eye_height = 105.0f;
         float body_eye_forward = 24.0f;
-        float body_turn_deadzone = 25.0f;   // degrees
+        float body_turn_deadzone = 70.0f;   // degrees
         float body_turn_seconds = 0.15f;
         bool body_follow_lean = true;       // the body slides under the head as you lean (off: it stays at Raz's place)
+        // [body] turn_raz (live): standing still, Raz himself (his facing,
+        // which melee and lock-on use) turns with the drawn body, so after
+        // the deadzone he faces where you look. Off = only the drawing turns.
+        bool body_turn_raz = true;
         // His arms: 0 animated, 1 hands only (each hand at its controller,
-        // the arms folded away), 2 the whole arm by IK (parked: body_ik.cpp).
-        int body_arms = 1;
+        // the arms folded away), 2 the whole arm by IK (experimental:
+        // body_ik.cpp). The defaults here are the Full body preset's.
+        int body_arms = 0;
         float body_hand_scale = 1.0f;       // the hands' size, about the wrist (0.4 .. 2)
         bool body_finger_curl = true;       // fingers curl: index with the trigger, the rest with the grip
         float body_thumb_up = 0.5f;         // a thumb off the controller (Touch, Index) straightens this much past rest (0 .. 1)
@@ -228,26 +233,32 @@ namespace psyvr
         // swat_cooldown seconds. Only in the body view.
         bool swat_melee = true;
         bool swat_left = true;              // the left hand swung inward (toward the right): the combo's left chop
-        bool push_melee = true;             // both hands pushed forward faster than push_speed: the combo's push
+        bool push_melee = true;             // the right hand pushed forward faster than push_speed: the combo's push
+        bool pound_melee = true;            // the right hand pushed down faster than push_speed: X, in the air only (a ground pound)
+        // The right hand raised above the head holds the left trigger (the
+        // game's LockOn/Float) while Raz is in the air: he floats down.
+        bool raise_float = true;
         float push_speed = 1.4f;
         bool melee_force_step = true;       // each gesture plays its own combo step (Lua hook, needs Astralathe)
+        // A gesture's attack strikes this many ms after the gesture: its
+        // wind-up plays faster (Lua hook, needs Astralathe). 0 = the game's
+        // own timing (the strike 150-280 ms after the gesture).
+        float melee_strike_ms = 80.0f;
         float swat_speed = 1.6f;
         float swat_cone = 50.0f;
         float swat_cooldown = 0.5f;
         float swat_press = 0.12f;
         // Telekinesis aimed by hand: while Raz holds an object with it (the
-        // game's throw aim), the right hand's offset from where it was at the
-        // grab (sideways, up / down, in the head's heading then) places the
-        // aim: its direction round Raz (up = ahead), its length the distance,
-        // tk_aim_range metres reaching the game's maximum; within
-        // tk_aim_deadzone the aim stays put. The game moves the aim only by
-        // the left stick (a rate), so the stick is pushed toward the wanted
-        // point, fully at tk_aim_response game units off. Only in the body view.
+        // game's throw aim), the hand's level offset from the neck places the
+        // aim: its direction round Raz, its length the throw's distance, the
+        // game's shortest at tk_aim_near metres and its longest at
+        // tk_aim_far. The aim glides there over tk_aim_smooth seconds.
+        // tk_aim_hand: 0 left, 1 right. Only in the body view.
         bool tk_hand_aim = true;
-        float tk_aim_range = 0.25f;
-        float tk_aim_deadzone = 0.02f;
-        bool tk_aim_invert_y = false;
-        float tk_aim_response = 100.0f;
+        int tk_aim_hand = 1;
+        float tk_aim_near = 0.15f;
+        float tk_aim_far = 0.55f;
+        float tk_aim_smooth = 0.05f;
 
         // [hud]
         // The game's 2D (HUD, menus) on a screen floating in front of the
@@ -332,9 +343,26 @@ namespace psyvr
         // Astralathe's console window ("Astralathe Output") stays open
         // instead of being hidden once the game has started. Start-up only.
         bool debug_astralathe_console = false;
+        // [debug] autosave: the game's autosave at each level load (it always
+        // writes the profile's slot 0). 0 = never, for test runs, which use
+        // the player's profile. Start-up only.
+        bool debug_autosave = true;
     };
 
     const Config& config();
+
+    // The two first-person setups the overlay offers as buttons. A preset is
+    // six [body] keys (world_scale, turn_deadzone, eye_height, hand_scale,
+    // follow_lean, arms); which one is in use follows from [body] arms
+    // (1 = hands only). Each keeps the player's changes: the keys of the one
+    // being left go to [body_full] / [body_hands] and come back with it.
+    enum BodyPreset { BodyPresetFull = 0, BodyPresetHands = 1 };
+    BodyPreset config_body_preset(int body_arms);
+    // Switches to a preset (and turns [controls] first_person_body on).
+    // Writes psyvr.ini and asks for a live reload.
+    void config_select_body_preset(BodyPreset preset);
+    // The preset in use back to the mod's values.
+    void config_reset_body_preset();
 
     // Reads psyvr.ini, writing any missing keys back with their defaults so
     // the file documents itself.

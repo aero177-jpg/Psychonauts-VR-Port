@@ -7,6 +7,10 @@ No save and no story state: the level starts as if entered for the first time,
 so story-dependent things (powers, enemies, cutscene flags) may differ from a
 real save at that point. Tried: CARE (2026-11-28), Raz playable in Reception.
 
+For players, the overlay's Levels section jumps from a loaded save to one
+level per world (game_psy.cpp `kLevels`) with the save's progress, and turns
+the autosave off first (docs/findings.md 2026-11-29, "Levels menu").
+
 The codes are the level scripts' names in `native_assets\Scripts\<world>\`
 (and the level meshes in `native_assets\levels\`). Area names are given only
 where known; the rest are unchecked.

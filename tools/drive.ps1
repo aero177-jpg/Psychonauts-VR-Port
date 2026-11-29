@@ -543,7 +543,9 @@ function Start-TestGame([string[]]$Ini = @(), [switch]$Continue, [string]$Save =
     # skip_fullscreen_passes=1: the game's full-screen effect passes stay off
     # in tests, as the user plays (they block sprites the mod cannot place in
     # the world, and shots taken with them on are not comparable).
-    $debugLines = @('control_pipe=1', 'hang_exit_seconds=20', 'hot_reload=1', 'skip_fullscreen_passes=1')
+    # autosave=0: the game's level-load autosave always writes slot 0 of the
+    # profile in use, the player's profile 2 (docs/findings.md 2026-11-29).
+    $debugLines = @('control_pipe=1', 'hang_exit_seconds=20', 'hot_reload=1', 'skip_fullscreen_passes=1', 'autosave=0')
     $at = [Array]::IndexOf($lines, '[debug]')
     if ($at -ge 0) {
         $rest = if ($at + 1 -lt $lines.Count) { @($lines[($at + 1)..($lines.Count - 1)]) } else { @() }
@@ -908,6 +910,74 @@ function Psy-Sweep([string]$Name = 'sweep', [string[]]$Poses = @('basic'), [int]
                            VsRefDiff = $_.VsReference.MeanDiff; VsRefShifts = ($_.VsReference.Shifts -join ' ') }
     } | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
     $dir
+}
+
+# --- gameplay tests: memory, Lua, the body view, scripted hands --------------
+# The loop these are for: tools/README.md, "Testing a gameplay feature".
+
+# The pipe's `peek` as objects: .Address, .U (the dword), .F (it as a float).
+# $Where: a number, or the pipe's own form (hex, raz+40, mesh+95).
+function Psy-Peek($Where, [int]$Count = 1) {
+    $w = if ($Where -is [string]) { $Where } else { '{0:X}' -f [uint32]$Where }
+    $reply = @(Psy-Cmd "peek $w $Count")
+    if ($reply[0] -notmatch '^ok ([0-9A-Fa-f]+)') { throw "Psy-Peek $w : $($reply -join ' ')" }
+    $base = [Convert]::ToUInt32($Matches[1], 16)
+    $i = 0
+    foreach ($line in ($reply | Select-Object -Skip 1)) {
+        if ($line -notmatch '^\+[0-9A-Fa-f]+\s+(.*)$') { continue }
+        $t = $Matches[1].Trim() -split '\s+'
+        for ($k = 0; $k + 1 -lt $t.Count; $k += 2) {
+            $u = [Convert]::ToUInt32($t[$k], 16)
+            [pscustomobject]@{ Address = $base + 4 * $i; U = $u
+                F = [BitConverter]::ToSingle([BitConverter]::GetBytes($u), 0) }
+            $i++
+        }
+    }
+}
+
+# Runs Lua in the game (pipe `lua`). Output: GamePrint(...), read back from
+# astralathe.log ("Game: Engine ...").
+function Psy-Lua([string]$Source) {
+    $reply = @(Psy-Cmd "lua $Source")
+    if ($reply[0] -notmatch '^ok') { throw "Psy-Lua: $($reply -join ' ')" }
+}
+
+# Gives Raz a power on a button: a level loaded with -Level has none. $Power /
+# $Button are the game's constant names without kPOWER_ / kQUICKPICK_ (TRIGR =
+# right trigger, rt in Pad-Script). Sent too soon after a level load it does
+# not stick although the pipe answers ok: look for the HUD icon, or check that
+# the power does something, and send it again if not.
+function Psy-GivePower([string]$Power = 'TELEKINESIS', [string]$Button = 'TRIGR') {
+    Psy-Lua "EnablePower(kPOWER_$Power, 1) MapPowerToButton(kPOWER_$Power, kQUICKPICK_$Button)"
+}
+
+# The [ini] lines a game needs so Enter-BodyView can get into the first-person
+# body, with the swat gestures off (a scripted hand that jumps would punch).
+$BodyViewIni = @('[god]', 'enabled=1', '[controls]', 'first_person_body=1', 'first_person_in_cycle=1',
+    '[body]', 'arms=1', 'swat_melee=0', 'push_melee=0')
+
+# From god mode into the body view: a right-stick hold. Returns the log line.
+function Enter-BodyView([int]$TimeoutSec = 10) {
+    $from = @(Read-LogLines $PsyLog).Count
+    Pad-Script @('1.3 r3', '0.5')
+    $line = Wait-Log $PsyLog 'view: god mode -> first person in Raz' $TimeoutSec $from
+    if (-not $line) { throw 'Enter-BodyView: no view switch (started with -Ini $BodyViewIni, and in god mode?)' }
+    $line
+}
+
+# The telekinesis claw (docs/findings.md 2026-11-29): State 6 = holding;
+# Pos is the aim point while held, Raz his position, Dist the level distance.
+function Psy-TkClaw {
+    $game = (Psy-Peek 0x78BC20).U
+    $ctl = (Psy-Peek ($game + 0x8240)).U
+    $claw = (Psy-Peek ($ctl + 0x230 + 4 * (Psy-Peek ($ctl + 0x240)).U)).U
+    $raz = (Psy-Peek ($game + 0x818C)).U
+    $pos = @((Psy-Peek ((Psy-Peek ($claw + 0x10)).U + 0x40) 3).F)
+    $rp = @((Psy-Peek ((Psy-Peek ($raz + 0x10)).U + 0x40) 3).F)
+    $limits = @((Psy-Peek ($claw + 0x168) 2).F)
+    [pscustomobject]@{ State = (Psy-Peek ($claw + 0x110)).U; Held = '{0:X}' -f (Psy-Peek ($claw + 0x11C)).U
+        Pos = $pos; Raz = $rp; Min = $limits[0]; Max = $limits[1]
+        Dist = [math]::Round([math]::Sqrt([math]::Pow($pos[0] - $rp[0], 2) + [math]::Pow($pos[2] - $rp[2], 2)), 0) }
 }
 
 # --- smoke test ---------------------------------------------------------------

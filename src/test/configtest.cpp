@@ -5,6 +5,7 @@
 
 #include "../common/config.h"
 #include "../common/log.h"
+#include "../common/settings_changes.h"
 
 #include <cstdio>
 #include <cstring>
@@ -193,6 +194,13 @@ int main()
     load_config();
     CHECK(config().debug_astralathe_console);
 
+    // [debug] autosave: default on (the game's own); tests turn it off
+    write_ini("[debug]\r\n");
+    load_config();
+    CHECK(config().debug_autosave);
+    write_ini("[debug]\r\nautosave=0\r\n");
+    load_config();
+    CHECK(!config().debug_autosave);
 
     // cull_fov_degrees = 0 is meaningful (leave the game's own), not an error
     write_ini("[vr]\r\ncull_fov_degrees=0\r\n");
@@ -206,9 +214,13 @@ int main()
     write_ini("[vr]\r\ndetail_culling=1\r\n");
     load_config();
     CHECK(config().detail_culling);
-    // [graphics] fast_fades: on by default, 0 turns it off.
+    // [graphics] fast_fades: off by default, 1 turns it on.
+    CHECK(!config().fast_fades);
+    write_ini("[graphics]\r\nfast_fades=1\r\n[meta]\r\nsettings_version=1\r\n");
+    load_config();
     CHECK(config().fast_fades);
-    write_ini("[graphics]\r\nfast_fades=0\r\n");
+    // ...and a file from before the update has the old default turned off.
+    write_ini("[graphics]\r\nfast_fades=1\r\n");
     load_config();
     CHECK(!config().fast_fades);
     // [graphics] texture_pack_compat: on by default, 0 turns it off.
@@ -263,24 +275,65 @@ int main()
     CHECK(config_reload_live());
     CHECK(!config().hud_body_locked);
 
+    // [body] presets: the defaults are Full body; each keeps its own changes.
+    write_ini("[body]\r\n[controls]\r\nfirst_person_body=0\r\n");
+    load_config();
+    CHECK(config_body_preset(config().body_arms) == BodyPresetFull);
+    CHECK(config().body_scale == 1.5f && config().body_turn_deadzone == 70.0f);
+    config_save_setting(L"body", L"eye_height", L"111");
+    config_select_body_preset(BodyPresetHands);
+    config_reload_live();
+    CHECK(config().controls.first_person_body);
+    CHECK(config().body_arms == 1 && !config().body_follow_lean);
+    CHECK(config().body_scale == 2.6f && config().body_turn_deadzone == 10.0f);
+    CHECK(config().body_eye_height == 175.0f && config().body_hand_scale == 1.2f);
+    config_save_setting(L"body", L"eye_height", L"200");
+    config_select_body_preset(BodyPresetFull);
+    config_reload_live();
+    CHECK(config().body_arms == 0 && config().body_follow_lean);
+    CHECK(config().body_eye_height == 111.0f);
+    config_save_setting(L"body", L"arms", L"2");                  // IK arms stay with Full body
+    config_select_body_preset(BodyPresetHands);
+    config_reload_live();
+    CHECK(config().body_eye_height == 200.0f);
+    config_select_body_preset(BodyPresetHands);                   // again: nothing changes
+    config_reload_live();
+    CHECK(config().body_eye_height == 200.0f);
+    config_reset_body_preset();
+    config_reload_live();
+    CHECK(config().body_arms == 1 && config().body_eye_height == 175.0f);
+    config_select_body_preset(BodyPresetFull);
+    config_reload_live();
+    CHECK(config().body_arms == 2);
+
     // [body] follow_lean and the telekinesis hand aim: defaults, clamp, live
     write_ini("[body]\r\n");
     load_config();
     CHECK(config().body_follow_lean);
+    CHECK(config().body_turn_raz);
     CHECK(config().tk_hand_aim);
-    CHECK(config().tk_aim_range == 0.25f);
-    CHECK(config().tk_aim_deadzone == 0.02f);
-    CHECK(!config().tk_aim_invert_y);
-    write_ini("[body]\r\ntk_aim_range=5\r\ntk_aim_deadzone=-1\r\n");
+    CHECK(config().tk_aim_hand == 1);
+    CHECK(config().tk_aim_near == 0.15f);
+    CHECK(config().tk_aim_far == 0.55f);
+    CHECK(config().tk_aim_smooth == 0.05f);
+    write_ini("[body]\r\ntk_aim_far=5\r\ntk_aim_near=-1\r\ntk_aim_hand=7\r\ntk_aim_smooth=9\r\n");
     load_config();
-    CHECK(config().tk_aim_range == 0.6f);
-    CHECK(config().tk_aim_deadzone == 0.0f);
-    write_ini("[body]\r\nfollow_lean=0\r\ntk_hand_aim=0\r\ntk_aim_range=0.4\r\ntk_aim_invert_y=1\r\n");
+    CHECK(config().tk_aim_far == 1.0f);
+    CHECK(config().tk_aim_near == 0.0f);
+    CHECK(config().tk_aim_hand == 1);
+    CHECK(config().tk_aim_smooth == 0.5f);
+    // The longest throw stays beyond the shortest.
+    write_ini("[body]\r\ntk_aim_near=0.4\r\ntk_aim_far=0.2\r\n");
+    load_config();
+    CHECK(config().tk_aim_near == 0.4f);
+    CHECK(config().tk_aim_far > 0.44f && config().tk_aim_far < 0.46f);
+    write_ini("[body]\r\nfollow_lean=0\r\nturn_raz=0\r\ntk_hand_aim=0\r\ntk_aim_near=0.15\r\ntk_aim_far=0.4\r\ntk_aim_hand=0\r\n");
     CHECK(config_reload_live());
     CHECK(!config().body_follow_lean);
+    CHECK(!config().body_turn_raz);
     CHECK(!config().tk_hand_aim);
-    CHECK(config().tk_aim_range == 0.4f);
-    CHECK(config().tk_aim_invert_y);
+    CHECK(config().tk_aim_far == 0.4f);
+    CHECK(config().tk_aim_hand == 0);
 
     // [hud] lock_reticle / lock_reticle_height: defaults, clamp, live
     write_ini("[hud]\r\n");
@@ -350,6 +403,32 @@ int main()
     CHECK(config_reload_live());
     CHECK(config().world_scale == 50.0f);                        // live: applied
     CHECK(config().msaa == 4);                                   // start-up only: kept
+
+    // --- settings updates (settings_changes.h) ---------------------------
+    {
+        char want[64];
+        std::snprintf(want, sizeof(want), "settings_version = %d\r\n", kSettingsVersion);
+        CHECK(created.find(want) != std::string::npos);          // the sample is current
+    }
+    // An old file (no settings_version) with the old default: changed, once.
+    write_ini("[vr]\r\nhorizon_lock_off_levels=STMU MM\r\n");
+    load_config();
+    CHECK(wcscmp(config().horizon_lock_off_levels, L"STMU SACU MM") == 0);
+    CHECK(GetPrivateProfileIntW(L"meta", L"settings_version", 0, ini_path().c_str()) == kSettingsVersion);
+    // The player's own value is kept.
+    write_ini("[vr]\r\nhorizon_lock_off_levels=MM\r\n");
+    load_config();
+    CHECK(wcscmp(config().horizon_lock_off_levels, L"MM") == 0);
+    // A file already at the current number is left alone.
+    {
+        char text[160];
+        std::snprintf(text, sizeof(text),
+                      "[vr]\r\nhorizon_lock_off_levels=STMU MM\r\n[meta]\r\nsettings_version=%d\r\n",
+                      kSettingsVersion);
+        write_ini(text);
+    }
+    load_config();
+    CHECK(wcscmp(config().horizon_lock_off_levels, L"STMU MM") == 0);
 
     DeleteFileW(ini_path().c_str());
     std::printf("%d checks, %d failed\n", g_checks, g_failed);

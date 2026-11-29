@@ -2,6 +2,7 @@
 #include "control.h"
 #include "../common/config.h"
 #include "../common/log.h"
+#include "../common/code_fingerprint.h"
 #include "../vr/vr_session.h"
 #include "../vr/vr_pad.h"
 #include "../vr/xr_runtime.h"
@@ -31,28 +32,78 @@
 // Everything that touches Psychonauts.exe's memory. The addresses are from the
 // Steam build (Psychonauts.exe, PE TimeDateStamp 0x568C5772); every hook and
 // patch checks the original bytes before it writes, so another build is left
-// alone rather than corrupted.
+// alone rather than corrupted. Another copy whose code is the same (a DRM-free
+// exe of the same compile) is recognised by common/code_fingerprint.h.
 
 namespace psyvr
 {
-    bool game_is_supported_build()
+    namespace
     {
-        static int known = -1;
-        if (known < 0)
+        int hex_digit(char c)
         {
-            known = 0;
+            if (c >= '0' && c <= '9')
+                return c - '0';
+            if (c >= 'A' && c <= 'F')
+                return c - 'A' + 10;
+            return -1;
+        }
+
+        // Every fingerprint site holds the Steam build's bytes. Before any
+        // hook of ours is written (game_check_build, at Direct3DCreate9).
+        int fingerprint_matches_seh()
+        {
+            __try
+            {
+                int matched = 0;
+                for (const CodeSite& site : kCodeFingerprint)
+                {
+                    const auto* p = reinterpret_cast<const unsigned char*>(static_cast<uintptr_t>(site.va));
+                    bool same = true;
+                    for (int i = 0; i < 16 && same; ++i)
+                        same = p[i] == ((hex_digit(site.hex[2 * i]) << 4) | hex_digit(site.hex[2 * i + 1]));
+                    matched += same ? 1 : 0;
+                }
+                return matched;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return -1;
+            }
+        }
+
+        unsigned exe_stamp_seh()
+        {
             __try
             {
                 const auto* base = reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr));
                 const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
                 const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-                known = nt->FileHeader.TimeDateStamp == 0x568C5772u ? 1 : 0;
+                return nt->FileHeader.TimeDateStamp;
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
+                return 0;
             }
         }
-        return known == 1;
+    }
+
+    bool game_is_supported_build()
+    {
+        // 1 = the Steam build, 2 = the same code under another stamp.
+        static int known = -1;
+        if (known < 0)
+        {
+            const unsigned stamp = exe_stamp_seh();
+            const int total = (int)(sizeof(kCodeFingerprint) / sizeof(kCodeFingerprint[0]));
+            const int matched = fingerprint_matches_seh();
+            known = stamp == 0x568C5772u ? 1 : matched == total ? 2 : 0;
+            log("game: Psychonauts.exe build stamp 0x%08X, %d of %d code sites match the Steam build: %s", stamp,
+                matched < 0 ? 0 : matched, total,
+                known == 1 ? "the Steam build"
+                : known == 2 ? "same code as the Steam build (another copy, e.g. DRM-free): supported"
+                             : "a different build; game patches whose code differs are skipped");
+        }
+        return known > 0;
     }
 
     namespace
@@ -63,7 +114,9 @@ namespace psyvr
         void movie_install();   // video playback, for the theatre, below
         void body_install();    // the first-person body's entity update hook, at the end
         void swat_frame();      // the swat gesture (melee), at the end
-        void tk_aim_frame();    // telekinesis aimed by hand
+        void float_frame();     // the raised hand holding the float button, at the end
+        void tk_aim_frame();    // telekinesis aimed by hand: the claw state, for the overlay
+        void tk_install();      // telekinesis aimed by hand: the aim stick hook, at the end
 
         // First person in Raz's body ([controls] first_person_body): chosen in
         // the view switch (game thread, game_frame); while it is chosen the
@@ -331,8 +384,15 @@ namespace psyvr
         {
             if (!g_lua_hook_written || !game_is_supported_build())
                 return false;
-            char source[128];
-            sprintf_s(source, "PSYVR_GN = %u if PSYVR_NOW then PSYVR_GT = PSYVR_NOW() end", n);
+            // Also the fast wind-up's request (PSYVR_MELEE_FAST in
+            // Dart_hooks.lua): the strike time and when it was asked for; an
+            // earlier gesture's fast wind-up ends first.
+            char source[320];
+            sprintf_s(source,
+                      "if PSYVR_MELEE_SLOW then PSYVR_MELEE_SLOW(\"next gesture\") end "
+                      "PSYVR_GN = %u PSYVR_STRIKE_MS = %d "
+                      "if PSYVR_NOW then PSYVR_GT = PSYVR_NOW() PSYVR_FAST_T = PSYVR_GT end",
+                      n, (int)(config().melee_strike_ms + 0.5f));
             return lua_do_string_seh(source);
         }
     }
@@ -341,7 +401,7 @@ namespace psyvr
     {
         // Game thread: the frame boundary (the game presents from its main
         // loop), not inside a Lua call.
-        if (!g_lua_hook_written || !game_is_supported_build() || (step && (step < 'a' || step > 'c')))
+        if (!g_lua_hook_written || !game_is_supported_build() || (step && (step < 'a' || step > 'd')))
             return false;
         const char value[2] = { step, 0 };
         return lua_set_global_string_seh("PSYVR_FORCE_MELEE", step ? value : nullptr);
@@ -360,7 +420,7 @@ namespace psyvr
         CreateDirectoryW(path, nullptr);
         swprintf_s(path, L"%s\\Scripts\\Dart_hooks.lua", dir);
         const Config& c = config();
-        char text[8192];
+        char text[12288];
         sprintf_s(text,
             "-- Written by the Psychonauts VR mod (d3d9.dll) at startup from psyvr.ini\r\n"
             "-- [camera]; edits here are overwritten.\r\n"
@@ -394,6 +454,50 @@ namespace psyvr
             "\tend\r\n"
             "\tGamePrint(\"psyvr: melee #\" .. tostring(PSYVR_GN) .. \" +\" .. dt .. \" ms \" .. what .. \", raz anim \" .. tostring(GetAnimCompletion(Global.player)) .. arm)\r\n"
             "end\r\n"
+            // The fast wind-up ([body] melee_strike_ms; docs/findings.md
+            // 2026-11-29): a gesture's attack strikes (the ghost arm's swoosh)
+            // PSYVR_WINDUP ms after the gesture at normal speed (measured in
+            // the headset). When the arm's attack animation starts within
+            // 500 ms of a gesture (PSYVR_FAST_T), it and Raz's play
+            // (windup - 15) / (strike - 15) times as fast (15 ms: the press
+            // and the arm's first frame; at most 5 x) until the swoosh, so it
+            // lands PSYVR_STRIKE_MS after the gesture. PSYVR_MELEE_SLOW puts
+            // both back: at the swoosh, at the next gesture, or from the mod
+            // 0.8 s after the gesture.
+            "PSYVR_WINDUP = { melee1a = 220, melee1b = 152, melee1c = 282 }\r\n"
+            "function PSYVR_MELEE_FAST(arm)\r\n"
+            "\tlocal t = PSYVR_FAST_T\r\n"
+            "\tPSYVR_FAST_T = nil\r\n"
+            "\tlocal w = PSYVR_WINDUP[arm.sWhichAttack]\r\n"
+            "\tlocal now = PSYVR_NOW()\r\n"
+            "\tif not t or not w or not now or now - t > 500 or not PSYVR_STRIKE_MS or PSYVR_STRIKE_MS <= 0 then\r\n"
+            "\t\treturn\r\n"
+            "\tend\r\n"
+            "\tlocal s = PSYVR_STRIKE_MS - 15\r\n"
+            "\tif s < 10 then\r\n"
+            "\t\ts = 10\r\n"
+            "\tend\r\n"
+            "\tlocal k = (w - 15) / s\r\n"
+            "\tif k <= 1.05 then\r\n"
+            "\t\treturn\r\n"
+            "\tend\r\n"
+            "\tif k > 5 then\r\n"
+            "\t\tk = 5\r\n"
+            "\tend\r\n"
+            "\tSetAnimSpeedScale(arm, k)\r\n"
+            "\tSetAnimSpeedScale(Global.player, k)\r\n"
+            "\tPSYVR_FAST_ARM = arm\r\n"
+            "\tPSYVR_MELEE_LOG(\"wind-up x\" .. tostring(floor(k * 100 + 0.5) / 100), arm)\r\n"
+            "end\r\n"
+            "function PSYVR_MELEE_SLOW(why)\r\n"
+            "\tlocal arm = PSYVR_FAST_ARM\r\n"
+            "\tif arm then\r\n"
+            "\t\tPSYVR_FAST_ARM = nil\r\n"
+            "\t\tSetAnimSpeedScale(arm, 1)\r\n"
+            "\t\tSetAnimSpeedScale(Global.player, 1)\r\n"
+            "\t\tPSYVR_MELEE_LOG(\"normal speed (\" .. why .. \")\", arm)\r\n"
+            "\tend\r\n"
+            "end\r\n"
             "\r\n"
             "function Dart_hooks(Ob)\r\n"
             "\tlocal onPostBeginLevel_original = Ob.onPostBeginLevel\r\n"
@@ -425,6 +529,20 @@ namespace psyvr
             "\t\tfunction Ob:onMeleePress()\r\n"
             "\t\t\tlocal step = PSYVR_FORCE_MELEE\r\n"
             "\t\t\tPSYVR_FORCE_MELEE = nil\r\n"
+            // A push down ("d"): X for a ground pound, only in the air. The
+            // engine has already set the action state "Air Melee" when X
+            // comes mid-jump; onMeleePress then starts the palm bomb (the
+            // ghost arm's go("jump")). Elsewhere the press is dropped, since
+            // X on the ground would start a chop.
+            "\t\t\tif step == \"d\" then\r\n"
+            "\t\t\t\tlocal st = self:getActionState()\r\n"
+            "\t\t\t\tif st == \"Air Melee\" or st == \"Bubble Air Melee\" or (st and (strfind(st, \"Jump\") or strfind(st, \"Fall\"))) then\r\n"
+            "\t\t\t\t\tPSYVR_MELEE_LOG(\"press, ground pound, state \" .. st, nil, 1)\r\n"
+            "\t\t\t\t\treturn %%onMeleePress_original(self)\r\n"
+            "\t\t\t\tend\r\n"
+            "\t\t\t\tPSYVR_MELEE_LOG(\"press, ground pound dropped (not in the air), state \" .. tostring(st), nil, 1)\r\n"
+            "\t\t\t\treturn\r\n"
+            "\t\t\tend\r\n"
             "\t\t\tlocal want = nil\r\n"
             "\t\t\tif step == \"a\" or step == \"b\" or step == \"c\" then\r\n"
             "\t\t\t\twant = self:getMeleeAnim(step)\r\n"
@@ -493,11 +611,28 @@ namespace psyvr
             "\t\tif PSYVR_MELEE_LOG then\r\n"
             "\t\t\tPSYVR_MELEE_LOG(\"arm \" .. %n .. \" \" .. tostring(a), self)\r\n"
             "\t\tend\r\n"
-            "\t\treturn %f(self, a, b, c, d, e, g)\r\n"
+            "\t\tlocal r = %f(self, a, b, c, d, e, g)\r\n"
+            // The swoosh is the strike: a fast wind-up ends there.
+            "\t\tif %n == \"onCreateSwishFX\" and PSYVR_FAST_ARM == self and PSYVR_MELEE_SLOW then\r\n"
+            "\t\t\tPSYVR_MELEE_SLOW(\"strike\")\r\n"
+            "\t\tend\r\n"
+            "\t\treturn r\r\n"
             "\tend\r\n"
             "end\r\n"
             "\r\n"
             "function DartMeleeHand_hooks(Ob)\r\n"
+            // statePunch starts the attack's arm animation with setAnim (after
+            // go set sWhichAttack): the fast wind-up starts there.
+            "\tlocal setAnim_original = Ob.setAnim\r\n"
+            "\tif setAnim_original then\r\n"
+            "\t\tfunction Ob:setAnim(a, b, c, d, e)\r\n"
+            "\t\t\tlocal r = %setAnim_original(self, a, b, c, d, e)\r\n"
+            "\t\t\tif PSYVR_FAST_T and PSYVR_MELEE_FAST then\r\n"
+            "\t\t\t\tPSYVR_MELEE_FAST(self)\r\n"
+            "\t\t\tend\r\n"
+            "\t\t\treturn r\r\n"
+            "\t\tend\r\n"
+            "\tend\r\n"
             "\tPSYVR_MELEE_WRAP(Ob, \"go\")\r\n"
             "\tPSYVR_MELEE_WRAP(Ob, \"onCreateSwishFX\")\r\n"
             "\tPSYVR_MELEE_WRAP(Ob, \"onPlaySound\")\r\n"
@@ -511,8 +646,19 @@ namespace psyvr
         }
     }
 
+    namespace
+    {
+        // Levels (below game_lua).
+        bool autosave_turn_off(const char* why);
+        void levels_frame();
+    }
+
     void game_apply_patches()
     {
+        // [debug] autosave = 0 (test runs): the level-load autosave writes
+        // the profile's slot 0, and tests use the player's profile.
+        if (!config().debug_autosave)
+            autosave_turn_off("[debug] autosave = 0");
         // 0x465440 "is the game window in front": GetForegroundWindow() ==
         // the game window. The pause-on-focus-loss and input checks call it;
         // with the VR runtime's window (or the headset) in front the game
@@ -528,6 +674,7 @@ namespace psyvr
         god_install();
         detail_install();
         body_install();
+        tk_install();
         if (vr_ready())
         {
             pointer_install();
@@ -1809,6 +1956,7 @@ namespace psyvr
             log("view: reset asked for (right stick tapped%s)", in_first_person() ? ", leaving first person" : "");
         }
         swat_frame();
+        float_frame();
         tk_aim_frame();
         zoom_frame();
         hold_settings_frame();
@@ -1826,6 +1974,9 @@ namespace psyvr
             cull = c.cull_fov_degrees;
             shake = (int)c.camera_shake;
         }
+        // The overlay's Levels section (jumps, powers, items).
+        if (!game_loading_screen())
+            levels_frame();
         // Runs queued game-thread control commands (`status`).
         control_game_update();
     }
@@ -2546,6 +2697,68 @@ namespace psyvr
             }
         }
 
+        // [body] turn_raz: Raz's facing (his body matrix's rotation rows,
+        // body + 0x10, as Psy-Teleport writes them) turned by `rot` (row
+        // vectors), while he stands still and nothing else aims him: not
+        // locked on (entity + 0x184), not holding with telekinesis.
+        bool tk_claw_seh(int* state, unsigned* held);   // below, with the telekinesis aim
+
+        bool raz_turn_allowed_seh(float dt)
+        {
+            static float last[3] = {};
+            static bool have = false;
+            float p[3];
+            if (!read_raz(p))
+            {
+                have = false;
+                return false;
+            }
+            const float dx = p[0] - last[0], dz = p[2] - last[2];
+            const bool had = have;
+            memcpy(last, p, sizeof(last));
+            have = true;
+            // Still: under 0.3 m/s (30 units) level.
+            if (!had || !(dt > 0.0f) || sqrtf(dx * dx + dz * dz) > 30.0f * dt)
+                return false;
+            int state = 0;
+            unsigned held = 0;
+            if (tk_claw_seh(&state, &held) && (state == 3 || state == 4 || state == 6))
+                return false;
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                return raz && *reinterpret_cast<const unsigned char*>(raz + 0x184) == 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        void raz_turn_seh(const Mat4& rot)
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                const uintptr_t body = raz ? *reinterpret_cast<const uintptr_t*>(raz + 0x10) : 0;
+                if (!body)
+                    return;
+                float* m = reinterpret_cast<float*>(body + 0x10);
+                for (int i = 0; i < 3; ++i)
+                {
+                    float r[3];
+                    for (int j = 0; j < 3; ++j)
+                        r[j] = m[i * 4 + 0] * rot.m[0][j] + m[i * 4 + 1] * rot.m[1][j] + m[i * 4 + 2] * rot.m[2][j];
+                    memcpy(m + i * 4, r, sizeof(r));
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
         void body_pose_frame(bool restart)
         {
             static LARGE_INTEGER freq{}, last{};
@@ -2567,8 +2780,25 @@ namespace psyvr
             in.restart = restart;
             in.dt = dt > 0.0f && dt < 0.25f ? dt : 0.0f;
             memcpy(in.grav, g_seat.grav, sizeof(in.grav));
-            if (logic_body_pose(in, out) && out.ok)
-                body_move_apply_seh(out.move);
+            if (!logic_body_pose(in, out) || !out.ok)
+                return;
+            body_move_apply_seh(out.move);
+            // Raz himself turned to the drawn body's heading (the game draws
+            // that next frame, when body_pose's turn is then about 0).
+            const bool allowed = config().body_turn_raz && raz_turn_allowed_seh(in.dt);
+            static bool turning = false;
+            if (allowed && fabsf(out.turn) > 0.002f)
+            {
+                const float* g0 = in.grav[0];
+                const float up[3] = { g0[1], in.grav[1][1], in.grav[2][1] };
+                const float rv[3] = { up[0] * out.turn, up[1] * out.turn, up[2] * out.turn };
+                raz_turn_seh(rotation_from_vector(rv));
+                if (!turning && fabsf(out.turn) > 0.02f)
+                    log("body: Raz turns with the head (%.0f deg this frame)", out.turn * 57.29578f);
+                turning = true;
+            }
+            else
+                turning = false;
         }
 
         // The arms to the controllers (body_ik.h), in the body view.
@@ -2742,8 +2972,9 @@ namespace psyvr
 
     // --- Melee gestures: swats and a push press X (melee) --------------------
     // Right hand swung inward: the combo's first step (right chop); left hand
-    // swung inward: the second (left chop); both hands pushed forward: the
-    // third (two-hand push, Crane.jan). Which step plays is the game's Lua
+    // swung inward: the second (left chop); right hand pushed forward: the
+    // third (two-hand push, Crane.jan); right hand pushed down, in the air
+    // only: X for the ground pound (step 'd'). Which step plays is the game's Lua
     // (Dart's stateMelee plays self.rCurAttack and queues the next one);
     // melee_force_step asks it for the gesture's step (game_melee_step and
     // the onMeleePress wrap in Dart_hooks.lua).
@@ -2751,14 +2982,21 @@ namespace psyvr
     {
         SwatDebug g_swat{};
         ULONGLONG g_melee_clear_at = 0;     // when a forced step not taken is taken back
+        ULONGLONG g_melee_slow_at = 0;      // when a fast wind-up is ended at the latest
 
         // Gesture n: marks the timing log's moment, forces the step (when on)
         // and presses X; true if the step was set.
         bool melee_press(char step, unsigned n)
         {
             const Config& c = config();
-            melee_timing_mark(n);
-            const bool forced = c.melee_force_step && game_melee_step(step);
+            // A ground pound ('d') is pressed only with the Lua hook in place,
+            // which lets it through only in the air (Dart_hooks.lua): on the
+            // ground X would start a chop.
+            if (step == 'd' && !game_melee_step('d'))
+                return false;
+            if (melee_timing_mark(n))
+                g_melee_slow_at = GetTickCount64() + 800;
+            const bool forced = step == 'd' || (c.melee_force_step && game_melee_step(step));
             if (forced)
                 g_melee_clear_at = GetTickCount64() + (ULONGLONG)(c.swat_press * 1000.0f) + 400;
             vr_pad_press_buttons(XINPUT_GAMEPAD_X, (unsigned)(c.swat_press * 1000.0f));
@@ -2769,17 +3007,28 @@ namespace psyvr
         {
             float last[3] = {};
             float vel[3] = {};
+            float raw = 0.0f;       // this frame's unsmoothed speed (m/s)
             bool have = false;
             void reset()
             {
                 have = false;
+                raw = 0.0f;
                 vel[0] = vel[1] = vel[2] = 0.0f;
             }
             void update(const float p[3], float dt)
             {
+                raw = 0.0f;
                 if (have)
+                {
+                    float s2 = 0.0f;
                     for (int k = 0; k < 3; ++k)
-                        vel[k] += ((p[k] - last[k]) / dt - vel[k]) * 0.6f;
+                    {
+                        const float v = (p[k] - last[k]) / dt;
+                        s2 += v * v;
+                        vel[k] += (v - vel[k]) * 0.6f;
+                    }
+                    raw = sqrtf(s2);
+                }
                 memcpy(last, p, sizeof(last));
                 have = true;
             }
@@ -2808,6 +3057,13 @@ namespace psyvr
                 g_melee_clear_at = 0;
                 game_melee_step(0);
             }
+            // A fast wind-up normally ends at the strike (the ghost arm's
+            // swoosh); if that never came (the attack was cut short), here.
+            if (g_melee_slow_at && GetTickCount64() >= g_melee_slow_at)
+            {
+                g_melee_slow_at = 0;
+                lua_do_string_seh("if PSYVR_MELEE_SLOW then PSYVR_MELEE_SLOW(\"timeout\") end");
+            }
             LARGE_INTEGER now{};
             QueryPerformanceCounter(&now);
             if (!freq.QuadPart)
@@ -2816,7 +3072,7 @@ namespace psyvr
             last_t = now;
             Mat4 hand[2], head;
             bool tracked[2] = {};
-            const bool on = (c.swat_melee || c.swat_left || c.push_melee) && g_body_view && g_body_drawn &&
+            const bool on = (c.swat_melee || c.swat_left || c.push_melee || c.pound_melee) && g_body_view && g_body_drawn &&
                             vr_head_in_room_metres(&head);
             for (int s = 0; s < 2; ++s)
                 tracked[s] = on && vr_hand_in_room_metres(s, &hand[s]);
@@ -2853,10 +3109,18 @@ namespace psyvr
                 along_level(hands[0].vel, fz, -fx, &l_in, &l_ang);     // left hand toward the right
                 along_level(hands[0].vel, fx, fz, &lp, &lp_ang);
             }
-            // A push: both hands forward, the slower of the two counts.
-            const bool both = hands[0].have && hands[1].have;
-            const float push = both ? fminf(rp, lp) : 0.0f;
-            const float push_ang = fmaxf(rp_ang, lp_ang);
+            // A push: the right hand forward (one hand since 2026-11-29).
+            const float push = hands[1].have ? rp : 0.0f;
+            const float push_ang = rp_ang;
+            // A ground pound: the right hand pushed down (y is up).
+            float pound = 0.0f, pound_ang = 90.0f;
+            if (hands[1].have)
+            {
+                const float* v = hands[1].vel;
+                const float n = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                pound = -v[1];
+                pound_ang = n > 1e-3f ? acosf(fminf(fmaxf(pound / n, -1.0f), 1.0f)) * 57.29578f : 90.0f;
+            }
             const float decay = expf(-dt / 1.5f);
             g_swat.inward_now = r_in;
             g_swat.angle_now = r_ang;
@@ -2869,11 +3133,11 @@ namespace psyvr
             // swat, 2 push) since it last rose past kOnset (the motion's
             // start), and after a trigger its peak and its end.
             const float kOnset = 0.5f;
-            const float meas[3] = { r_in, l_in, push };
-            static double onset[3] = { -1.0, -1.0, -1.0 };
+            const float meas[4] = { r_in, l_in, push, pound };
+            static double onset[4] = { -1.0, -1.0, -1.0, -1.0 };
             static struct { int k = -1; unsigned n = 0; double t = 0, peak_t = 0; float peak = 0; } follow;
             const double tms = (double)now.QuadPart * 1000.0 / (double)freq.QuadPart;
-            for (int k = 0; k < 3; ++k)
+            for (int k = 0; k < 4; ++k)
                 if (meas[k] <= kOnset)
                     onset[k] = -1.0;
                 else if (onset[k] < 0.0)
@@ -2894,47 +3158,83 @@ namespace psyvr
                     follow.k = -1;
                 }
             }
+            // Earlier triggers (headset logs 2026-11-29: the speed climbs
+            // from 0.5 m/s past the threshold in 3-7 frames): a speed already
+            // past 60 % of its threshold counts when one more frame at its
+            // current rise would pass it (ahead = speed + the last frame's rise).
+            static float prev[4] = {};
+            float ahead[4];
+            for (int k = 0; k < 4; ++k)
+            {
+                ahead[k] = meas[k] + fmaxf(0.0f, meas[k] - prev[k]);
+                prev[k] = meas[k];
+            }
+            auto passes = [&](int k, float threshold) {
+                return meas[k] > threshold || (meas[k] > 0.6f * threshold && ahead[k] > threshold);
+            };
+            // A tracking jump (a controller's pose leaping in one frame: two
+            // pushes at 17.7 m/s in those logs) is not a gesture: none counts
+            // for 150 ms after an unsmoothed speed over kJump.
+            const float kJump = 20.0f;
+            static double jump_until = 0.0;
+            for (int s = 0; s < 2; ++s)
+                if (hands[s].raw > kJump)
+                {
+                    if (tms >= jump_until)
+                        log("body: melee: %s controller jumped (%.1f m/s), no gesture for 150 ms",
+                            s ? "right" : "left", hands[s].raw);
+                    jump_until = tms + 150.0;
+                }
             const ULONGLONG t = GetTickCount64();
-            if (t < ready_at)
+            if (t < ready_at || tms < jump_until)
                 return;
             char step = 0;
             float speed = 0.0f;
             const char* what = "";
             int buzz = 1;
-            if (c.push_melee && both && push > c.push_speed && push_ang <= c.swat_cone)
+            if (c.push_melee && hands[1].have && passes(2, c.push_speed) && push_ang <= c.swat_cone)
             {
                 step = 'c';
                 speed = push;
                 what = "push";
-                buzz = 2;
             }
-            else if (c.swat_melee && hands[1].have && r_in > c.swat_speed && r_ang <= c.swat_cone)
+            else if (c.swat_melee && hands[1].have && passes(0, c.swat_speed) && r_ang <= c.swat_cone)
             {
                 step = 'a';
                 speed = r_in;
                 what = "right swat";
             }
-            else if (c.swat_left && hands[0].have && l_in > c.swat_speed && l_ang <= c.swat_cone)
+            else if (c.swat_left && hands[0].have && passes(1, c.swat_speed) && l_ang <= c.swat_cone)
             {
                 step = 'b';
                 speed = l_in;
                 what = "left swat";
                 buzz = 0;
             }
+            else if (c.pound_melee && hands[1].have && passes(3, c.push_speed) && pound_ang <= c.swat_cone)
+            {
+                step = 'd';
+                speed = pound;
+                what = "push down (ground pound)";
+            }
             if (!step)
                 return;
             const unsigned n = ++g_swat.count;
             const bool forced = melee_press(step, n);
             ready_at = t + (ULONGLONG)(c.swat_cooldown * 1000.0f);
+            if (step == 'd' && !forced)
+            {
+                log("body: melee #%u push down %.2f m/s: not pressed (needs Astralathe's Lua hook)", n, speed);
+                return;
+            }
             g_swat.last_speed = speed;
             g_swat.last_step = step;
             const int k = step - 'a';
-            char hands_text[48] = "";
-            if (step == 'c')
-                sprintf_s(hands_text, " (left %.2f, right %.2f)", lp, rp);
-            log("body: melee #%u %s %.2f m/s%s -> X (melee%s%c); motion began %.0f ms before, frame %.1f ms", n, what,
-                speed, hands_text, forced ? ", step " : "", forced ? step : ' ', onset[k] >= 0.0 ? tms - onset[k] : 0.0,
-                dt * 1000.0f);
+            const char* hands_text = "";
+            const bool early = speed <= (step >= 'c' ? c.push_speed : c.swat_speed);
+            log("body: melee #%u %s %.2f m/s%s%s -> X (melee%s%c); motion began %.0f ms before, frame %.1f ms", n,
+                what, speed, early ? " (early: still rising)" : "", hands_text, forced ? ", step " : "",
+                forced ? step : ' ', onset[k] >= 0.0 ? tms - onset[k] : 0.0, dt * 1000.0f);
             follow.k = k;
             follow.n = n;
             follow.t = tms;
@@ -2948,13 +3248,95 @@ namespace psyvr
                     xr_input_haptic(0, 0.05f, 0.0f, 0.5f);
             }
         }
+
+        // Raz's action state ("Stand", "Jump", "Psi Float", ...): what the
+        // scripts' getActionState() returns. ELookTrigger::GetActionState
+        // 0x440AC0 (thiscall, index -1 = the current one; reads + 0xAC and
+        // + 0xB0) on the player entity *(game + 0x818C). Copied into `buf`;
+        // false if there is none or it is not plain text.
+        bool raz_action_state_seh(char* buf, size_t size)
+        {
+            buf[0] = 0;
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                if (!raz)
+                    return false;
+                typedef const char*(__thiscall * GetActionState)(uintptr_t, int);
+                const char* s = reinterpret_cast<GetActionState>(0x440AC0)(raz, -1);
+                if (!s)
+                    return false;
+                size_t i = 0;
+                for (; i + 1 < size && s[i]; ++i)
+                {
+                    if (s[i] < 0x20 || s[i] > 0x7E)
+                    {
+                        buf[0] = 0;
+                        return false;
+                    }
+                    buf[i] = s[i];
+                }
+                buf[i] = 0;
+                return i > 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                buf[0] = 0;
+                return false;
+            }
+        }
+
+        // In the air: the states the scripts treat as airborne ("Jump",
+        // "Fall", "Air Melee", ...) and the float itself ("Psi Float").
+        bool in_air_state(const char* s)
+        {
+            return strstr(s, "Jump") || strstr(s, "Fall") || strstr(s, "Air") || strstr(s, "Float");
+        }
+
+        // The raised-hand float ([body] raise_float): the right hand above the
+        // head (kUp metres over the headset to start, kDown to keep) holds the
+        // left trigger, the game's LockOn/Float action (the profile's default
+        // binding, Joy5), while Raz is in the air. On the ground the trigger
+        // is lock-on, so it is never held there.
+        void float_frame()
+        {
+            static bool raised = false, holding = false, told_ground = false;
+            const float kUp = 0.10f, kDown = 0.03f;
+            const Config& c = config();
+            Mat4 hand, head;
+            const bool tracked = c.raise_float && g_body_view && g_body_drawn && vr_head_in_room_metres(&head) &&
+                                 vr_hand_in_room_metres(1, &hand);
+            const float above = tracked ? hand.m[3][1] - head.m[3][1] : -1.0f;
+            raised = tracked && above > (raised ? kDown : kUp);
+            char state[48] = "";
+            const bool air = raised && raz_action_state_seh(state, sizeof(state)) && in_air_state(state);
+            if (air != holding)
+            {
+                holding = air;
+                if (air)
+                    log("body: float: right hand up %.2f m, Raz \"%s\" -> holding the left trigger", above, state);
+                else
+                    log("body: float: let go (%s)", raised ? "Raz not in the air" : "hand lowered");
+            }
+            if (raised && !air && !holding)
+            {
+                if (!told_ground)
+                    log("body: float: right hand up, but Raz is \"%s\" (not in the air): nothing held",
+                        state[0] ? state : "?");
+                told_ground = true;
+            }
+            else if (!raised)
+                told_ground = false;
+            vr_pad_hold_left_trigger(holding);
+        }
     }
 
     std::string game_melee_command(const char* step)
     {
         // Control pipe (tests): what a gesture does, without the hands.
-        if (!step || strlen(step) != 1 || step[0] < 'a' || step[0] > 'c')
-            return "error usage: melee a|b|c";
+        if (!step || strlen(step) != 1 || step[0] < 'a' || step[0] > 'd')
+            return "error usage: melee a|b|c|d";
         const unsigned n = ++g_swat.count;
         const bool forced = melee_press(step[0], n);
         log("body: melee #%u control -> X (melee%s%c)", n, forced ? ", step " : "", forced ? step[0] : ' ');
@@ -2973,11 +3355,35 @@ namespace psyvr
     // + 0x110 (set by 0x5FB620: 0 idle, 1 reaching, 3 closing on, 4
     // TKAttachJoint, 6 holding: a player's grab logs 3 then 6 about 0.17 s
     // later and stays there while held; 8 throwing) and the held entity at
-    // + 0x11C (set by the grab 0x5FF890). While held the game aims the throw
-    // with the left stick.
+    // + 0x11C (set by the grab 0x5FF890).
+    //
+    // The aim while holding (docs/findings.md 2026-11-29): no angle or
+    // distance is stored. The aim point is the claw's node position
+    // (*(claw + 0x10) + 0x40). Each frame the power's update (0x562640, on
+    // the object whose + 0x23C is the claw) reads the left stick with
+    // 0x4E7E70 (thiscall, (pad, float dir[3] out, float* ref, bool) -> the
+    // stick's magnitude 0..1; dir already turned into the world by the
+    // camera; its only caller, 0x5640B7), scales the magnitude by
+    // *(float*)0x70F30C and passes it to 0x600EB0 -> 0x6024A0, which moves
+    // the point by dir * dt * magnitude * speed (dt = *(game + 0x148), speed
+    // *(float*)0x7037E0 while an object is held), caps its distance from Raz
+    // at claw + 0x16C (0x6080F0) and works the throw's arc out to it. So the
+    // stick is a rate, and the throw goes where the point is.
+    //
+    // The hand gives the point instead: 0x4E7E70 is hooked, and while the
+    // hand aims it returns the direction and magnitude that move the point
+    // (most of the way, [body] tk_aim_smooth) to where the hand asks for.
+    // The hand's level offset from the neck (room metres) is the aim: its
+    // direction round Raz (turned into the world by the seat), its length
+    // between tk_aim_near and tk_aim_far the throw's distance between the
+    // claw's minimum (+ 0x168) and maximum.
     namespace
     {
         TkAimDebug g_tk{};
+        typedef float(__fastcall* TkStickFn)(void* self, void* edx, void* pad, float* dir, const float* ref,
+                                             int raw);
+        TkStickFn g_tk_stick = nullptr;
+        float g_tk_dir[2] = { 0.0f, 1.0f };     // the last world direction the hand gave (level, unit)
 
         bool tk_claw_seh(int* state, unsigned* held)
         {
@@ -3005,57 +3411,27 @@ namespace psyvr
             }
         }
 
-        float tk_axis(float d, float dead, float range)
-        {
-            const float a = fabsf(d) - dead;
-            if (a <= 0.0f)
-                return 0.0f;
-            const float v = range > dead ? a / (range - dead) : 1.0f;
-            return d < 0.0f ? -fminf(v, 1.0f) : fminf(v, 1.0f);
-        }
-
-        // The aim while holding: there is no stored aim angle or distance.
-        // The aim point is the claw itself: its node position (*(claw + 0x10)
-        // + 0x40) relative to Raz's, moved each frame by the left stick as a
-        // rate (0x562640 reads it, 0x600EB0 / 0x6024A0 integrate
-        // dir * dt * magnitude * speed, the stick turned into the camera's
-        // frame), its distance capped at claw + 0x16C (min + 0x168, from
-        // TK_Min_Distance / TK_Max_Distance); the arc is worked out from it
-        // every frame. So the hand gives a wanted aim point and the stick is
-        // pushed toward it (a proportional servo), not set from the hand.
+        // What the stick hook needs from the game: the claw (from the power's
+        // object, + 0x23C), its point, Raz's position, the distance limits,
+        // and the factors the point's move is made of.
         struct TkWorld
         {
             float claw[3], raz[3];
             float min_dist, max_dist;
-            float cam_right[2], cam_fwd[2];     // level (x, z), unit
+            float dt, per_magnitude;    // the point moves dir * magnitude * per_magnitude this frame
         };
 
-        bool level_unit(float x, float z, float out[2])
-        {
-            const float l = sqrtf(x * x + z * z);
-            if (!(l > 1e-4f))
-                return false;
-            out[0] = x / l;
-            out[1] = z / l;
-            return true;
-        }
-
-        bool tk_world_seh(TkWorld* w)
+        bool tk_world_seh(void* power, TkWorld* w)
         {
             __try
             {
                 const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
-                if (!game)
+                if (!game || !power)
                     return false;
-                const uintptr_t ctl = *reinterpret_cast<const uintptr_t*>(game + 0x8240);
-                const unsigned idx = ctl ? *reinterpret_cast<const unsigned*>(ctl + 0x240) : 99;
-                if (idx > 3)
-                    return false;
-                const uintptr_t claw = *reinterpret_cast<const uintptr_t*>(ctl + 0x230 + 4 * idx);
+                const uintptr_t claw = *reinterpret_cast<const uintptr_t*>(reinterpret_cast<uintptr_t>(power) + 0x23C);
                 const uintptr_t raz = *reinterpret_cast<const uintptr_t*>(game + 0x818C);
-                const uintptr_t cam = *reinterpret_cast<const uintptr_t*>(game + 0x8C98);
-                if (!claw || !raz || !cam)
-                    return false;
+                if (!claw || !raz || !*reinterpret_cast<const uintptr_t*>(claw + 0x11C))
+                    return false;   // only while an object is held (the throw aim)
                 const uintptr_t cn = *reinterpret_cast<const uintptr_t*>(claw + 0x10);
                 const uintptr_t rn = *reinterpret_cast<const uintptr_t*>(raz + 0x10);
                 if (!cn || !rn)
@@ -3064,10 +3440,10 @@ namespace psyvr
                 memcpy(w->raz, reinterpret_cast<const void*>(rn + 0x40), 12);
                 w->min_dist = *reinterpret_cast<const float*>(claw + 0x168);
                 w->max_dist = *reinterpret_cast<const float*>(claw + 0x16C);
-                // The view matrix (+ 0x50, rows, row vectors): the camera's
-                // right and forward in the world are its columns 0 and 2.
-                const float* v = reinterpret_cast<const float*>(cam + 0x50);
-                return level_unit(v[0], v[8], w->cam_right) && level_unit(v[2], v[10], w->cam_fwd);
+                w->dt = *reinterpret_cast<const float*>(game + 0x148);
+                w->per_magnitude = w->dt * *reinterpret_cast<const float*>(0x70F30C) *
+                                   *reinterpret_cast<const float*>(0x7037E0);
+                return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
@@ -3075,98 +3451,319 @@ namespace psyvr
             }
         }
 
+        // The point the hand asks for (world x, z), or false when the hand
+        // does not aim now (then the stick does, as in the game).
+        bool tk_hand_point(const TkWorld& w, float want[2], float* hand_m)
+        {
+            const Config& c = config();
+            if (!c.tk_hand_aim || !g_body_view || !g_body_drawn || !g_out.seat)
+                return false;
+            Mat4 hand, head;
+            if (!vr_hand_in_room_metres(c.tk_aim_hand ? 1 : 0, &hand) || !vr_head_in_room_metres(&head))
+                return false;
+            // Room metres: x right, y up, z forward; rows 0..2 the axes, row
+            // 3 the position. The neck sits about 10 cm under and 8 cm behind
+            // the eyes, so nodding does not move the aim.
+            float neck[3];
+            for (int i = 0; i < 3; ++i)
+                neck[i] = head.m[3][i] - 0.10f * head.m[1][i] - 0.08f * head.m[2][i];
+            const float ox = hand.m[3][0] - neck[0], oz = hand.m[3][2] - neck[2];
+            const float r = sqrtf(ox * ox + oz * oz);
+            *hand_m = r;
+            if (r > 0.03f)
+            {
+                // Room (left-handed, +z forward) -> world through the seat,
+                // as body_ik's room_dir_to_world: flip z, turn by the seat.
+                const float v[3] = { ox / r, 0.0f, -oz / r };
+                float wx = 0.0f, wz = 0.0f;
+                for (int j = 0; j < 3; ++j)
+                {
+                    wx += g_out.rot[0][j] * v[j];
+                    wz += g_out.rot[2][j] * v[j];
+                }
+                const float l = sqrtf(wx * wx + wz * wz);
+                if (l > 1e-4f)
+                {
+                    g_tk_dir[0] = wx / l;
+                    g_tk_dir[1] = wz / l;
+                }
+            }
+            const float lo = w.min_dist > 0.0f && w.min_dist < 100000.0f ? w.min_dist : 100.0f;
+            const float hi = w.max_dist > lo && w.max_dist < 100000.0f ? w.max_dist : fmaxf(lo, 1000.0f);
+            const float span = c.tk_aim_far > c.tk_aim_near + 0.01f ? c.tk_aim_far - c.tk_aim_near : 0.01f;
+            const float f = fminf(fmaxf((r - c.tk_aim_near) / span, 0.0f), 1.0f);
+            const float dist = lo + f * (hi - lo);
+            want[0] = w.raz[0] + g_tk_dir[0] * dist;
+            want[1] = w.raz[2] + g_tk_dir[1] * dist;
+            g_tk.want_dist = dist;
+            return true;
+        }
+
+        float __fastcall tk_stick_detour(void* self, void* edx, void* pad, float* dir, const float* ref, int raw)
+        {
+            const float stick = g_tk_stick(self, edx, pad, dir, ref, raw);
+            TkWorld w{};
+            float want[2], hand_m = 0.0f;
+            const bool aim = tk_world_seh(self, &w) && tk_hand_point(w, want, &hand_m);
+            if (aim != g_tk.active)
+                log("body: telekinesis hand aim %s", aim ? "starts" : "ends");
+            g_tk.active = aim;
+            if (!aim)
+                return stick;
+            g_tk.hand_m = hand_m;
+            const float ex = want[0] - w.claw[0], ez = want[1] - w.claw[2];
+            const float e = sqrtf(ex * ex + ez * ez);
+            g_tk.error = e;
+            if (!(w.per_magnitude > 1e-6f) || e < 0.5f)
+            {
+                g_tk.magnitude = 0.0f;
+                return 0.0f;
+            }
+            // Most of the way this frame: smoothed over tk_aim_smooth seconds.
+            const float smooth = config().tk_aim_smooth;
+            const float part = smooth > 0.001f ? 1.0f - expf(-w.dt / smooth) : 1.0f;
+            dir[0] = ex / e;
+            dir[1] = 0.0f;
+            dir[2] = ez / e;
+            const float m = fminf(e * part / w.per_magnitude, 1000.0f);
+            g_tk.magnitude = m;
+            return m;
+        }
+
         void tk_aim_frame()
         {
-            static bool have_centre = false;
-            static float centre[3] = {};
-            static float right_x = 1.0f, right_z = 0.0f;   // the head's level right at the grab (room)
-            static float aim_fwd[2] = { 0.0f, 1.0f };        // the camera's level forward and right at the grab (world)
-            static float aim_right[2] = { 1.0f, 0.0f };
-            const Config& c = config();
             int state = 0;
             unsigned held = 0;
             const bool claw = tk_claw_seh(&state, &held);
             g_tk.state = claw ? state : -1;
-            g_tk.holding = claw && (state == 3 || state == 4 || state == 6);
-            Mat4 hand, head;
-            TkWorld w{};
-            const bool body = c.tk_hand_aim && g_body_view && g_body_drawn;
-            g_tk.active = body && g_tk.holding && vr_hand_in_room_metres(1, &hand) &&
-                          vr_head_in_room_metres(&head) && tk_world_seh(&w);
-            if (!g_tk.active)
-            {
-                if (have_centre)
-                    log("body: telekinesis hand aim ends (state %d)", g_tk.state);
-                have_centre = false;
-                g_tk.x = g_tk.y = 0.0f;
-                return;
-            }
-            // Room metres: x right, y up, z forward. The centre, the
-            // sideways direction and the world's "ahead" are taken at the grab.
-            const float* p = hand.m[3];
-            if (!have_centre)
-            {
-                memcpy(centre, p, sizeof(centre));
-                float fx = head.m[2][0], fz = head.m[2][2];
-                const float fl = sqrtf(fx * fx + fz * fz);
-                if (fl > 1e-4f)
-                {
-                    right_x = fz / fl;
-                    right_z = -fx / fl;
-                }
-                memcpy(aim_fwd, w.cam_fwd, sizeof(aim_fwd));
-                memcpy(aim_right, w.cam_right, sizeof(aim_right));
-                have_centre = true;
-                log("body: telekinesis hand aim starts (state %d, held %08X, distance %.0f .. %.0f)", state, held,
-                    w.min_dist, w.max_dist);
-            }
-            // The hand's offset (sideways, up) as an absolute aim: its
-            // direction is the aim's direction round Raz (up = ahead, as at
-            // the grab), its length past the deadzone the distance, the full
-            // tk_aim_range reaching the claw's maximum.
-            const float dx = p[0] - centre[0], dy = p[1] - centre[1], dz = p[2] - centre[2];
-            const float side = dx * right_x + dz * right_z;
-            const float up = dy * (c.tk_aim_invert_y ? -1.0f : 1.0f);
-            const float r = sqrtf(side * side + up * up);
-            g_tk.x = g_tk.y = 0.0f;
-            if (r <= c.tk_aim_deadzone)
-            {
-                vr_pad_aim_left_stick(0.0f, 0.0f);      // hold the aim where it is
-                return;
-            }
-            const float max_d = w.max_dist > 1.0f && w.max_dist < 100000.0f ? w.max_dist : 1500.0f;
-            const float span = c.tk_aim_range > c.tk_aim_deadzone ? c.tk_aim_range - c.tk_aim_deadzone : 0.01f;
-            const float dist = fminf((r - c.tk_aim_deadzone) / span, 1.0f) * max_d;
-            const float ux = side / r, uy = up / r;
-            // Ahead and right in the world: the camera's at the grab.
-            const float ax = aim_fwd[0], az = aim_fwd[1];
-            const float rx = aim_right[0], rz = aim_right[1];
-            const float want_x = (rx * ux + ax * uy) * dist;
-            const float want_z = (rz * ux + az * uy) * dist;
-            // The error to the claw's offset now, as a stick in the camera's
-            // frame (the game turns the stick by the camera): full push at
-            // tk_aim_response units off.
-            const float ex = want_x - (w.claw[0] - w.raz[0]);
-            const float ez = want_z - (w.claw[2] - w.raz[2]);
-            const float k = 1.0f / fmaxf(c.tk_aim_response, 1.0f);
-            float sx = (ex * w.cam_right[0] + ez * w.cam_right[1]) * k;
-            float sy = (ex * w.cam_fwd[0] + ez * w.cam_fwd[1]) * k;
-            const float sl = sqrtf(sx * sx + sy * sy);
-            if (sl > 1.0f)
-            {
-                sx /= sl;
-                sy /= sl;
-            }
-            g_tk.x = sx;
-            g_tk.y = sy;
-            g_tk.want_dist = dist;
-            g_tk.error = sqrtf(ex * ex + ez * ez);
-            vr_pad_aim_left_stick(sx, sy);
+            g_tk.holding = claw && held && (state == 3 || state == 4 || state == 6);
+            if (!g_tk.holding)
+                g_tk.active = false;
+        }
+
+        void tk_install()
+        {
+            // push ebp; mov ebp, esp; sub esp, 8: a common prologue, and the
+            // detour reads game data at fixed addresses, so only on a build
+            // the fingerprint knows.
+            static const unsigned char kStickBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 };
+            if (!g_tk_stick && game_is_supported_build())
+                hook_install(reinterpret_cast<void*>(0x4E7E70), reinterpret_cast<void*>(&tk_stick_detour),
+                             reinterpret_cast<void**>(&g_tk_stick), kStickBytes, sizeof(kStickBytes),
+                             "telekinesis aim stick (hand aim)");
         }
     }
 
     TkAimDebug game_tk_aim_debug()
     {
         return g_tk;
+    }
+
+    std::string game_lua(const char* source)
+    {
+        if (!source || !*source)
+            return "error usage: lua <source>";
+        if (!game_is_supported_build())
+            return "error unsupported game build";
+        return lua_do_string_seh(source) ? "ok" : "error lua_dostring failed (astralathe.log has the message)";
+    }
+
+    // --- Levels (the overlay's Levels section) -------------------------------
+
+    namespace
+    {
+        // The level-load autosave (FUN_00500100, the level loader, at
+        // 0x500D78): save(this = *(game + 0x8C80), "Autosave", slot 0,
+        // write 1), thiscall, the callee pops its 3 arguments (RET 0xC). Slot
+        // 0 is always the autosave; manual saves are slots 1-6 (the save
+        // menu's row + 1). The call becomes `add esp, 0xC` so the save is
+        // skipped and the stack stays balanced.
+        bool g_autosave_off = false;
+
+        bool autosave_turn_off(const char* why)
+        {
+            if (g_autosave_off)
+                return true;
+            static const unsigned char expect[] = { 0xE8, 0x93, 0xD8, 0x04, 0x00 };   // call 0x54E610
+            static const unsigned char write[] = { 0x83, 0xC4, 0x0C, 0x90, 0x90 };
+            g_autosave_off = patch_code(0x500D78, expect, sizeof(expect), write, sizeof(write), "no autosave");
+            if (g_autosave_off)
+                log("levels: autosave off (%s)", why);
+            return g_autosave_off;
+        }
+
+        const LevelEntry kLevels[] = {
+            { "CAGP", "Whispering Rock (camp)" },
+            { "BBA1", "Basic Braining" },
+            { "SACU", "Sasha's Shooting Gallery" },
+            { "MIFL", "Milla's Dance Party" },
+            { "NIMP", "Brain Tumbler Experiment" },
+            { "LOMA", "Lungfishopolis" },
+            { "ASGR", "Thorney Towers (asylum grounds)" },
+            { "MMI1", "The Milkman Conspiracy" },
+            { "THMS", "Gloria's Theater" },
+            { "WWMA", "Waterloo World" },
+            { "BVES", "Black Velvetopia" },
+            { "MCTC", "Meat Circus" },
+        };
+
+        // From debug/state.lua LoadDebugState('powers') (the debug menu's
+        // All Powers): every power, kept in later loads by the saved
+        // bUsedAllPowersCheat (LevelScript enableAppropriatePowers), and
+        // blast / levitation / shield on empty buttons.
+        const char kPowersLua[] =
+            "if Global and Global.player then "
+            "Global:saveGlobal('bUsedAllPowersCheat', 1) "
+            "EnablePower(kPOWER_ALL) "
+            "if GetMappedPower(kQUICKPICK_TRIGR) == kPOWER_NONE then MapPowerToButton(kPOWER_PSIBLAST, kQUICKPICK_TRIGR) end "
+            "if GetMappedPower(kQUICKPICK_WHITE) == kPOWER_NONE then MapPowerToButton(kPOWER_LEVITATION, kQUICKPICK_WHITE) end "
+            "if GetMappedPower(kQUICKPICK_BLACK) == kPOWER_NONE then MapPowerToButton(kPOWER_SHIELD, kQUICKPICK_BLACK) end "
+            "end";
+
+        // From LoadDebugState('globalitems') without its 1000 arrowheads:
+        // the Dowsing Rod, Brainer and Sea Urchin Whistle exist only in
+        // levels whose levelType is 'real' (the camp and the asylum), so this
+        // runs again after each level load once asked for.
+        const char kItemsLua[] =
+            "if Global and Global.player and Global.levelScript then "
+            "local p = Global.player "
+            "local real = Global.levelScript.levelType == 'real' "
+            "if p:isInInventory('duster') ~= 1 and p:isInInventory('CobwebDuster') ~= 1 then "
+            "p:addToInventory(SpawnScript('Global.Collectibles.CobwebDuster', 'CobwebDuster', '', 1)) end "
+            "if real and p:isInInventory('DowsingRod') ~= 1 then "
+            "p:addToInventory(SpawnScript('Global.Collectibles.DowsingRod', 'DowsingRod', '', 1)) end "
+            "if p:isInInventory('SmellingSalts') ~= 1 then "
+            "p:addToInventory(SpawnScript('Global.Collectibles.SmellingSalts', 'SmellingSalts', '', 1)) end "
+            "if real and p:isInInventory('Brainer') ~= 1 then "
+            "p:addToInventory(SpawnScript('Global.Props.Brainer', 'Brainer', '', 1), 0, 1) end "
+            "if real and p:isInInventory('SeaUrchinWhistle') ~= 1 then "
+            "p:addToInventory(SpawnScript('AS.Props.AS_SeaUrchinWhistle', 'SeaUrchinWhistle', '', 1), 0, 1) end "
+            "Global:saveGlobal('bHasMentalMagnet', 1) "
+            "Global:saveGlobal('bCanChangePSIBallColor', 1) "
+            "end";
+
+        // Asked for from the overlay (whatever thread draws it), done in
+        // game_frame: 1 + level index = jump, -1 = powers, -2 = items.
+        volatile LONG g_level_request = 0;
+        bool g_items_wanted = false;        // given again after each level load
+        char g_items_level[32] = "";        // the level they were last given in
+        unsigned g_items_settle = 0;        // frames the new level has been steady
+
+        void levels_frame()
+        {
+            const LONG req = InterlockedExchange(&g_level_request, 0);
+            const char* blocked = game_levels_blocked();
+            if (req)
+            {
+                if (blocked)
+                    log("levels: request %ld not done: %s", (long)req, blocked);
+                else if (req > 0 && req <= (LONG)(sizeof(kLevels) / sizeof(kLevels[0])))
+                {
+                    const LevelEntry& e = kLevels[req - 1];
+                    if (!autosave_turn_off("level jump"))
+                        log("levels: jump to %s not done: the autosave could not be turned off", e.code);
+                    else
+                    {
+                        // xLoadNewLevelImpl, not loadNewLevel: with
+                        // Global.debugLevelLoads on (Astralathe's debug
+                        // menu), loadNewLevel only shows "X: Load / Y: Beat /
+                        // A: Cancel" and slows the game to 0.01. The impl
+                        // fades, saves LastLevel and calls LoadNewLevel;
+                        // from the real world into a mind it goes to the
+                        // mind's lastSubLevel when one is saved.
+                        char source[96];
+                        sprintf_s(source, "Global.levelScript:xLoadNewLevelImpl('%s')", e.code);
+                        const bool ok = lua_do_string_seh(source);
+                        log("levels: jump from %s to %s (%s): %s", game_level_name(), e.code, e.name,
+                            ok ? "ok" : "lua_dostring failed");
+                    }
+                }
+                else if (req == -1)
+                    log("levels: all powers in %s: %s", game_level_name(),
+                        lua_do_string_seh(kPowersLua) ? "ok" : "lua_dostring failed");
+                else if (req == -2)
+                {
+                    g_items_wanted = true;
+                    strcpy_s(g_items_level, game_level_name());
+                    log("levels: global items in %s: %s", g_items_level,
+                        lua_do_string_seh(kItemsLua) ? "ok" : "lua_dostring failed");
+                }
+            }
+            // Again in each level loaded later, once it has run a second.
+            if (!g_items_wanted || blocked || game_controls_paused())
+            {
+                g_items_settle = 0;
+                return;
+            }
+            const char* level = game_level_name();
+            if (_stricmp(level, g_items_level) == 0)
+                return;
+            if (++g_items_settle < 60)
+                return;
+            g_items_settle = 0;
+            strcpy_s(g_items_level, level);
+            log("levels: global items again in %s: %s", level,
+                lua_do_string_seh(kItemsLua) ? "ok" : "lua_dostring failed");
+        }
+    }
+
+    const LevelEntry* game_levels(unsigned* count)
+    {
+        *count = (unsigned)(sizeof(kLevels) / sizeof(kLevels[0]));
+        return kLevels;
+    }
+
+    const char* game_levels_blocked()
+    {
+        if (!game_is_supported_build())
+            return "not the supported game build";
+        if (game_loading_screen())
+            return "a level is loading";
+        const char* level = game_level_name();
+        if (!level[0] || _stricmp(level, "STMU") == 0)
+            return "load a save first (not from the main menu)";
+        if (_stricmp(level, "CABU") == 0)
+            return "the opening is playing";
+        return nullptr;
+    }
+
+    void game_levels_request(int what)
+    {
+        InterlockedExchange(&g_level_request, what);
+    }
+
+    bool game_autosave_off()
+    {
+        return g_autosave_off;
+    }
+
+    std::string game_levels_command(const char* what)
+    {
+        if (!what || !*what)
+            return "error usage: levels <code>|powers|items|status";
+        if (_stricmp(what, "status") == 0)
+        {
+            const char* b = game_levels_blocked();
+            return std::string("ok\nlevel ") + game_level_name() + "\nautosave_off " +
+                   (g_autosave_off ? "1" : "0") + "\nitems_wanted " + (g_items_wanted ? "1" : "0") +
+                   "\nblocked " + (b ? b : "-");
+        }
+        if (const char* b = game_levels_blocked())
+            return std::string("error ") + b;
+        if (_stricmp(what, "powers") == 0)
+            game_levels_request(-1);
+        else if (_stricmp(what, "items") == 0)
+            game_levels_request(-2);
+        else
+        {
+            int i = 0;
+            const int n = (int)(sizeof(kLevels) / sizeof(kLevels[0]));
+            while (i < n && _stricmp(kLevels[i].code, what) != 0)
+                ++i;
+            if (i == n)
+                return "error not in the Levels list";
+            game_levels_request(i + 1);
+        }
+        return "ok queued";
     }
 }

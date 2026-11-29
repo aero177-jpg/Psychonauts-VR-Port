@@ -32,10 +32,40 @@ The harness needs Astralathe 2.1.1 (a Psychonauts mod loader, installed separate
 | `Key NAME`, `Click x y`, `Unlock-Fg` | Input (virtual-key events after an Alt tap). Do not press keys in gameplay. |
 | `Get-Draws` | Draws in the most recent logged frame (`psyvr.log`, every 300 frames). |
 | `Pad-Script @('2 ly=1', '1', '1.5 rx=1') [-Wait]` | Scripted gamepad input: writes `pad_script.txt`; the mod reads and deletes it and plays it. One step per line, `<seconds> [token ...]` (up to 200 steps, 600 s each; `#` comments): sticks `lx= ly= rx= ry=` (-1..1), triggers `lt= rt=` (0..1), buttons `a b x y lb rb l3 r3 up down left right start back`. |
-| `Psy-Cmd "command"` | Sends one command to the running game over the pipe `\\.\pipe\psyvr` (needs `[debug] control_pipe = 1`). Commands: `ping`, `status`, `trace n`, `shot name`, `drawlog name`, `set section key value`, `head ...` (see `Psy-Head`), `overlay open\|close` and `overlay open <section>` (the settings panel with that section's header expanded, e.g. `overlay open HUD`), `pointer menu\|panel <s> <t> [down]` / `pointer off` (a scripted menu pointer at s, t = 0..1 across and down the game's menu screen or the settings panel, trigger down with `down`; the game's cursor follows it, and a `down` then a plain one is a click). The overlay logs any ImGui id conflict it hits (`ImGui reports N widgets sharing the id`). First-person body research (docs/findings.md, "Raz's skeleton"): `hand <0\|1> x y z [yaw pitch roll]` / `hand <0\|1> off` (a scripted controller grip pose, 0 left, 1 right, in the recentred room in OpenXR axes like `head`: +z back; replaces the tracked one), `skeleton` (Raz's meshes and every bone: parent, flags, skeleton-space position, local quaternion), `fpbody hide 0\|1` (collapse his neck and head in any view), `peek <where> <dwords>` and `poke <where> <hex dword>` (`where` = a hex address or `raz` / `mesh` with an optional `+hex` offset: his entity, his mesh instance). `melee a\|b\|c`: what a melee gesture does, without hands: asks Raz's Lua for that combo step (a right chop, b left chop, c push) and presses X; `astralathe.log` then has `psyvr: melee step ...` with the animation playing at that press (`ok not forced` without the Lua hook or with `[body] melee_force_step = 0`). |
+| `Psy-Cmd "command"` | Sends one command to the running game over the pipe `\\.\pipe\psyvr` (needs `[debug] control_pipe = 1`). Commands: `ping`, `status`, `trace n`, `shot name`, `drawlog name`, `set section key value`, `head ...` (see `Psy-Head`), `overlay open\|close` and `overlay open <section>` (the settings panel with that section's header expanded, e.g. `overlay open HUD`), `pointer menu\|panel <s> <t> [down]` / `pointer off` (a scripted menu pointer at s, t = 0..1 across and down the game's menu screen or the settings panel, trigger down with `down`; the game's cursor follows it, and a `down` then a plain one is a click). The overlay logs any ImGui id conflict it hits (`ImGui reports N widgets sharing the id`). First-person body research (docs/findings.md, "Raz's skeleton"): `hand <0\|1> x y z [yaw pitch roll]` / `hand <0\|1> off` (a scripted controller grip pose, 0 left, 1 right, in the recentred room in OpenXR axes like `head`: +z back; replaces the tracked one), `skeleton` (Raz's meshes and every bone: parent, flags, skeleton-space position, local quaternion), `fpbody hide 0\|1` (collapse his neck and head in any view), `peek <where> <dwords>` and `poke <where> <hex dword>` (`where` = a hex address or `raz` / `mesh` with an optional `+hex` offset: his entity, his mesh instance). `melee a\|b\|c`: what a melee gesture does, without hands: asks Raz's Lua for that combo step (a right chop, b left chop, c push) and presses X; `astralathe.log` then has `psyvr: melee step ...` with the animation playing at that press (`ok not forced` without the Lua hook or with `[body] melee_force_step = 0`). `lua <source>`: runs the source in the game's Lua (lua_dostring, at a frame boundary; errors go to `astralathe.log`), e.g. `lua EnablePower(kPOWER_TELEKINESIS, 1) MapPowerToButton(kPOWER_TELEKINESIS, kQUICKPICK_TRIGR)` gives telekinesis on the right trigger in a level loaded with `-Level` (send it once the level has settled). |
+| `Psy-Peek where [count]` | The pipe's `peek` as objects (`Address`, `U` the dword, `F` as a float); `where` is a number or `raz+40` / `mesh+95`. |
+| `Psy-Lua "source"` | Runs Lua in the game (pipe `lua`); `GamePrint(...)` output lands in `astralathe.log`. |
+| `Psy-GivePower [power] [button]` | Gives Raz a power on a button (default `TELEKINESIS` on `TRIGR`, the right trigger): a level loaded with `-Level` has none. Too soon after the load it does not stick although the pipe says ok. |
+| `$BodyViewIni`, `Enter-BodyView` | The ini lines (swat gestures off) and the right-stick hold that put the game into the first-person body view. |
+| `Psy-TkClaw` | The telekinesis claw: state (6 = holding), held object, aim point, Raz, distance, limits. |
 | `Psy-Shot name` | `shot`, then cuts the traced frame's `psyvr.log` lines into `<game>\psyvr_shots\name.trace.txt`; returns the eye PNGs, the trace and the draw log. A loading screen's frames (drawn by a loader thread, not sent to the simulator) are captured too, as the raw eyes without the theatre screen or the HUD. |
 | `Psy-DrawLog name` | The next frame's draw log (JSON lines); summarise with `python -I tools\drawlog_summary.py <file>`. |
 | `Ghidra script.java out.txt args...` | Runs `DumpFuncs.java` / `RefsGrep.java` headless against your own Ghidra project of `Psychonauts.exe` (`PSY_GHIDRA_*`). |
+
+## Testing a gameplay feature
+
+For work on what the game does (an aim, a gesture, a power), not only what it draws. The loop used for the telekinesis hand aim (docs/findings.md 2026-11-29): read the code in Ghidra, check the addresses live, drive the game with scripted input, and **assert numbers read from the game's memory or `psyvr.log`**; screenshots only confirm what it looks like.
+
+```powershell
+. .\tools\drive.ps1
+Quick-Vr -Level BVES -Keep -Wait 30 -Ini $BodyViewIni   # no save needed; a grabbable bin stands by Raz's start
+Enter-BodyView
+Psy-GivePower                                           # telekinesis on rt
+Psy-Head 0 0 0
+Psy-Cmd "hand 1 0.0 -0.35 -0.40"                        # right hand, room metres, -z = forward
+Pad-Script @('5 rt=1', '0.5'); Start-Sleep 3            # grab and hold
+Psy-TkClaw                                              # State 6? if not, Psy-GivePower again and retry
+Psy-Cmd "hand 1 0.6 -0.35 -0.10"                        # move the hand while holding, read again
+Psy-Shot tk
+Clean-Game                                              # always
+```
+
+- **Static analysis:** `Ghidra DumpFuncs.java out.txt 6024A0 4E7E70` decompiles functions and lists their callers (give several at once: each run takes a while). Check a guess about the game's memory with `Psy-Peek` before writing code on it.
+- **Without relaunching:** `Pad-Script`, `Psy-Cmd "hand ..."`, `Psy-Lua`, `Psy-Cmd "set section key value"` and `Psy-Teleport` change the running game. Only `psyvr_logic.dll` hot-reloads; a hook in the shim needs a relaunch.
+- **Temporary logging** in a hook (throttled to twice a second) shows what the game passes in; take it out afterwards.
+- **If nothing happens,** take a `Psy-Shot` and read `Psy-Cmd status`. `hud_menu 1` is usually a tutorial popup (`Pad-Script @('0.3 b','0.5')` closes it). A stick meant for aiming walks Raz away when the grab failed; `Psy-Teleport x -Pos x,y,z` puts him back (his facing is not restored: a short `Psy-Walk` sets it).
+- **Levels:** `-Level` loads any code in docs/LEVELS.md with no story state. BVRB and SACU have hung the simulator during their opening cutscene or video; use another level.
+- If Astralathe's `LevelSelect` is on in `astralathe.ini`, turn it off first, with the game closed.
 
 ## Other tools
 

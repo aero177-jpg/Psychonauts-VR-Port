@@ -491,8 +491,30 @@ namespace
     }
 }
 
+// A wrist's twist limit: past it the hand turns back to it, within it nothing.
+static void test_limit_twist()
+{
+    const float axis[3] = { 0.0f, 0.0f, 1.0f }, neutral[3] = { 2.0f, 0.0f, 0.5f };
+    const float max_r = 80.0f * 0.01745329f;
+    for (int sign = -1; sign <= 1; sign += 2)
+    {
+        const float a = sign * 2.5f;
+        float across[3] = { cosf(a), sinf(a), 0.0f }, third[3] = { -sinf(a), cosf(a), 0.0f };
+        limit_twist(axis, neutral, max_r, across, third);
+        CHECK(near(across[0], cosf(max_r), 1e-4f));
+        CHECK(near(across[1], sign * sinf(max_r), 1e-4f));
+        CHECK(near(third[0], -across[1], 1e-4f));
+        CHECK(near(third[1], across[0], 1e-4f));
+    }
+    float across[3] = { cosf(1.0f), sinf(1.0f), 0.0f }, third[3] = { -sinf(1.0f), cosf(1.0f), 0.0f };
+    limit_twist(axis, neutral, max_r, across, third);
+    CHECK(near(across[0], cosf(1.0f), 1e-4f));
+    CHECK(near(across[1], sinf(1.0f), 1e-4f));
+}
+
 int main()
 {
+    test_limit_twist();
     test_theatre();
     test_pad_script();
     test_dpad_gesture();
