@@ -122,15 +122,13 @@ namespace psyvr
                 return false;
 
             // The controller in Raz's skeleton space.
-            float fwd_w[3], up_w[3], right_w[3], grip_w[3];
+            float fwd_w[3], up_w[3], grip_w[3];
             room_dir_to_world(in, a.hand_room.m[2], fwd_w);
             room_dir_to_world(in, a.hand_room.m[1], up_w);
-            room_dir_to_world(in, a.hand_room.m[0], right_w);
             room_point_to_world(in, a.hand_room.m[3], grip_w);
-            float fwd[3], up[3], right[3], grip[3];
+            float fwd[3], up[3], grip[3];
             dir_mul(fwd_w, world_to_skel, fwd);
             dir_mul(up_w, world_to_skel, up);
-            dir_mul(right_w, world_to_skel, right);
             point_mul(grip_w, world_to_skel, grip);
 
             // Where the hand should point: forward, pitched down; across
@@ -142,7 +140,6 @@ namespace psyvr
                 along_t[k] = fwd[k] * cosf(p) - up[k] * sinf(p);
                 across_t[k] = up[k] * cosf(p) + fwd[k] * sinf(p);
             }
-            (void)right;
 
             // The hand's own directions now, in the wrist bone's frame.
             const float* W = a.wrist.m[3];

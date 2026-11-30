@@ -13,6 +13,7 @@ namespace psyvr
     namespace
     {
         Config g_config;
+        Config g_saved;     // the file as last read (config_saved)
         unsigned g_added = 0;
         wchar_t g_path[MAX_PATH] = L"";
         bool g_created_default = false;
@@ -195,6 +196,11 @@ namespace psyvr
         return g_config;
     }
 
+    const Config& config_saved()
+    {
+        return g_saved;
+    }
+
     unsigned config_defaults_added()
     {
         return g_added;
@@ -279,7 +285,6 @@ namespace psyvr
         c.body_hand_scale = read_float(L"body", L"hand_scale", c.body_hand_scale);
         c.body_finger_curl = read_bool(L"body", L"finger_curl", c.body_finger_curl);
         c.body_thumb_up = read_float(L"body", L"thumb_up", c.body_thumb_up);
-        c.body_curl_test = read_float(L"body", L"curl_test", c.body_curl_test);
         c.body_hide_wrists = read_bool(L"body", L"hide_wrists", c.body_hide_wrists);
         c.swat_melee = read_bool(L"body", L"swat_melee", c.swat_melee);
         c.swat_left = read_bool(L"body", L"swat_left", c.swat_left);
@@ -331,6 +336,7 @@ namespace psyvr
         c.overlay_vr_yaw_degrees = read_float(L"overlay", L"vr_yaw_degrees", c.overlay_vr_yaw_degrees);
         c.overlay_vr_pitch_degrees = read_float(L"overlay", L"vr_pitch_degrees", c.overlay_vr_pitch_degrees);
         c.overlay_vr_open_hold = read_float(L"overlay", L"vr_open_hold", c.overlay_vr_open_hold);
+        c.overlay_show_advanced = read_bool(L"overlay", L"show_advanced", c.overlay_show_advanced);
         c.pointer_enabled = read_bool(L"pointer", L"enabled", c.pointer_enabled);
         c.pointer_hand = read_choice(L"pointer", L"hand", kHandNames, 2, 1);    // unknown -> right
         ControlMap& m = c.controls;
@@ -352,9 +358,6 @@ namespace psyvr
         m.first_person_body = read_bool(L"controls", L"first_person_body", m.first_person_body);
         m.view_transition_seconds = read_float(L"controls", L"view_transition_seconds", m.view_transition_seconds);
 
-        c.debug_head_yaw = read_float(L"debug", L"head_yaw_test", c.debug_head_yaw);
-        c.debug_head_wobble = read_float(L"debug", L"head_wobble", c.debug_head_wobble);
-        c.debug_head_sway = read_float(L"debug", L"head_sway_test", c.debug_head_sway);
         c.debug_hang_exit = read_float(L"debug", L"hang_exit_seconds", c.debug_hang_exit);
         c.debug_skip_fullscreen = read_bool(L"debug", L"skip_fullscreen_passes", c.debug_skip_fullscreen);
         c.debug_hot_reload = read_bool(L"debug", L"hot_reload", c.debug_hot_reload);
@@ -376,11 +379,11 @@ namespace psyvr
         limit_int("[theatre] mode", c.theatre_mode, 0, 2);
         limit_int("[theatre] style", c.theatre_style, 0, 1);
         limit_float("[theatre] depth", c.theatre_depth, 0.0f, 3.0f, 1.0f);
-        limit_float("[theatre] distance", c.theatre_distance, 0.3f, 50.0f, 2.5f);
-        limit_float("[theatre] width_degrees", c.theatre_width_degrees, 10.0f, 150.0f, 70.0f);
-        limit_float("[theatre] aspect", c.theatre_aspect, 0.5f, 4.0f, 1.78f);
-        limit_float("[camera] chase_radius_scale", c.chase_radius_scale, 0.1f, 3.0f, 1.0f);
-        limit_float("[camera] start_menu_zoom", c.start_menu_zoom, 0.0f, 5.0f, 1.5f);
+        limit_float("[theatre] distance", c.theatre_distance, 0.3f, 50.0f, 1.93f);
+        limit_float("[theatre] width_degrees", c.theatre_width_degrees, 10.0f, 150.0f, 57.0f);
+        limit_float("[theatre] aspect", c.theatre_aspect, 0.5f, 4.0f, 1.333f);
+        limit_float("[camera] chase_radius_scale", c.chase_radius_scale, 0.1f, 3.0f, 0.756f);
+        limit_float("[camera] start_menu_zoom", c.start_menu_zoom, 0.0f, 5.0f, 0.0f);
         limit_float("[camera] start_menu_near_limit", c.start_menu_near_limit, 0.0f, 10.0f, 2.0f);
         limit_float("[god] raz_height_cm", c.god_raz_height_cm, 1.0f, 125.0f, 15.0f);
         limit_float("[god] distance", c.god_distance, 0.05f, 5.0f, 0.6f);
@@ -388,24 +391,23 @@ namespace psyvr
         limit_float("[god] leash", c.god_leash, 0.0f, 3.0f, 0.35f);
         limit_float("[god] leash_height", c.god_leash_height, 0.0f, 2.0f, 0.1f);
         limit_float("[god] turn_speed", c.god_turn_speed, 0.0f, 360.0f, 90.0f);
-        limit_float("[body] world_scale", c.body_scale, 0.5f, 3.0f, 1.5f);
-        limit_float("[body] eye_height", c.body_eye_height, 50.0f, 220.0f, 150.0f);
-        limit_float("[body] eye_forward", c.body_eye_forward, -20.0f, 50.0f, 24.0f);
-        limit_float("[body] turn_deadzone", c.body_turn_deadzone, 0.0f, 90.0f, 46.0f);
+        limit_float("[body] world_scale", c.body_scale, 0.5f, 3.0f, 2.01f);
+        limit_float("[body] eye_height", c.body_eye_height, 50.0f, 220.0f, 176.0f);
+        limit_float("[body] eye_forward", c.body_eye_forward, -20.0f, 50.0f, 16.0f);
+        limit_float("[body] turn_deadzone", c.body_turn_deadzone, 0.0f, 90.0f, 10.0f);
         limit_float("[body] turn_seconds", c.body_turn_seconds, 0.0f, 2.0f, 0.15f);
         limit_int("[body] arms", c.body_arms, 0, 2);
-        limit_float("[body] hand_scale", c.body_hand_scale, 0.4f, 2.0f, 1.0f);
+        limit_float("[body] hand_scale", c.body_hand_scale, 0.4f, 2.0f, 1.28f);
         limit_float("[body] thumb_up", c.body_thumb_up, 0.0f, 1.0f, 0.5f);
-        limit_float("[body] curl_test", c.body_curl_test, -1.0f, 1.0f, -1.0f);
-        limit_float("[body] push_speed", c.push_speed, 0.3f, 6.0f, 3.0f);
+        limit_float("[body] push_speed", c.push_speed, 0.3f, 6.0f, 3.5f);
         limit_float("[body] melee_strike_ms", c.melee_strike_ms, 0.0f, 300.0f, 80.0f);
-        limit_float("[body] swat_speed", c.swat_speed, 0.3f, 6.0f, 3.0f);
+        limit_float("[body] swat_speed", c.swat_speed, 0.3f, 6.0f, 2.4f);
         limit_float("[body] swat_cone", c.swat_cone, 5.0f, 90.0f, 50.0f);
         limit_float("[body] swat_palm_cone", c.swat_palm_cone, 10.0f, 180.0f, 60.0f);
-        limit_float("[body] tap_distance", c.tap_distance, 0.08f, 0.30f, 0.17f);
-        limit_float("[body] tap_hold_seconds", c.tap_hold_seconds, 0.5f, 5.0f, 2.0f);
+        limit_float("[body] tap_distance", c.tap_distance, 0.08f, 0.30f, 0.20f);
+        limit_float("[body] tap_hold_seconds", c.tap_hold_seconds, 0.5f, 5.0f, 0.5f);
         limit_float("[body] fire_reach", c.fire_reach, 0.30f, 0.80f, 0.50f);
-        limit_float("[body] show_hands_scale", c.show_hands_scale, 0.2f, 1.0f, 0.6f);
+        limit_float("[body] show_hands_scale", c.show_hands_scale, 0.2f, 1.0f, 0.48f);
         limit_float("[body] swat_cooldown", c.swat_cooldown, 0.0f, 3.0f, 0.5f);
         limit_float("[body] swat_press", c.swat_press, 0.02f, 1.0f, 0.12f);
         limit_int("[body] tk_aim_hand", c.tk_aim_hand, 0, 1);
@@ -416,22 +418,22 @@ namespace psyvr
             c.tk_aim_far = c.tk_aim_near + 0.05f;
         // 0 means "leave the game's own"; otherwise a real field of view.
         if (c.cull_fov_degrees != 0.0f)
-            limit_float("[vr] cull_fov_degrees", c.cull_fov_degrees, 10.0f, 179.0f, 110.0f);
-        limit_float("[hud] distance", c.hud_distance, 0.1f, 100.0f, 2.0f);
-        limit_float("[hud] width_degrees", c.hud_width_degrees, 2.0f, 179.0f, 48.0f);
+            limit_float("[vr] cull_fov_degrees", c.cull_fov_degrees, 10.0f, 179.0f, 99.0f);
+        limit_float("[hud] distance", c.hud_distance, 0.1f, 100.0f, 1.23f);
+        limit_float("[hud] width_degrees", c.hud_width_degrees, 2.0f, 179.0f, 81.0f);
         limit_float("[hud] lock_reticle_height", c.hud_lock_reticle_height, -2.0f, 5.0f, 0.6f);
         limit_float("[hud] lock_reticle_scale", c.hud_lock_reticle_scale, 0.1f, 10.0f, 2.0f);
         limit_int("[hud] screen_fades", c.hud_screen_fades, 0, 2);
         limit_int("[hud] screen_flashes", c.hud_screen_flashes, 0, 2);
         limit_int("[hud] power_slots", c.hud_power_slots, 0, 2);
         limit_float("[hud] power_slots_width", c.hud_power_slots_width, 0.04f, 0.3f, 0.10f);
-        limit_float("[hud] menu_distance", c.hud_menu_distance, 0.1f, 100.0f, 1.4f);
-        limit_float("[hud] menu_width_degrees", c.hud_menu_width_degrees, 2.0f, 179.0f, 50.0f);
+        limit_float("[hud] menu_distance", c.hud_menu_distance, 0.1f, 100.0f, 4.64f);
+        limit_float("[hud] menu_width_degrees", c.hud_menu_width_degrees, 2.0f, 179.0f, 67.0f);
         // 0 means "the game's whole screen"; otherwise a real shape.
         if (c.hud_menu_aspect != 0.0f)
-            limit_float("[hud] menu_aspect", c.hud_menu_aspect, 1.0f, 4.0f, 1.333f);
+            limit_float("[hud] menu_aspect", c.hud_menu_aspect, 1.0f, 4.0f, 1.97f);
         if (c.hud_aspect != 0.0f)
-            limit_float("[hud] aspect", c.hud_aspect, 1.0f, 4.0f, 1.333f);
+            limit_float("[hud] aspect", c.hud_aspect, 1.0f, 4.0f, 1.65f);
         limit_float("[overlay] vr_distance", c.overlay_vr_distance, 0.3f, 5.0f, 1.0f);
         limit_float("[overlay] vr_width_degrees", c.overlay_vr_width_degrees, 10.0f, 120.0f, 38.0f);
         limit_float("[overlay] vr_yaw_degrees", c.overlay_vr_yaw_degrees, -90.0f, 90.0f, 15.0f);
@@ -440,9 +442,6 @@ namespace psyvr
         limit_float("[controls] rumble", m.rumble, 0.0f, 10.0f, 1.0f);
         limit_float("[controls] god_toggle_hold", m.god_toggle_hold, 0.0f, 3.0f, 0.4f);
         limit_float("[controls] view_transition_seconds", m.view_transition_seconds, 0.0f, 10.0f, 0.3f);
-        limit_float("[debug] head_yaw_test", c.debug_head_yaw, -360.0f, 360.0f, 0.0f);
-        limit_float("[debug] head_wobble", c.debug_head_wobble, 0.0f, 90.0f, 0.0f);
-        limit_float("[debug] head_sway_test", c.debug_head_sway, 0.0f, 50.0f, 0.0f);
         limit_float("[debug] hang_exit_seconds", c.debug_hang_exit, 0.0f, 600.0f, 0.0f);
     }
 
@@ -519,6 +518,7 @@ namespace psyvr
         }
         apply_setting_changes();
         read_all(g_config);
+        g_saved = g_config;
     }
 
     namespace
@@ -533,11 +533,6 @@ namespace psyvr
             return;
         WritePrivateProfileStringW(section, key, value, g_path);
         WritePrivateProfileStringW(nullptr, nullptr, nullptr, g_path);  // flush
-        g_reload_requested = true;
-    }
-
-    void config_request_reload()
-    {
         g_reload_requested = true;
     }
 
@@ -629,6 +624,7 @@ namespace psyvr
         // MSAA, window, backend, frame cap) stay as they were at start-up.
         Config n = g_config;
         read_all(n);
+        g_saved = n;
         Config& c = g_config;
         unsigned changed = 0;
 
@@ -668,7 +664,6 @@ namespace psyvr
         LIVE_FLOAT(body_hand_scale)
         LIVE_INT(body_finger_curl)
         LIVE_FLOAT(body_thumb_up)
-        LIVE_FLOAT(body_curl_test)
         LIVE_INT(body_hide_wrists)
         LIVE_INT(swat_melee)
         LIVE_INT(swat_left)
@@ -744,12 +739,10 @@ namespace psyvr
         LIVE_FLOAT(overlay_vr_yaw_degrees)
         LIVE_FLOAT(overlay_vr_pitch_degrees)
         LIVE_FLOAT(overlay_vr_open_hold)
+        LIVE_INT(overlay_show_advanced)
         LIVE_INT(pointer_enabled)
         LIVE_INT(pointer_hand)
         LIVE_INT(game_brightness)
-        LIVE_FLOAT(debug_head_yaw)
-        LIVE_FLOAT(debug_head_wobble)
-        LIVE_FLOAT(debug_head_sway)
         LIVE_INT(debug_hot_reload)
         LIVE_INT(controls.enabled)
         LIVE_INT(controls.a)
@@ -769,6 +762,7 @@ namespace psyvr
         LIVE_INT(controls.first_person_body)
         LIVE_FLOAT(controls.view_transition_seconds)
         LIVE_INT(first_person_stays)
+        LIVE_INT(camera_shake)
 #undef LIVE_INT
 #undef LIVE_FLOAT
 

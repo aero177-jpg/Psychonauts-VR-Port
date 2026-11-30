@@ -81,8 +81,7 @@ int main()
         "[graphics]\r\nmsaa=64\r\nmax_frame_rate=100000\r\nvsync=7\r\n"
         "[vr]\r\nworld_scale=0\r\ncull_fov_degrees=3\r\nrecenter_key=banana\r\n"
         "[hud]\r\ndistance=500\r\nwidth_degrees=0.5\r\n"
-        "[controls]\r\na=nonsense\r\nrumble=99\r\ngod_toggle_hold=9\r\n"
-        "[debug]\r\nhead_yaw_test=9999\r\n");
+        "[controls]\r\na=nonsense\r\nrumble=99\r\ngod_toggle_hold=9\r\n");
     load_config();
     CHECK(config().window_width == 0);
     CHECK(config().window_height == 16384);
@@ -97,12 +96,6 @@ int main()
     CHECK(config().controls.a == SrcRightPrimary);               // unknown source: the default
     CHECK(config().controls.rumble == 10.0f);
     CHECK(config().controls.god_toggle_hold == 3.0f);
-    CHECK(config().debug_head_yaw == 360.0f);
-
-
-
-
-
 
     // [vr] horizon_lock: off / auto / on, numbers too, old 1 = auto, live
     write_ini("[vr]\r\n");
@@ -144,31 +137,6 @@ int main()
     CHECK(!config().pointer_enabled);
     CHECK(config().pointer_hand == 0);
     CHECK(!config().game_brightness);
-
-    // [debug] head_wobble: default off, clamped
-    write_ini("[debug]\r\n");
-    load_config();
-    CHECK(config().debug_head_wobble == 0.0f);
-    write_ini("[debug]\r\nhead_wobble=500\r\n");
-    load_config();
-    CHECK(config().debug_head_wobble == 90.0f);
-
-    // [debug] head_sway_test: default off, clamped 0..50, live
-    write_ini("[debug]\r\n");
-    load_config();
-    CHECK(config().debug_head_sway == 0.0f);
-    write_ini("[debug]\r\nhead_sway_test=500\r\n");
-    load_config();
-    CHECK(config().debug_head_sway == 50.0f);
-    write_ini("[debug]\r\nhead_sway_test=-3\r\n");
-    load_config();
-    CHECK(config().debug_head_sway == 0.0f);
-    write_ini("[debug]\r\nhead_sway_test=12.5\r\n");
-    CHECK(config_reload_live());                                  // live
-    CHECK(config().debug_head_sway == 12.5f);
-
-
-
 
     // [debug] hot_reload: default off, live
     write_ini("[debug]\r\n");
@@ -275,27 +243,24 @@ int main()
     CHECK(config_reload_live());
     CHECK(!config().hud_body_locked);
 
-    // [body] presets: the defaults are Full body; each keeps its own changes.
+    // [body] presets: the defaults are Hands only; each keeps its own changes.
     write_ini("[body]\r\n[controls]\r\nfirst_person_body=0\r\n");
     load_config();
-    CHECK(config_body_preset(config().body_arms) == BodyPresetFull);
-    CHECK(config().body_scale == 1.5f && config().body_turn_deadzone == 46.0f);
-    config_save_setting(L"body", L"eye_height", L"111");
-    config_select_body_preset(BodyPresetHands);
-    config_reload_live();
-    CHECK(config().controls.first_person_body);
-    CHECK(config().body_arms == 1 && !config().body_follow_lean);
+    CHECK(config_body_preset(config().body_arms) == BodyPresetHands);
     CHECK(config().body_scale == 2.01f && config().body_turn_deadzone == 10.0f);
     CHECK(config().body_eye_height == 176.0f && config().body_hand_scale == 1.28f);
     config_save_setting(L"body", L"eye_height", L"200");
     config_select_body_preset(BodyPresetFull);
     config_reload_live();
+    CHECK(config().controls.first_person_body);
     CHECK(config().body_arms == 0 && !config().body_follow_lean);
-    CHECK(config().body_eye_height == 111.0f);
+    CHECK(config().body_scale == 1.5f && config().body_turn_deadzone == 46.0f);
+    CHECK(config().body_eye_height == 150.0f && config().body_hand_scale == 1.0f);
+    config_save_setting(L"body", L"eye_height", L"111");
     config_save_setting(L"body", L"arms", L"2");                  // IK arms stay with Full body
     config_select_body_preset(BodyPresetHands);
     config_reload_live();
-    CHECK(config().body_eye_height == 200.0f);
+    CHECK(config().body_arms == 1 && config().body_eye_height == 200.0f);
     config_select_body_preset(BodyPresetHands);                   // again: nothing changes
     config_reload_live();
     CHECK(config().body_eye_height == 200.0f);
@@ -304,7 +269,7 @@ int main()
     CHECK(config().body_arms == 1 && config().body_eye_height == 176.0f);
     config_select_body_preset(BodyPresetFull);
     config_reload_live();
-    CHECK(config().body_arms == 2);
+    CHECK(config().body_arms == 2 && config().body_eye_height == 111.0f);
 
     // [body] follow_lean and the telekinesis hand aim: defaults, clamp, live
     write_ini("[body]\r\n");
@@ -368,7 +333,7 @@ int main()
     // [hud] power_slots: defaults, clamps, live
     write_ini("[hud]\r\n");
     load_config();
-    CHECK(config().hud_power_slots == 0);
+    CHECK(config().hud_power_slots == 2);
     CHECK(config().hud_power_slots_width == 0.10f);
     CHECK(config().hud_power_slots_glance);
     write_ini("[hud]\r\npower_slots=5\r\npower_slots_width=2\r\n");
@@ -380,6 +345,17 @@ int main()
     CHECK(config().hud_power_slots == 1);
     CHECK(config().hud_power_slots_width == 0.08f);
     CHECK(!config().hud_power_slots_glance);
+
+    // Camera shake applies live. Resolution and MSAA wait for a restart:
+    // config() keeps the running values, config_saved() the file's.
+    write_ini("[camera]\r\ncamera_shake=0\r\n[vr]\r\nresolution_scale=1\r\n[graphics]\r\nmsaa=2\r\n");
+    load_config();
+    CHECK(!config().camera_shake);
+    write_ini("[camera]\r\ncamera_shake=1\r\n[vr]\r\nresolution_scale=0.75\r\n[graphics]\r\nmsaa=4\r\n");
+    CHECK(config_reload_live());
+    CHECK(config().camera_shake);
+    CHECK(config().resolution_scale == 1.0f && config().msaa == 2);
+    CHECK(config_saved().resolution_scale == 0.75f && config_saved().msaa == 4);
 
     // [overlay] the settings panel in the headset: defaults, clamps, live
     write_ini("[overlay]\r\n");

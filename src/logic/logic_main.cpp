@@ -134,7 +134,6 @@ extern "C" bool psyvr_logic_create(const psyvr::LogicHost* host, psyvr::LogicApi
     api->new_frame = stereo_new_frame;
     api->last_frame_had_scene = stereo_last_frame_had_scene;
     api->note_constants = stereo_note_constants;
-    api->note_ps_constants = stereo_note_ps_constants;
     api->note_render_target = stereo_note_render_target;
     api->note_viewport = note_viewport;
     api->note_vertex_shader = stereo_note_vertex_shader;
@@ -146,7 +145,6 @@ extern "C" bool psyvr_logic_create(const psyvr::LogicHost* host, psyvr::LogicApi
     api->note_texture = stereo_note_texture;
     api->wants_vertex_box = stereo_wants_vertex_box;
     api->note_vertex_box = stereo_note_vertex_box;
-    api->main_pass = stereo_main_pass;
     api->last_draw_kind = stereo_last_draw_kind;
     api->plan_draw = stereo_plan_draw;
     api->begin_eye = stereo_begin_eye;

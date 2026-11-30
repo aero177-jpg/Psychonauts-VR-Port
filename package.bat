@@ -81,6 +81,8 @@ copy /y "!ROOT!LICENSE"                         "!DEST!\Licences\LICENSE.txt" >n
 copy /y "!ROOT!NOTICE"                          "!DEST!\Licences\NOTICE.txt" >nul
 copy /y "!ROOT!THIRD_PARTY_NOTICES.md"          "!DEST!\Licences\THIRD_PARTY_NOTICES.txt" >nul
 copy /y "!ROOT!dxvk-psyvr\LICENSE"              "!DEST!\Licences\DXVK-LICENSE.txt" >nul
+copy /y "!ROOT!dxvk-psyvr\subprojects\dxbc-spirv\LICENSE"      "!DEST!\Licences\dxbc-spirv-LICENSE.txt" >nul
+copy /y "!ROOT!dxvk-psyvr\subprojects\libdisplay-info\LICENSE" "!DEST!\Licences\libdisplay-info-LICENSE.txt" >nul
 copy /y "!ROOT!third_party\openxr\LICENSE"      "!DEST!\Licences\OpenXR-SDK-LICENSE.txt" >nul
 copy /y "!ROOT!third_party\imgui\LICENSE.txt"   "!DEST!\Licences\DearImGui-LICENSE.txt" >nul
 

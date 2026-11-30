@@ -14,13 +14,13 @@ namespace psyvr
     void log_close();
     void log(const char* fmt, ...);
 
-    // Lessons from SiN VR 1.0.1/1.0.2 (2026-10-04):
-    // - name every call into SteamVR/DXVK while it runs, so a crash report
+    // So that a crash report says where it happened:
+    // - name every call into the OpenXR runtime or DXVK while it runs, so the report
     //   says which one it was (a string literal; null = none);
     // - on an unhandled crash, log the fault (code, module + offset, that
     //   call) and write psyvr_crash.dmp, keeping the previous run's log and
-    //   dump as .prev. Installed at the first frame so it sits in front of
-    //   the game's own crash reporter, which still runs afterwards.
+    //   dump as .prev. Installed at Direct3DCreate9; whatever handler was
+    //   there before still runs afterwards.
     void log_set_activity(const char* what);
     const char* log_get_activity();
     void log_install_crash_handler();

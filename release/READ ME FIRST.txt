@@ -1,12 +1,26 @@
 PSYCHONAUTS  --  VR MOD
 ======================
 
-This adds stereoscopic VR, head tracking, a floating menu/HUD screen and
+This adds stereoscopic VR, head tracking, first person in Raz's body, hand
+gestures for his moves and powers, a floating menu/HUD screen and
 motion-controller input to Psychonauts (2005), Steam and non-Steam copies.
 
 If something looks wrong, it may come from one of the
-performance options (the settings overlay can switch them off) or from the
-game's own original optimisations.
+performance options (the settings overlay's System tab can switch them off,
+with advanced settings on) or from the game's own original optimisations.
+
+
+NEW IN 0.2.0
+------------
+ * First person in Raz's body: Hands only (the default) or Full body.
+ * Hand gestures for his attacks and powers (see GESTURES), telekinesis
+   aimed by hand, psi blasts aimed by looking.
+ * Your power slots on the back of your right hand.
+ * A controller pointer for the game's menus; the game's Brightness works.
+ * The settings overlay is in tabs; Level select is on its System tab.
+ * New defaults: first person is Hands only, and the HUD is closer and
+   wider.
+ * Updating resets your VR settings unless you untick that box (see INSTALL).
 
 
 WHAT YOU NEED
@@ -25,8 +39,9 @@ Included: Astralathe 2.1.1, a Psychonauts engine-fix plugin and mod loader by
 scrunguscrungus (GPL-3.0; licence and source link in the Licences folder).
 The VR mod needs its fixes: without it, videos fill your view instead of
 playing on the cinema screen, glow and other screen effects sit in the wrong
-place, and menus are stretched. The installer adds it unless you have it
-already (yours is kept as it is). It also loads HD texture packs.
+place, and menus are stretched. Some gestures need it too. The installer adds
+it unless you have it already (yours is kept; the installer only turns on the
+fixes the mod needs in its astralathe.ini). It also loads HD texture packs.
 
 
 INSTALL
@@ -64,19 +79,23 @@ keep your psyvr.ini instead; then the few settings an update has to change
 are changed once at the next start, except values you chose yourself
 (psyvr.log lists each change).
 
-The first start after installing shows a black console window ("Astralathe
-Output") for a moment; the mod hides it once the game is up. Its messages go
-to astralathe.log as well.
+Each start shows a black console window ("Astralathe Output") for a moment;
+the mod hides it once the game is up. Its messages go to astralathe.log too.
 
 Manual install, if the installer does not work for you: copy everything inside
 the "Game files" folder and everything inside the "Astralathe" folder next to
 Psychonauts.exe (usually
 C:\Program Files (x86)\Steam\steamapps\common\Psychonauts), after moving any
-other d3d9.dll and dsound.dll out of that folder. Create an empty folder named
-native_assets there too, or Astralathe asks about unpacking at the first start
-(see HD TEXTURE PACKS).
+other d3d9.dll and dsound.dll out of that folder. Copy the "Optional\PsyVR"
+folder into the game's ModResource folder (as ModResource\PsyVR; make
+ModResource if there is none): without it the ground pound and the faster
+gesture attacks do not work. Create an empty folder named native_assets in the
+game folder too, or Astralathe asks about unpacking at the first start (see HD
+TEXTURE PACKS).
 
-Text mode, for scripts: Install.bat -NoPrompt [-Game "folder"] [-Unpack].
+Text mode, for scripts: Install.bat -NoPrompt [-Game "folder"] [-Unpack]
+[-KeepSettings] [-Uninstall] [-Force]. Without -KeepSettings an update resets
+your VR settings.
 
 
 HD TEXTURE PACKS (OPTIONAL)
@@ -121,9 +140,9 @@ Things to know:
  * Level loads can take longer with a pack this size.
  * The mod recognises a few effects by the size of their texture (the ground
    pound's orange flash, for one), and packs make those textures larger.
-   [graphics] texture_pack_compat (on by default; also in the overlay's
-   Performance section) allows for that. Turn it off if something looks wrong
-   with a pack installed.
+   [graphics] texture_pack_compat (on by default; also "Texture pack support"
+   on the overlay's System tab, with advanced settings on) allows for that.
+   Turn it off if something looks wrong with a pack installed.
  * To go back: disable the pack in Astralathe's menu, or move its folder out
    of ModResource.
 
@@ -133,9 +152,9 @@ PLAYING WITHOUT THE MOD
 Double-click "Play Psychonauts UNMODDED.bat" (in the game folder). It puts
 your own DisplaySettings.ini back and starts the game as it was: the mod's
 d3d9.dll stays in place but hands Direct3D straight to Windows, so there is no
-VR, no DXVK, and no psyvr.ini or psyvr.log is written (Astralathe's fixes
-stay on). The next "Play ... VR"
-start is a mod start again.
+VR, no DXVK, and no psyvr.ini or psyvr.log is written. The mod's camera
+changes are switched off (Astralathe's own fixes stay on). The next
+"Play ... VR" start is a mod start again.
 
 Steam copy, from Steam instead: right-click the game > Properties > Launch Options, and
 enter:   cmd /c "set PSYVR_DISABLE=1&& %command%"   (clear it to use the mod).
@@ -154,8 +173,8 @@ texture pack) is still in ModResource; an Astralathe you had before is kept.
 psyvr.ini and psyvr.log are kept; delete them yourself if you want.
 Psychonauts.exe is never modified, and your saves are never touched.
 
-By hand: delete d3d9.dll, psyvr_logic.dll, d3d9_dxvk.dll and the two
-"Play Psychonauts ... .bat" files from the game folder, and rename
+By hand: delete d3d9.dll, psyvr_logic.dll, d3d9_dxvk.dll, the two
+"Play Psychonauts ... .bat" files and the ModResource\PsyVR folder, and rename
 DisplaySettings.ini.psyvr-backup back to DisplaySettings.ini. Astralathe's
 files are the ones in the package's Astralathe folder.
 
@@ -187,8 +206,43 @@ controls and on-screen prompts apply. A real pad plugged in still works.
                         them. On a menu the trigger is the click, not the
                         pad's trigger. [pointer] in psyvr.ini: on / off, hand.
 
-The settings overlay's "Controls (button guide)" section draws these on a
-pair of Quest 3 controllers and follows any remapping you make in psyvr.ini.
+The settings overlay's Controls tab draws these on a pair of Quest 3
+controllers and follows any remapping you make in psyvr.ini.
+
+
+GESTURES
+--------
+They work in all three views during gameplay (not in menus, on the cinema
+screen or with the settings overlay open); the headset tap works at any time.
+Powers work once Raz has learned them, whether or not they are on a button.
+"Locked on" is the game's lock-on (left trigger).
+
+ Swat a hand inward, across you (right or left) ......... melee attack
+ Push both hands forward ................................ two-hand push
+ Push both hands down, mid double jump .................. ground pound
+ Push both hands down, on the ground .................... on / off the
+                                                          Levitation ball
+ Raise your right hand above your head, in the air ...... float down
+ Tap the side of your headset with your left hand ....... talk / interact (Y)
+ Locked on: hold your right hand at your headset
+   for half a second .................................... clairvoyance
+                                                          (again to stop)
+ Locked on: hold your left arm out in front of you ...... Firestarting, while
+                                                          the arm is out
+ Holding something with telekinesis: move your right
+   hand ................................................. aims the throw;
+                                                          further = further
+ Fire a psi blast with no target ........................ goes where you look
+                                                          (where horizon lock
+                                                          is on; god mode
+                                                          always)
+
+The Gestures tab turns each one off, and has Low / Medium / High sensitivity
+for swats and pushes and reach settings for fire and telekinesis (try Near if
+your arms are short or your space is small).
+
+Your power slots are on the back of your right hand: turn it towards you like
+a watch. HUD tab > Power slots puts them back on the HUD or on the left hand.
 
 
 VIEWS
@@ -200,10 +254,31 @@ VIEWS
    round Raz and zooms; clicked in and pushed, it resizes Raz and raises or
    lowers the seat.
  * First person: through Raz's eyes, in his body. The settings overlay's
-   First person section has two presets: Full body, and Hands only (just his
-   gloves at your controllers, in a smaller world seen from higher up).
-   Full body also has experimental IK arms that follow your controllers.
- * Cutscenes play on a floating screen in a dark room ([theatre] mode = 1).
+   First person tab has two presets: Hands only (the default: just his gloves
+   at your controllers, in a smaller world seen from higher up) and Full
+   body. Full body also has experimental IK arms that follow your
+   controllers (with advanced settings on).
+ * Cinema screen: cutscenes play on a floating screen in a dark room, still
+   in 3D. View tab > Cutscene theatre: Off, Cutscenes (the default) or
+   Always (the whole game). Videos and loading screens always play on it.
+
+
+LEVEL SELECT AND CHEATS
+-----------------------
+The settings overlay's System tab > Level select jumps to a world from your
+loaded save, keeping its progress, and can give all powers or the game's
+global items.
+
+BACK UP YOUR SAVES FIRST: copy the "profiles" folder in the game folder
+somewhere else (Steam Cloud may sync changes, so keep the copy outside it).
+
+ * After any of these the game stops autosaving until you restart it, so
+   your saves change only if you save yourself.
+ * A save made afterwards keeps the changes for good: all powers stay on in
+   that save every time it is loaded. Saving over a slot replaces it, so use
+   an empty slot if you want to keep your old one.
+ * Global items are given again in each area, also in any other save you
+   load, until you restart.
 
 
 SETTINGS
@@ -217,9 +292,11 @@ setting with its default and what it does. A few useful ones:
    [vr] world_scale        game units per metre (default 100 = life size)
    [vr] horizon_lock       off, auto or on
    [hud] distance, width_degrees   where the gameplay HUD floats
+   [hud] power_slots       0 on the HUD, 1 left hand, 2 right hand
+   [body] arms             first person: 1 hands only, 0 full body
    [hud] menu_distance, menu_width_degrees   the same for menus
    [camera] chase_radius_scale   how far the camera follows behind Raz
-   [theatre] mode          0 off, 1 cutscenes on a screen, 2 always
+   [theatre] mode          0 off, 1 cutscenes (default), 2 always
    [god] raz_height_cm     how tall Raz looks in god mode
    [graphics] msaa         2 by default; 4 is sharper and slower, 0 is off
    [graphics] max_frame_rate   0 = unlocked
@@ -231,7 +308,8 @@ setting with its default and what it does. A few useful ones:
 Most view, HUD and control settings apply without restarting: edit the file,
 then create an empty file called reload.flag in the game folder. The settings
 overlay (Insert on the keyboard, or hold the left menu button in VR) changes
-the same settings while you play.
+the same settings while you play. It shows the everyday settings; turn on
+"Show advanced settings" on its System tab for the rest.
 
 
 TROUBLESHOOTING
@@ -240,8 +318,12 @@ TROUBLESHOOTING
    headset is not connected. psyvr.log says why ("xr: ..." / "vr: ...").
  * The picture looks inside out or at the wrong depth: report it with
    psyvr.log.
- * The frame rate is low: the Performance section of the settings overlay
-   (lower Resolution scale or MSAA first).
+ * The frame rate is low: Psychonauts is heavily CPU-dependent, so on an
+   older processor it may not keep up with the headset whatever the settings.
+   On the System tab of the settings overlay, Resolution scale, MSAA and the
+   advanced Fast fades and Skip full-screen effects mostly help the graphics
+   card (try Resolution scale and MSAA first); the advanced Detail culling
+   gives the CPU a little less to draw.
  * Things vanish at the edges of your view: raise [vr] cull_fov_degrees.
  * Windows may block the mod. It replaces a system DLL name, which looks like
    what malware does. If your antivirus objects, exclude the game folder.
@@ -260,10 +342,11 @@ KNOWN LIMITS
    not at all.
  * Change the game's resolution only with the mod off: the mod sets it for the
    headset, and a change while the game runs is not handled.
- * New and not yet tried much in a headset: god mode (the seat can pass
-   through walls), the theatre's "window" style ([theatre] style = 1), the
-   3D lock-on reticle ([hud] lock_reticle).
- * Tested on one headset and one set of Touch controllers.
+ * Tuned on one headset (Quest 3) and one set of Touch controllers. If a
+   gesture misses or fires by accident, change its sensitivity or reach, or
+   switch it off, on the Gestures tab.
+ * Less tested: god mode (the seat can pass through walls), the theatre's
+   "window" style ([theatre] style = 1), the 3D lock-on reticle.
  * HD texture packs: only the one pack above has been tried, and a pack that
    large leaves the 32-bit game little spare memory (see HD TEXTURE PACKS).
 

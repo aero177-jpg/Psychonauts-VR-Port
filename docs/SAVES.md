@@ -12,7 +12,7 @@ harness knows; `$TestSaves` in `tools\drive.ps1` lists them.
 | `reception` | Whispering Rock: Reception Area, outdoors among the trees | `ca.CARE` | outdoor rendering, god mode rendering, culling problems |
 | `lake` | Whispering Rock: Boathouse and Beach, every power already given and mapped | `ca.CABH` | powers, targeting, player actions, water reflections |
 
-The `lake` save already has its powers and slot mapping: tests must not give powers or remap slots by script (`GivePower`, `MapPowerToButton`, the Levels menu's All powers), or the slots differ from the player's game. The old `circus` save is gone.
+The `lake` save already has its powers and slot mapping: tests must not give powers or remap slots by script (`GivePower`, `MapPowerToButton`, Level select's All powers), or the slots differ from the player's game. The old `circus` save is gone.
 
 To see what the player sees, add `-UserSettings` (`Start-TestGame`, `Quick-Vr`, `Run-Smoke`): the test ini then starts from the player's `psyvr.ini` (power slots, first-person preset, HUD, theatre), with `-Ini` and the harness's own keys on top. Without it a test runs on the defaults. Other differences from play that remain: the simulator's 2560 x 1400 back buffer (the 2D screen is about 759 units wide instead of 877 on a wide headset), `skip_fullscreen_passes = 1`, and loading by the test mod's Continue.
 

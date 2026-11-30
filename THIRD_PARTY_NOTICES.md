@@ -8,7 +8,9 @@ Tomb Raider: Underworld VR mod's `dxvk-truvr`. DXVK's built-in application
 profile is not relied on; the mod overrides the frame-rate cap through
 `DXVK_CONFIG`. zlib/libpng licence; see `dxvk-psyvr/LICENSE`. Its bundled
 headers and subprojects (Vulkan-Headers, SPIRV-Headers, mingw-directx-headers,
-dxbc-spirv, libdisplay-info) keep their own licences in their folders.
+dxbc-spirv, libdisplay-info) keep their own licences in their folders; the
+release zip carries those of dxbc-spirv and libdisplay-info (both MIT), which
+are built into `d3d9_dxvk.dll`.
 
 ## Dear ImGui (`third_party/imgui/`)
 
@@ -69,10 +71,9 @@ the D3D9 wrappers.
 
 ## Reference only
 
-- **Astralathe** (a Psychonauts mod loader) is optional. When it is installed,
-  the mod adds a small Astralathe mod (`mod/PsyVR`, written at start-up) and
-  the test harness uses it to load test saves. It is not part of this
-  repository or the package.
+- **Astralathe's source** is not in this repository (see above for what ships).
+  The mod adds a small Astralathe mod of its own (`mod/PsyVR`, its scripts
+  written at start-up), and the test harness uses Astralathe to load test saves.
 - **OpenXR-Simulator** (elliotttate, MIT) is used as a test runtime on the
   development machine. It is not part of this repository or the package.
 - **Ghidra** (NSA, Apache-2.0) may be used to analyse

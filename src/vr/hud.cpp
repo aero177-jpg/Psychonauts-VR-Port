@@ -380,7 +380,7 @@ namespace psyvr
         return true;
     }
 
-    void hud_composite(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer, bool paused)
+    void hud_composite(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer)
     {
         const bool used = g_used_this_frame;
         g_used_this_frame = false;
@@ -396,9 +396,7 @@ namespace psyvr
         // Menus and loading screens (2D with no 3D scene behind it) have
         // their own distance, width and shape ([hud] menu_*); the gameplay
         // HUD uses distance / width_degrees.
-        // A pause menu draws over its frozen scene, so it counts as a menu
-        // here (user 2026-10-18: head-locked, it was hard to use).
-        const bool menu = !stereo_last_frame_had_scene() || paused;
+        const bool menu = !stereo_last_frame_had_scene();
         g_last_menu = menu;
         const float distance = menu ? config().hud_menu_distance : config().hud_distance;
         const float width_degrees = menu ? config().hud_menu_width_degrees

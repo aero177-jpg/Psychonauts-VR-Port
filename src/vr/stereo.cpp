@@ -133,13 +133,11 @@ namespace psyvr
         // The projection's x/y scales from the last clean estimate.
         PsyProjection g_proj;
         bool g_have_scales = false;
-        unsigned g_clean_this_frame = 0;
 
         // This draw, per eye.
         Mat4 g_eye_m[2];
         Mat4 g_eye_view_from_game[2];
         Mat4 g_eye_proj[2];
-        PsyProjection g_draw_proj;
 
         enum Kind { KindMono, KindCamera, KindScreen, Kind2D, KindReticle, KindTint, KindTintOff, KindPicture, KindPower };
         Kind g_kind = KindMono;
@@ -156,10 +154,8 @@ namespace psyvr
         bool g_frame_scene = false, g_last_frame_scene = false;
         bool g_announced = false;
 
-        IDirect3DSurface9* g_main_rt = nullptr;
         Mat4 g_main_eye_proj[2];
         Mat4 g_main_view_to_eye[2];     // game view -> eye view, as the main pass drew
-        D3DVIEWPORT9 g_main_vp{};
         unsigned g_main_frame = ~0u;
 
         // The lock-on reticle ([hud] lock_reticle; docs/findings.md
@@ -385,9 +381,6 @@ namespace psyvr
             return true;
         }
 
-        // Test aid: each eye drawn with the game's own matrix (false in builds that ship).
-        const bool kPassThrough = false;
-
         // Per draw: work out the projection and each eye's matrix.
         bool plan_camera()
         {
@@ -408,14 +401,12 @@ namespace psyvr
                 }
                 g_proj = p;
                 g_have_scales = true;
-                ++g_clean_this_frame;
             }
             else if (g_have_scales)
             {
                 p.sx = g_proj.sx;
                 p.sy = g_proj.sy;
             }
-            g_draw_proj = p;
             // A sky: drawn round the camera (the model's origin is the camera:
             // no translation in WVP; near 0.1, no far plane). Its eyes get the
             // head's rotation only, no eye offset or head movement, so it is at
@@ -491,8 +482,6 @@ namespace psyvr
                 g_eye_proj[eye].m[2][2] = p.q;
                 g_eye_proj[eye].m[3][2] = p.q32;
                 g_eye_m[eye] = p_inv * view_to_eye * g_eye_proj[eye];
-                if (kPassThrough)
-                    g_eye_m[eye] = Mat4::identity();
             }
             return true;
         }
@@ -515,124 +504,11 @@ namespace psyvr
         return g_back_w != 0 && g_back_h != 0;
     }
 
-    namespace
-    {
-        // The frames around a loading screen, in psyvr.log (docs/findings.md
-        // 2026-11-24): for each frame its draws other than world geometry
-        // (plan, kind, stage-0 texture, target, blend; camera and mono-target
-        // draws only counted). The last kFrameRing frames are kept; when the
-        // presenting thread changes (a loading screen starts or ends) they
-        // are written out, and the next kFrameRing frames after. Equal
-        // consecutive lines are not repeated; at most kFrameSumLines lines.
-        const unsigned kFrameRing = 90;
-        const unsigned kFrameSumLines = 2000;
-        const unsigned kFrameSumTokens = 48;
-        struct FrameSum
-        {
-            unsigned frame = 0, draws = 0, world = 0;
-            DWORD thread = 0;
-            char text[1400] = {};
-        };
-        FrameSum g_ring[kFrameRing];
-        unsigned g_ring_next = 0;
-        FrameSum g_fsum;
-        size_t g_fsum_len = 0;
-        unsigned g_fsum_tokens = 0;
-        char g_fsum_last[1400] = {};
-        unsigned g_fsum_lines = 0;
-        unsigned g_fsum_after = 0;          // frames still to log after a switch
-        DWORD g_fsum_thread = 0;
-
-        char kind_letter(int kind)
-        {
-            switch (kind)
-            {
-            case KindMono: return 'M';
-            case KindCamera: return 'C';
-            case KindScreen: return 'S';
-            case Kind2D: return '2';
-            case KindReticle: return 'R';
-            case KindTint: return 'T';
-            case KindTintOff: return 't';
-            case KindPicture: return 'P';
-            case KindPower: return 'W';
-            }
-            return '?';
-        }
-
-        void frame_sum_draw(int plan)
-        {
-            ++g_fsum.draws;
-            if (g_kind == KindCamera || g_kind == KindMono)
-            {
-                ++g_fsum.world;
-                return;
-            }
-            if (g_fsum_tokens >= kFrameSumTokens || g_fsum_len + 64 >= sizeof(g_fsum.text))
-                return;
-            const int n = sprintf_s(g_fsum.text + g_fsum_len, sizeof(g_fsum.text) - g_fsum_len,
-                                    " %d%c:t%ux%u%s>%ux%u%s%s", plan, kind_letter(g_kind), g_tex0_w, g_tex0_h,
-                                    g_tex0_is_target ? "rt" : "", g_rt_w, g_rt_h, g_rt_texture ? "tex" : "",
-                                    g_blend ? "+b" : "");
-            if (n > 0)
-            {
-                g_fsum_len += (size_t)n;
-                ++g_fsum_tokens;
-            }
-        }
-
-        void frame_sum_log(const FrameSum& f, const char* tag)
-        {
-            if (f.draws == 0 || g_fsum_lines >= kFrameSumLines || strcmp(f.text, g_fsum_last) == 0)
-                return;
-            ++g_fsum_lines;
-            log("%s frame %u (%u draws, %u world, thread %lu):%s", tag, f.frame, f.draws, f.world, f.thread, f.text);
-            strcpy_s(g_fsum_last, f.text);
-        }
-
-        void frame_sum_end()
-        {
-            g_fsum.frame = g_frame_index;
-            g_fsum.thread = GetCurrentThreadId();
-            if (g_fsum_after)
-            {
-                --g_fsum_after;
-                frame_sum_log(g_fsum, "after");
-            }
-            g_ring[g_ring_next] = g_fsum;
-            g_ring_next = (g_ring_next + 1) % kFrameRing;
-            g_fsum = FrameSum{};
-            g_fsum_len = 0;
-            g_fsum_tokens = 0;
-        }
-
-        // At a frame boundary on `thread`: a change of presenting thread
-        // writes out the frames before it.
-        void frame_sum_thread(DWORD thread)
-        {
-            if (g_fsum_thread && thread != g_fsum_thread && g_fsum_lines < kFrameSumLines)
-            {
-                log("frames: presents now come from thread %lu (were %lu); the %u frames before:", thread,
-                    g_fsum_thread, kFrameRing);
-                g_fsum_last[0] = 0;
-                for (unsigned i = 0; i < kFrameRing; ++i)
-                    frame_sum_log(g_ring[(g_ring_next + i) % kFrameRing], "before");
-                for (FrameSum& f : g_ring)
-                    f = FrameSum{};
-                g_fsum_after = kFrameRing;
-            }
-            g_fsum_thread = thread;
-        }
-    }
-
     void stereo_new_frame()
     {
-        frame_sum_end();
-        frame_sum_thread(GetCurrentThreadId());
         ++g_frame_index;
         g_last_frame_scene = g_frame_scene;
         g_frame_scene = false;
-        g_clean_this_frame = 0;
         g_drawn_count = 0;
         g_fade_rt = nullptr;
         if (!g_reticle_this_frame && g_reticle_was_on)
@@ -664,8 +540,6 @@ namespace psyvr
                 memcpy(g_c[reg], v, sizeof(float) * 4);
         }
     }
-
-    void stereo_note_ps_constants(UINT, const float*, UINT) {}
 
     void stereo_note_render_target(IDirect3DSurface9* rt0)
     {
@@ -797,56 +671,6 @@ namespace psyvr
         }
     }
 
-    // Sprites need no special path here (billboards are handled as camera
-    // draws); these stay for the logic ABI.
-    namespace
-    {
-        // Diagnostic (docs/findings.md 2026-11-24): a draw into the back
-        // buffer with a texture of 4 x 4 or less that ends up on the HUD
-        // screen; the area change's fades (1 x 1) did, unrecognised as tints.
-        bool small_texture_2d()
-        {
-            return g_rt_stereo && g_rt_w == g_back_w && !g_rt_texture && g_tex0_w >= 1 && g_tex0_w <= 4 &&
-                   g_tex0_h >= 1 && g_tex0_h <= 4;
-        }
-
-        void log_small_texture_2d(int plan)
-        {
-            static unsigned lines = 0;
-            static uint64_t seen[64] = {};
-            if (plan != 2 || lines >= 40 || !small_texture_2d())
-                return;
-            // Where the box lands: through c10 / c11 (Sprite.vsh) and through
-            // the WVP (orthographic 2D).
-            float c_lo[2] = {}, c_hi[2] = {}, w_lo[2] = {}, w_hi[2] = {};
-            if (g_vbox_ok)
-                for (int k = 0; k < 2; ++k)
-                {
-                    const float a = g_vbox[k] * g_c[10][k] + g_c[11][k];
-                    const float b = g_vbox[k + 2] * g_c[10][k] + g_c[11][k];
-                    c_lo[k] = a < b ? a : b;
-                    c_hi[k] = a < b ? b : a;
-                    const float pa = g_wvp[k][0] * g_vbox[0] + g_wvp[k][1] * g_vbox[1] + g_wvp[k][3];
-                    const float pb = g_wvp[k][0] * g_vbox[2] + g_wvp[k][1] * g_vbox[3] + g_wvp[k][3];
-                    w_lo[k] = pa < pb ? pa : pb;
-                    w_hi[k] = pa < pb ? pb : pa;
-                }
-            const uint64_t key = ((uint64_t)(uintptr_t)g_vs_ptr << 20) ^ ((uint64_t)g_tex0_w << 10) ^ g_tex0_h ^
-                                 ((uint64_t)(int)(c_lo[0] * 10.0f) << 40) ^ ((uint64_t)(int)(c_hi[1] * 10.0f) << 48);
-            for (unsigned i = 0; i < lines; ++i)
-                if (seen[i] == key)
-                    return;
-            seen[lines++] = key;
-            log("2d small texture: tex %ux%u fmt %d, vs %p (known %d, wvp %d, c10 %d), blend %d, box %s "
-                "[%.1f %.1f .. %.1f %.1f], c10 [%g %g] c11 [%g %g] -> ndc [%.3f %.3f .. %.3f %.3f], "
-                "wvp -> [%.3f %.3f .. %.3f %.3f], tint test %d, hud %d",
-                g_tex0_w, g_tex0_h, (int)g_tex0_fmt, g_vs_ptr, g_have_vs, g_vs.reads_wvp, g_vs.reads_c10, g_blend,
-                g_vbox_ok ? "read" : "not read", g_vbox[0], g_vbox[1], g_vbox[2], g_vbox[3], g_c[10][0], g_c[10][1],
-                g_c[11][0], g_c[11][1], c_lo[0], c_lo[1], c_hi[0], c_hi[1], w_lo[0], w_lo[1], w_hi[0], w_hi[1],
-                (int)tint_candidate(), (int)hud_enabled());
-        }
-    }
-
     bool stereo_wants_vertex_box()
     {
         g_box_ok = false;
@@ -854,7 +678,7 @@ namespace psyvr
         g_vbox_ok = false;
         g_power_box_ok = false;
         const bool fade = g_fade_rt && g_rt_ptr == g_fade_rt;
-        return reticle_candidate() || tint_candidate() || fade || small_texture_2d() || power_candidate();
+        return reticle_candidate() || tint_candidate() || fade || power_candidate();
     }
 
     void stereo_note_vertex_box(const float* box)
@@ -1089,10 +913,7 @@ namespace psyvr
     {
         g_fullscreen_sprite = false;
         g_backdrop_x = 0.0f;
-        const int plan = plan_fade(plan_game_draw());
-        frame_sum_draw(plan);
-        log_small_texture_2d(plan);
-        return plan;
+        return plan_fade(plan_game_draw());
     }
 
     namespace
@@ -1271,8 +1092,6 @@ namespace psyvr
                 g_main_eye_proj[1] = g_eye_proj[1];
                 g_main_view_to_eye[0] = g_eye_view_from_game[0];
                 g_main_view_to_eye[1] = g_eye_view_from_game[1];
-                g_main_vp = g_vp;
-                g_main_rt = g_rt_ptr;
                 g_main_frame = g_frame_index;
             }
         }
@@ -1352,28 +1171,5 @@ namespace psyvr
                 g_patched_bb &= ~(1ull << r);
             }
         device->SetViewport(&g_vp);
-    }
-
-    bool stereo_main_pass(int eye, Mat4* world_to_eye_view, Mat4* eye_proj, D3DVIEWPORT9* eye_vp,
-                          IDirect3DSurface9** target)
-    {
-        if (g_main_frame != g_frame_index || !g_main_rt || eye < 0 || eye > 1)
-            return false;
-        // The world -> view matrix is not known in Psychonauts (only WVP).
-        if (world_to_eye_view)
-            *world_to_eye_view = Mat4::identity();
-        if (eye_proj)
-            *eye_proj = g_main_eye_proj[eye];
-        if (eye_vp)
-        {
-            const DWORD half = g_back_w / 2;
-            D3DVIEWPORT9 vp = g_main_vp;
-            vp.X = g_main_vp.X / 2 + (DWORD)eye * half;
-            vp.Width = g_main_vp.Width / 2;
-            *eye_vp = vp;
-        }
-        if (target)
-            *target = g_main_rt;
-        return true;
     }
 }

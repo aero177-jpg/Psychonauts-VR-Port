@@ -88,8 +88,8 @@ namespace psyvr
                                reinterpret_cast<void*>(
                                    r->ExceptionInformation[1]));
 
-                // Minidump (dbghelp loaded on demand). The dump, not the
-                // log, is what found the SiN crash.
+                // Minidump (dbghelp loaded on demand): it shows what the
+                // log cannot.
                 typedef BOOL(WINAPI* PFN_MiniDumpWriteDump)(HANDLE, DWORD,
                     HANDLE, int, void*, void*, void*);
                 struct ExceptionParam

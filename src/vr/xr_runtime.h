@@ -19,23 +19,15 @@ namespace psyvr
         float m[3][4];
     };
 
-    struct Vec3
-    {
-        float v[3];
-    };
-
     struct TrackedPose
     {
         Mat34 mDeviceToAbsoluteTracking;
-        Vec3 vVelocity;
-        Vec3 vAngularVelocity;
         bool bPoseIsValid;
         // Valid AND actively tracked (orientation and position). A runtime
         // may answer "valid" with a placeholder or last-known pose, e.g. at
         // start-up before the headset streams; nothing that is placed once
         // and kept (the recentre origin, world-locked menus) should use one.
         bool bPoseIsTracked;
-        bool bDeviceIsConnected;
     };
 
     // The poses the mod tracks. The hands are the controllers' grip poses.
@@ -44,9 +36,8 @@ namespace psyvr
     // One eye as the runtime reports it for the frame being rendered.
     struct XrEyeView
     {
-        // Half-angle tangents in the layout EyeInfo has always held: left
-        // negative, right positive, and "top" the down edge (negative) with
-        // "bottom" the up edge (positive).
+        // Half-angle tangents: left negative, right positive, and "top" the
+        // down edge (negative) with "bottom" the up edge (positive).
         float tan_left, tan_right, tan_top, tan_bottom;
         Mat34 eye_to_head;
     };
@@ -56,7 +47,6 @@ namespace psyvr
     // extensions the runtime needs, for the DXVK fork to pick up when it
     // creates its instance and device.
     bool xr_instance_init();
-    void xr_instance_shutdown();
     bool xr_instance_ready();
     const char* xr_last_error();
     // The runtime's name as it reports it ("" before the instance exists).
@@ -140,13 +130,12 @@ namespace psyvr
 
     // --- controllers --------------------------------------------------------
     // Physical inputs, per hand (0 left, 1 right). Which game action each
-    // one produces is decided in vr_input.cpp.
+    // one produces is decided in vr_pad.cpp.
     enum XrButton
     {
         XrButtonStick,      // thumbstick click
         XrButtonPrimary,    // A / X (Index: A)
         XrButtonSecondary,  // B / Y (Index: B)
-        XrButtonTrackpad,   // Index and WMR
         XrButtonMenu,       // WMR menu, left Touch menu
         // Capacitive sensors (Touch, Index): a finger resting on them.
         XrTouchTrigger,     // index finger on the trigger
@@ -173,6 +162,4 @@ namespace psyvr
     void xr_input_stick(int hand, float* x, float* y);
     bool xr_input_haptic(int hand, float seconds, float frequency, float amplitude);
     XrControllerKind xr_input_controller(int hand);
-    // The interaction profile path for that hand, "" until one is bound.
-    const char* xr_input_profile(int hand);
 }

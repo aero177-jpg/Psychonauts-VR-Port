@@ -1,9 +1,8 @@
 #pragma once
 // Settings from psyvr.ini, next to the game executable.
 //
-// Phase 1 (flat proxy) needs only the proxy's own settings. VR settings join
-// as the features that read them arrive, rather than as a copy of the Legend
-// mod's hundred-odd keys of which most would mean nothing here.
+// release\psyvr.sample.ini describes every key. Keys missing from a player's
+// file are added to it, with their defaults, when it is read.
 
 #include <windows.h>
 #include <cstdint>
@@ -152,9 +151,10 @@ namespace psyvr
         // [vr] horizon_lock_off_levels (live): levels where horizon lock
         // "auto" is off, by name or the start of one (the game's names: STMU = the start
         // menu, SACU = Sasha's Shooting Gallery, MMI1 / MMI2 / MMDM = the Milkman
-        // Conspiracy), separated by spaces or commas.
+        // Conspiracy), separated by spaces or commas. A level also in
+        // horizon_lock_gravity_levels keeps the lock.
         wchar_t horizon_lock_off_levels[128] = L"STMU SACU MM";
-        // [vr] horizon_lock_gravity_levels (live, not in the sample ini):
+        // [vr] horizon_lock_gravity_levels (live):
         // levels where "auto" keeps the lock, levelled against Raz's own
         // gravity (his up, eased) instead of world up; the sky stays held
         // (sky_lock) as with the lock off. Wins over horizon_lock_off_levels.
@@ -220,8 +220,8 @@ namespace psyvr
         // deadzone (catching up with this time constant) and slides under the
         // head when you lean (body_follow_lean), so the head never leaves it;
         // only the drawing moves, not Raz.
-        float body_scale = 1.5f;
-        float body_eye_height = 150.0f;
+        float body_scale = 2.01f;
+        float body_eye_height = 176.0f;
         // Your eyes in Raz's own head (107 up) instead of eye_height, with
         // the world scale and hand size lowered by 107 / eye_height so you
         // feel the same height: what sits at his head (psi blast, eye glow, the levitation
@@ -230,8 +230,8 @@ namespace psyvr
         // Hands only at eye_height: Raz's hidden head raised to your eyes,
         // so the psi blast starts there (its bone positions only).
         bool body_raise_head = true;
-        float body_eye_forward = 24.0f;
-        float body_turn_deadzone = 46.0f;   // degrees
+        float body_eye_forward = 16.0f;
+        float body_turn_deadzone = 10.0f;   // degrees
         float body_turn_seconds = 0.15f;
         bool body_follow_lean = false;      // the body slides under the head as you lean (off: it stays at Raz's place)
         // [body] turn_raz (live): standing still, Raz himself (his facing,
@@ -240,19 +240,18 @@ namespace psyvr
         bool body_turn_raz = true;
         // His arms: 0 animated, 1 hands only (each hand at its controller,
         // the arms folded away), 2 the whole arm by IK (experimental:
-        // body_ik.cpp). The defaults here are the Full body preset's.
-        int body_arms = 0;
-        float body_hand_scale = 1.0f;       // the hands' size, about the wrist (0.4 .. 2)
+        // body_ik.cpp). The [body] defaults are the Hands only preset's.
+        int body_arms = 1;
+        float body_hand_scale = 1.28f;      // the hands' size, about the wrist (0.4 .. 2)
         bool body_finger_curl = true;       // fingers curl: index with the trigger, the rest with the grip
         float body_thumb_up = 0.5f;         // a thumb off the controller (Touch, Index) straightens this much past rest (0 .. 1)
-        float body_curl_test = -1.0f;       // 0 .. 1 forces every finger's curl (tests); -1 = the controllers
         bool show_hands = true;             // Raz's hands at the controllers in the other views (a second draw)
-        float show_hands_scale = 0.6f;      // their size there, times hand_scale (0.5 .. 3)
+        float show_hands_scale = 0.48f;     // their size there, times hand_scale (0.2 .. 1)
         bool body_hide_wrists = true;       // hands only: the wrist segment folded into the hand (just the gloves)
         // A swat: the right hand swung inward (toward the left) faster than
         // swat_speed (m/s), within swat_cone degrees of straight inward
         // (level), presses X (melee) for swat_press seconds; not again for
-        // swat_cooldown seconds. Only in the body view.
+        // swat_cooldown seconds. Gestures work in every view, in gameplay.
         bool swat_melee = true;
         bool swat_left = true;              // the left hand swung inward (toward the right): the combo's left chop
         bool push_melee = true;             // both hands pushed forward faster than push_speed: the combo's push
@@ -261,23 +260,23 @@ namespace psyvr
         // game's LockOn/Float) while Raz is in the air: he floats down.
         bool raise_float = true;
         bool tap_interact = true;           // the left hand tapping the headset presses Y
-        float tap_distance = 0.17f;         // m from the head's centre to the palm (grip) that counts as a tap
+        float tap_distance = 0.20f;         // m from the head's centre to the palm (grip) that counts as a tap
         bool tap_clairvoyance = true;       // the right hand held at the headset tap_hold_seconds toggles clairvoyance
-        float tap_hold_seconds = 2.0f;
+        float tap_hold_seconds = 0.5f;
         bool fire_outstretch = true;        // the left arm held out, locked on: Firestarting, mounted or not
         float fire_reach = 0.50f;           // m, level, from the head to the left hand that counts as held out
         // A psi blast with no target goes where the head looks (in the views
-        // with a seat: first person in his body, god mode), not along Raz's
-        // last walking direction.
+        // with a seat: first person in his body, god mode, and under horizon
+        // lock, the classic view too), not along Raz's last walking direction.
         bool blast_with_head = true;
         bool levitate_push = true;          // both hands pushed down on the ground: Levitation, mounted or not; again: off (a toggle)
-        float push_speed = 3.0f;
+        float push_speed = 3.5f;
         bool melee_force_step = true;       // each gesture plays its own combo step (Lua hook, needs Astralathe)
         // A gesture's attack strikes this many ms after the gesture: its
         // wind-up plays faster (Lua hook, needs Astralathe). 0 = the game's
         // own timing (the strike 150-280 ms after the gesture).
         float melee_strike_ms = 80.0f;
-        float swat_speed = 3.0f;
+        float swat_speed = 2.4f;
         float swat_cone = 50.0f;
         float swat_palm_cone = 60.0f;       // a swat counts with the palm within this many degrees of inward (180 = any)
         float swat_cooldown = 0.5f;
@@ -287,7 +286,7 @@ namespace psyvr
         // aim: its direction round Raz, its length the throw's distance, the
         // game's shortest at tk_aim_near metres and its longest at
         // tk_aim_far. The aim glides there over tk_aim_smooth seconds.
-        // tk_aim_hand: 0 left, 1 right. Only in the body view.
+        // tk_aim_hand: 0 left, 1 right. Works in every view.
         bool tk_hand_aim = true;
         int tk_aim_hand = 1;
         float tk_aim_near = 0.15f;
@@ -298,8 +297,8 @@ namespace psyvr
         // The game's 2D (HUD, menus) on a screen floating in front of the
         // head. Off = drawn into each eye as the game laid it out.
         bool hud_enabled = true;
-        float hud_distance = 2.13f;         // metres
-        float hud_width_degrees = 71.0f;    // how wide it looks (in-game HUD, visible part)
+        float hud_distance = 1.23f;         // metres
+        float hud_width_degrees = 81.0f;    // how wide it looks (in-game HUD, visible part)
         // The screen that shows menus and loading screens (2D with no 3D
         // scene behind it).
         float hud_menu_distance = 4.64f;         // metres, 0.1..100
@@ -339,7 +338,7 @@ namespace psyvr
         // power_slots_width: the panel's width there, metres.
         // power_slots_glance: shown only while the back of that hand faces
         // you (like a watch); off = always.
-        int hud_power_slots = 0;
+        int hud_power_slots = 2;
         float hud_power_slots_width = 0.10f;
         bool hud_power_slots_glance = true;
 
@@ -352,6 +351,10 @@ namespace psyvr
         float overlay_vr_yaw_degrees = 15.0f;   // -90..90, positive = left
         float overlay_vr_pitch_degrees = -10.0f; // -60..60, positive = up
         float overlay_vr_open_hold = 0.6f;      // seconds Start is held, 0 = off, 0..3
+        // [overlay] show_advanced (live): the window shows every setting (fine
+        // tuning, experiments); off = only the everyday ones. Hidden settings
+        // keep their values.
+        bool overlay_show_advanced = false;
 
         // [pointer] (live): a controller points at the game's menus and this
         // settings window (menu_pointer.h): the game's mouse cursor (or this
@@ -363,15 +366,6 @@ namespace psyvr
         ControlMap controls;
 
         // [debug]
-        // A fixed extra head yaw in degrees, for testing the head path with
-        // a runtime whose head never moves (the simulator).
-        float debug_head_yaw = 0.0f;
-        // On top of it, a yaw swinging this many degrees each way once a
-        // second: a moving head for the simulator.
-        float debug_head_wobble = 0.0f;
-        // On top of both, a sideways sway of the head's position, in cm, going
-        // back and forth once every two seconds: a leaning head for the simulator.
-        float debug_head_sway = 0.0f;
         // [debug] hang_exit_seconds: end the process when a frame has been
         // stuck this long (0 = never). For unattended test runs.
         float debug_hang_exit = 0.0f;
@@ -395,6 +389,10 @@ namespace psyvr
     };
 
     const Config& config();
+
+    // psyvr.ini as last read, including the settings that wait for a restart
+    // (config() keeps what the game is running with). The overlay shows these.
+    const Config& config_saved();
 
     // The two first-person setups the overlay offers as buttons. A preset is
     // six [body] keys (world_scale, turn_deadzone, eye_height, hand_scale,
@@ -424,7 +422,6 @@ namespace psyvr
     // thread. The Config itself is never written from the overlay.
     void config_save_setting(const wchar_t* section, const wchar_t* key,
                              const wchar_t* value);
-    void config_request_reload();
 
     // True once per request; the frame boundary calls it.
     bool config_take_reload_request();

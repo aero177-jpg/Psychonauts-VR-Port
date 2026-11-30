@@ -308,7 +308,6 @@ namespace psyvr
             g_act_button[XrButtonStick] = make_action("stick_click", "Thumbstick click", XR_ACTION_TYPE_BOOLEAN_INPUT);
             g_act_button[XrButtonPrimary] = make_action("primary", "A / X button", XR_ACTION_TYPE_BOOLEAN_INPUT);
             g_act_button[XrButtonSecondary] = make_action("secondary", "B / Y button", XR_ACTION_TYPE_BOOLEAN_INPUT);
-            g_act_button[XrButtonTrackpad] = make_action("trackpad", "Trackpad press", XR_ACTION_TYPE_BOOLEAN_INPUT);
             g_act_button[XrButtonMenu] = make_action("menu", "Menu button", XR_ACTION_TYPE_BOOLEAN_INPUT);
             g_act_button[XrTouchTrigger] = make_action("trigger_touch", "Finger on the trigger", XR_ACTION_TYPE_BOOLEAN_INPUT);
             g_act_button[XrTouchThumb] = make_action("thumb_touch", "Thumb on the controller", XR_ACTION_TYPE_BOOLEAN_INPUT);
@@ -351,7 +350,6 @@ namespace psyvr
                 {&g_act_squeeze, -1, "/input/squeeze/value"},
                 {&g_act_button[XrButtonPrimary], -1, "/input/a/click"},
                 {&g_act_button[XrButtonSecondary], -1, "/input/b/click"},
-                {&g_act_button[XrButtonTrackpad], -1, "/input/trackpad/force"},
                 {&g_act_button[XrTouchTrigger], -1, "/input/trigger/touch"},
                 {&g_act_button[XrTouchThumb], -1, "/input/thumbstick/touch"},
                 {&g_act_button[XrTouchThumb], -1, "/input/a/touch"},
@@ -370,7 +368,6 @@ namespace psyvr
                 {&g_act_trigger, -1, "/input/trigger/value"},
                 {&g_act_squeeze, -1, "/input/squeeze/click"},
                 {&g_act_button[XrButtonMenu], -1, "/input/menu/click"},
-                {&g_act_button[XrButtonTrackpad], -1, "/input/trackpad/click"},
                 {&g_act_grip, -1, "/input/grip/pose"},
                 {&g_act_aim, -1, "/input/aim/pose"},
                 {&g_act_haptic, -1, "/output/haptic"},
@@ -586,15 +583,12 @@ namespace psyvr
             *out = TrackedPose{};
             if (space == XR_NULL_HANDLE)
                 return;
-            XrSpaceVelocity velocity{XR_TYPE_SPACE_VELOCITY};
             XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
-            location.next = &velocity;
             if (XR_FAILED(xrLocateSpace(space, g_local, time, &location)))
                 return;
             const XrSpaceLocationFlags need =
                 XR_SPACE_LOCATION_ORIENTATION_VALID_BIT |
                 XR_SPACE_LOCATION_POSITION_VALID_BIT;
-            out->bDeviceIsConnected = true;
             out->bPoseIsValid = (location.locationFlags & need) == need;
             if (!out->bPoseIsValid)
                 return;
@@ -603,18 +597,6 @@ namespace psyvr
                 XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
             out->bPoseIsTracked = (location.locationFlags & tracked) == tracked;
             out->mDeviceToAbsoluteTracking = mat_from_pose(location.pose);
-            if (velocity.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT)
-            {
-                out->vVelocity.v[0] = velocity.linearVelocity.x;
-                out->vVelocity.v[1] = velocity.linearVelocity.y;
-                out->vVelocity.v[2] = velocity.linearVelocity.z;
-            }
-            if (velocity.velocityFlags & XR_SPACE_VELOCITY_ANGULAR_VALID_BIT)
-            {
-                out->vAngularVelocity.v[0] = velocity.angularVelocity.x;
-                out->vAngularVelocity.v[1] = velocity.angularVelocity.y;
-                out->vAngularVelocity.v[2] = velocity.angularVelocity.z;
-            }
         }
     }
 
@@ -733,12 +715,6 @@ namespace psyvr
         log("xr: Vulkan instance extensions: %s", instance_exts.c_str());
         log("xr: Vulkan device extensions: %s", device_exts.c_str());
         return true;
-    }
-
-    void xr_instance_shutdown()
-    {
-        xr_session_destroy();
-        destroy_instance();
     }
 
     bool xr_recommended_size(unsigned* width, unsigned* height)
@@ -968,7 +944,7 @@ namespace psyvr
                 XrEyeView& eye = out->eyes[i];
                 eye.tan_left = tanf(eyes[i].fov.angleLeft);
                 eye.tan_right = tanf(eyes[i].fov.angleRight);
-                // EyeInfo's "top" is the down edge and "bottom" the up edge.
+                // XrEyeView's "top" is the down edge and "bottom" the up edge.
                 eye.tan_top = tanf(eyes[i].fov.angleDown);
                 eye.tan_bottom = tanf(eyes[i].fov.angleUp);
                 eye.eye_to_head = mat_from_pose(eyes[i].pose);
@@ -1280,10 +1256,5 @@ namespace psyvr
     XrControllerKind xr_input_controller(int hand)
     {
         return hand < 0 || hand > 1 ? XrControllerNone : g_controller[hand];
-    }
-
-    const char* xr_input_profile(int hand)
-    {
-        return hand < 0 || hand > 1 ? "" : g_profile[hand];
     }
 }

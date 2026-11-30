@@ -1,6 +1,6 @@
 #pragma once
-// Structured per-draw log of one frame, as JSON lines (tools/README.md
-// section 5, "drawlog"): evidence for classifying every effect draw.
+// Structured per-draw log of one frame, as JSON lines (read with
+// tools\drawlog_summary.py): evidence for classifying every effect draw.
 //
 // Armed by the control channel (`shot <name>` for its traced frame, or
 // `drawlog <name>` alone). The frame drawn after the arming boundary is
@@ -89,11 +89,6 @@ namespace psyvr
     void drawlog_note_vsc(UINT reg, const float* data, UINT count, void* caller);
     void drawlog_note_psc(UINT reg, const float* data, UINT count, void* caller);
     // While drawlog_active(): appends one finished JSON line (with its "\n")
-    // at this point of the frame, between the draws. The serial changes with
-    // every logged frame (probes reset their per-frame state on it).
+    // at this point of the frame, between the draws.
     void drawlog_raw(const char* text, size_t len);
-    unsigned drawlog_serial();
-    // While on, each logged draw also writes its stream-0 vertex range to a
-    // .bin beside the log (once per range a frame; record field "vdump").
-    void drawlog_dump_vertices(bool on);
 }

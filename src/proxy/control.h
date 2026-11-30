@@ -7,8 +7,11 @@
 // line holding just ".". The pipe thread only parses text and waits: it never
 // touches game memory or D3D. It queues the command for the thread that may
 // run it and waits up to 10 s for the answer ("error timeout" otherwise):
-//   frame commands   the render thread, at the frame boundary
-//   game commands    the game thread, inside the camera hook
+//   frame commands   the presenting thread, at the frame boundary
+//                    (ProxyDevice::frame_boundary)
+//   game commands    the same thread just after, in game_frame (game_psy.h):
+//                    the game's main thread, except while a loader thread
+//                    presents a loading screen
 // Every command and the first line of its answer go to psyvr.log.
 
 #include <d3d9.h>
@@ -27,8 +30,8 @@ namespace psyvr
     // From ProxyDevice::frame_boundary, after drawlog_frame_boundary: answers
     // a `drawlog` command once its frame has been written.
     void control_drawlog_done();
-    // From the camera hook (game thread), right after the game's own camera
-    // update.
+    // From game_frame (game_psy.cpp), at each Present: runs a queued game
+    // command.
     void control_game_update();
 
     // `shot`: true while a screenshot waits for the end of its frame. From

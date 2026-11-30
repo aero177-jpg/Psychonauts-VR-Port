@@ -186,8 +186,6 @@ namespace psyvr
                     // The game thread's windows and where their procedures live
                     // (game code reached through a window callback deadlocked).
                     {
-                        struct Ctx { char (*name_of_buf)[96]; } dummy{};
-                        (void)dummy;
                         // The game's global allocator lock (Psychonauts.exe has no
                         // ASLR): who holds it.
                         MEMORY_BASIC_INFORMATION mi{};

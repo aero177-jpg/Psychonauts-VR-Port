@@ -1,8 +1,8 @@
 #pragma once
 // The game's 2D -- HUD, menus, loading screens -- on a virtual screen.
 //
-// Underworld lays its 2D out for the whole (side-by-side) back buffer, so
-// drawn straight into it each eye got a squeezed half or a squeezed copy.
+// The game lays its 2D out for the whole (side-by-side) back buffer, so
+// drawn straight into it each eye would get only a half of it.
 // Instead those draws (stereo.cpp's "2D" kind) are redirected into an
 // offscreen texture shaped like the game's screen, and at Present that
 // texture is drawn into both eyes as a flat screen floating in front of the
@@ -44,10 +44,8 @@ namespace psyvr
     HRESULT hud_draw(IDirect3DDevice9* device, Draw draw);
 
     // At Present, before the frame is submitted: the HUD into both eyes, if
-    // anything was drawn into it this frame. `paused`: a pause menu over a
-    // frozen scene, world-locked like the menus without one.
-    void hud_composite(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer,
-                       bool paused = false);
+    // anything was drawn into it this frame.
+    void hud_composite(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer);
 
     // Theatre (game_theatre_showing, psy_theatre.h): at Present, before
     // hud_composite, the eyes' pictures (drawn from the theatre's virtual

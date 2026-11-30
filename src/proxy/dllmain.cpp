@@ -1,15 +1,14 @@
-// d3d9.dll proxy for Psychonauts. NOTE: the comments below (and many in
-// stereo/vr_math/hud) are inherited from the Tomb Raider Underworld mod and
-// may still describe TRU where the two games behave alike.
+// d3d9.dll proxy for Psychonauts. Parts of the mod come from the Tomb Raider:
+// Underworld and Legend VR mods.
 //
 // Psychonauts.exe has no static d3d9 import: it calls LoadLibrary("d3d9.dll") and
 // GetProcAddress("Direct3DCreate9") at run time, and LoadLibrary searches the
 // game's own folder first. This file sitting next to Psychonauts.exe is the whole
 // injection story.
 //
-// Nothing here patches game code at DLL load. Psychonauts.exe is wrapped by SteamStub,
-// which decrypts .text only after this DLL is loaded; anything that touches
-// game code waits until Direct3DCreate9 (the Underworld mod's docs/AUDIT.md, section 5).
+// Nothing here patches game code at DLL load; the build check, the VR start
+// and what follows them wait until Direct3DCreate9 (as in the Underworld mod,
+// its docs/AUDIT.md, section 5).
 
 #include "backend.h"
 #include "proxy_d3d9.h"
@@ -50,11 +49,14 @@ extern "C"
         }
 
         // Unmodded: the system d3d9's own object, unwrapped and untouched.
+        // Astralathe still loads the mod's Lua, left switched on by the last
+        // VR start (camera shake off, wide field of view): write it off.
         if (mod_disabled())
+        {
+            game_write_lua_mod(false);
             return real(SDKVersion);
+        }
 
-        // The first frame is far off, but by now SteamStub has run: this is
-        // the earliest point where the game's code is readable.
         log_install_crash_handler();
         // Which build this is, from its code, before any hook of ours
         // changes the bytes the fingerprint compares (game_psy.h).

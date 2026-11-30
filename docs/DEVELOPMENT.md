@@ -32,17 +32,20 @@ with the reasoning behind each design decision.
 - `src/logic/`: the logic DLL's entry point; with `src/vr/stereo.cpp` and `god_frame.cpp` it holds
   the draw classification and god mode's per-frame camera logic.
 - `src/vr/`: OpenXR runtime layer, head and eye poses, frame submission, stereo, HUD screen,
-  controllers-as-gamepad, theatre, god mode. Pure maths lives in modules that say so in their
-  header, so the tests can link them.
+  controllers-as-gamepad, menu pointer, theatre, god mode, the first-person body (`body_ik.cpp`)
+  and brightness. Pure maths lives in modules that say so in their header, so the tests can link
+  them.
 - `src/vr/shaders/`: the replacement pixel shaders (HLSL and compiled headers).
 - `src/common/`: logging, settings (`psyvr.ini`), the logic-DLL interface, the generated
   `default_ini.h`.
 - `src/test/`: unit tests (`mathtest`, `configtest`) and `xrprobe`.
 - `release/`: what ships in the package: `READ ME FIRST.txt`, `psyvr.sample.ini`, the installer
   and the Play scripts.
-- `mod/PsyVR/`: the optional Astralathe part.
+- `mod/PsyVR/`: the mod's own part for Astralathe (its scripts are written at start-up; some
+  gestures need it).
 - `dxvk-psyvr/`: the DXVK fork with its OpenXR interop (vendored source).
-- `third_party/`: OpenXR (headers, static 32-bit loader), Dear ImGui, Vulkan headers.
+- `third_party/`: OpenXR (headers, static 32-bit loader), Dear ImGui, Vulkan headers, and
+  Astralathe's licence and source link (`package.bat` downloads its release zip and checks it).
 - `tools/`: test driver, Ghidra scripts, generators ([`../tools/README.md`](../tools/README.md)).
 
 ## Build
@@ -58,11 +61,15 @@ Requirements: Windows, Visual Studio (or the Build Tools) with the C++ x86 tools
   `build.bat logic` builds only the latter.
 - `build_dxvk.bat`: builds `dist\d3d9_dxvk.dll` from `dxvk-psyvr` (several minutes the first time).
 - `install.bat [game folder]` / `uninstall.bat [game folder]`: a developer install from `dist\`.
-- `package.bat [folder] [zip]`: assembles the release package into `%USERPROFILE%\Desktop\PsyVRmod`.
+- `package.bat [folder] [zip] [dist]`: assembles the release package into
+  `%USERPROFILE%\Desktop\PsyVRmod` (DLLs from `dist\` unless a third argument or `PSYVR_DIST`
+  says otherwise). The version is `release\VERSION.txt`; also bump `mod\PsyVR\mod.json`,
+  the README and `CHANGELOG.md`.
 - `test.bat`: offline checks, no game needed (maths, settings loader, and that the embedded default
   ini matches `release\psyvr.sample.ini`; after editing the sample run
   `py -3 -I tools\gen_default_ini.py`; and that the code fingerprint in
-  `src\common\code_fingerprint.h` matches the installer's `$CodeFingerprint`).
+  `src\common\code_fingerprint.h` matches the installer's `$CodeFingerprint`). The ini check is
+  skipped if `python` is not on PATH.
 - `xrprobe.bat [runtime.json]`: reports what the 32-bit OpenXR runtime offers.
 
 ## Testing

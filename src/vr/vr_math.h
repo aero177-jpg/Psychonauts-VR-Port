@@ -1,24 +1,13 @@
 #pragma once
-// Matrix maths for building the per-eye projection.
+// Matrix maths: the poses, the eye projections and first person's arms.
 //
-// Conventions, because getting these wrong is the whole game:
+// Conventions:
 //
-//  * The engine uses row-vector maths: clip = position * M. So M's rows are
-//    what a column-vector library would call columns.
+//  * Row-vector maths: clip = position * M. So M's rows are what a
+//    column-vector library would call columns.
 //
-//  * The four constant registers c0..c3 hold the *columns* of M. The shader
-//    does `dp4 oPos.x, v0, c0`, so c0 dotted with the position gives clip.x,
-//    which makes c0 column 0. Registers are stored here as 16 floats with
-//    regs[i*4 + k] == M[k][i].
-//
-//  * Positions arriving from the vertex buffer are already in view space
-//    (confirmed by disassembly and by 195 runtime samples), so an eye offset
-//    is a plain translation in that space and composes with the projection.
-//
-// Rather than assume the game's near plane, far plane, or the sign of its Y
-// scale, we read them back out of the matrix the game itself uploaded and
-// build the eye matrix to match. That keeps us right even where we do not yet
-// understand why the game chose a value -- its 8/7 aspect ratio, for one.
+//  * The game's world-view-projection is in vertex shader constants c6..c9,
+//    one column of M in each (psy_stereo_math.h; docs/shaders.md).
 
 #include <cstdint>
 
@@ -35,48 +24,17 @@ namespace psyvr
 
     Mat4 translation(float x, float y, float z);
 
-    // Rotation about the vertical axis of the engine's view space, which is
-    // where a heading lives. Used to take the yaw back out of the head pose
-    // once the game camera is carrying it.
-    // Heading of the direction a matrix looks along, radians. One definition
-    // used everywhere, because two spellings of it is how the horizon ended
-    // up sloping.
-    float yaw_of(const Mat4& m);
-
-    // yaw_of for a head that may look steeply down or up. The forward
-    // column's horizontal part shrinks to nothing there, so a small head
-    // turn looking at the feet swung yaw_of by tens of degrees. This adds
-    // the matrix's vertical axis (column 1), whose horizontal part lines up
-    // with the facing direction as the forward column dips, weighted by the
-    // forward column's vertical part squared: equal to yaw_of for any pure
-    // yaw-and-pitch pose, and a head turn moves it at most about 1:1.
-    float steady_yaw_of(const Mat4& m);
-
     // Fold an angle back into -pi..pi. Subtracting a recentring offset from
     // a heading can land outside it, and a camera that swings the long way
     // round is the visible result.
     float wrap_pi(float radians);
 
-    // Inverse of a rotation-plus-translation. Used to rebuild the camera's
-    // camera-to-world transform after the world-to-camera one has been
-    // rotated, since the engine only recomputes that itself on one of the
-    // several paths that reach the transform.
+    // Inverse of a rotation-plus-translation.
     Mat4 rigid_inverse(const Mat4& m);
 
-    // Apply a heading to a bare vector, matching yaw_rotation exactly.
-    void rotate_yaw(float* xyz, float radians);
-
+    // Rotation about the vertical axis of the engine's view space, which is
+    // where a heading lives.
     Mat4 yaw_rotation(float radians);
-
-    // Controller-local visual hand correction. Angles are degrees around
-    // X, then Y, then Z in the engine's row-vector convention.
-    Mat4 hand_alignment_rotation(float x_degrees, float y_degrees,
-                                 float z_degrees);
-
-    // Place the rendered wrist relative to the controller origin in HMD
-    // axes. The offset follows the headset, not controller rotation.
-    Mat4 hand_pose_with_head_offset(const Mat4& controller_to_head,
-                                    float x, float y, float z);
 
     // Rigid row-vector rotation taking one direction to another. Used by the
     // first-person arm solver; returns identity for a degenerate direction.
@@ -87,11 +45,6 @@ namespace psyvr
     // rule: rv = (0,0,pi/2) takes +x to +y, as rotation_between does). Identity
     // for a zero or non-finite vector.
     Mat4 rotation_from_vector(const float rv3[3]);
-
-    // The inverse: the rotation vector (axis * angle, angle 0..pi) of the upper
-    // 3x3 of `m`, which must be (near) orthonormal. False for a non-finite
-    // matrix.
-    bool rotation_to_vector(const Mat4& m, float rv3[3]);
 
     // Keep the wrist within the two animated arm lengths, and preserve the
     // original elbow's bend side. Returns false for a degenerate arm.
@@ -108,98 +61,11 @@ namespace psyvr
                      float* across3, float* third3);
 
     // The shortest rigid rotation from identity to `rotation`, scaled by a
-    // fraction. Used by the gameplay HUD to retain a small, comfortable part
-    // of the current head angle without temporal smoothing or drift.
+    // fraction (first person's arms, body_ik.cpp).
     Mat4 rotation_fraction(const Mat4& rotation, float fraction);
 
-    // Strip a heading out of a view matrix, keeping pitch and roll. Used
-    // when the game camera has been given the yaw and the projection must
-    // not apply it a second time.
-    Mat4 remove_yaw(const Mat4& view, float yaw);
-
-    // Give a view matrix a chosen heading, keeping pitch and roll. The camera
-    // and the projection split the head rotation between them, and the split
-    // moves with how often the engine rebuilds its camera -- so what the
-    // projection owes is a residual, not a constant.
-    Mat4 set_yaw(const Mat4& view, float wanted);
-
-    // What the game told the GPU, recovered from its own constant registers.
-    struct GameProjection
-    {
-        float sx, sy;       // x and y scale
-        float ox, oy;       // off-centre offsets (zero for a symmetric frustum)
-        float q;            // far / (far - near)
-        float near_z;
-        float far_z;
-        bool  valid;        // false if the registers were not a projection
-    };
-
-    // Read a projection back out of c0..c3. Returns valid=false if the shape
-    // is not a projection, which is how we avoid overwriting something else
-    // that happens to live in those registers.
-    GameProjection projection_from_registers(const float* regs16);
-
-    // Off-centre projection from tangent half-angles, as OpenVR reports them.
-    // `flip_y` negates the Y row to match a game that renders upside down --
-    // this one does, its Y scale is negative.
-    Mat4 projection_from_tangents(float tan_left, float tan_right,
-                                  float tan_top, float tan_bottom,
-                                  float near_z, float far_z,
-                                  bool flip_y);
-
-    // Rebuild the game's own projection from what we recovered. Used to prove
-    // the conventions are right: it must reproduce the original registers.
-    Mat4 projection_from_game(const GameProjection& gp);
-
-    // Recover the depth terms of the projection folded into a world-view-
-    // projection matrix.  The camera can change near/far without a matching
-    // pure-projection upload; using stale depth terms to remove P shears the
-    // recovered world transform.  X may contain any affine model transform:
-    // columns 2 and 3 of X*P still carry q and q*near exactly.
-    bool projection_depth_from_wvp(const Mat4& wvp,
-                                   const GameProjection& shape,
-                                   GameProjection* out);
-
-    // Treat scale * source NDC as a point in a reference frustum, then move it
-    // to the NDC position for the same ray in a target frustum. This is the
-    // clip-space equivalent of drawing a mono surface through each headset
-    // lens: the two render images differ, but the rays seen by the eyes agree.
-    // W and depth are left exactly as the source produced them.
-    Mat4 reproject_ndc_to_frustum(const Mat4& source,
-                                  const Mat4& reference_projection,
-                                  const Mat4& target_projection,
-                                  float scale);
-
-    // As above, but reinterpret the mono UI rays in a fixed reference view,
-    // rotate that view by the headset, then project it through the live eye.
-    // Identity view produces the ordinary head-locked correction exactly.
-    Mat4 reproject_ndc_to_world_locked(const Mat4& source,
-                                       const Mat4& reference_projection,
-                                       const Mat4& target_projection,
-                                       const Mat4& head_view_rotation,
-                                       float scale);
-
-    // An OpenVR pose (3x4 row-major, right-handed, metres) turned into a view
-    // matrix in the engine's space. Three conversions at once -- inverse,
-    // handedness, units -- and each is easy to get subtly wrong, so this is
-    // kept separate from the OpenVR types purely so it can be tested.
-    Mat4 view_from_pose(const float* pose34, float world_scale);
-
     // General 4x4 inverse. Returns false if the matrix is singular.
-    //
-    // Needed because not all geometry reaches the GPU in view space: world
-    // geometry gets a full world-view-projection in c0..c3. Knowing the game's
-    // own projection P, the world-view part is recovered as X = M * inverse(P),
-    // which can then be re-composed with a different projection.
     bool invert(const Mat4& m, Mat4* out);
-
-    // True if these registers hold a perspective transform whose w is an affine
-    // function of position -- either a pure projection or something multiplied
-    // by one. False for a 2D or orthographic pass, where w is constant.
-    bool is_perspective_registers(const float* regs16);
-
-    // Write a matrix back out as the four constant registers.
-    void registers_from_matrix(const Mat4& m, float* out_regs16);
 
     // --- Underworld's conventions (the Underworld mod's docs/AUDIT.md 9.4, 9.5, 11.2) ----------
     // OpenXR poses are 3x4 column-vector, right-handed, y up, -z forward,
@@ -229,23 +95,4 @@ namespace psyvr
     // effect, the camcorder overlay; the Underworld mod's AUDIT 18.7), not a world point. False
     // for a NaN, a depth <= 0 or a near plane <= 0.
     bool is_camera_attached(float view_depth, float near_z);
-
-    // --- Hand look helpers (hand_draw.cpp; ghost and outline styles) -------
-    // Rim term pow(1 - |n.v|, 2): 0 facing the viewer, 1 at the silhouette.
-    // n is a surface normal, to_eye the vector from the surface to the eye
-    // (neither need be unit; a zero vector gives 0).
-    float hand_rim_term(const float n[3], const float to_eye[3]);
-    // ARGB: dark grey 0x404448 at `opacity` blended toward light 0xDDE6F0 at
-    // min(1, opacity * 2.5) by `rim` (0..1), alpha blended the same way.
-    uint32_t hand_ghost_colour(float rim, float opacity);
-    // p moved `distance` along the unit-length normal n.
-    void hand_hull_offset(const float p[3], const float n[3], float distance, float out[3]);
-    // Signed volume (sum of a.(b x c) / 6, about the centroid) of a triangle
-    // list over vertices of 6 floats (position then normal). Positive when
-    // the triangles are wound so the formula's normal (b-a)x(c-a) points
-    // out of the mesh. Multiplying by det3(view) gives it in view space.
-    float hand_mesh_signed_volume(const float* xyz_normal, int vertex_count,
-                                  const uint16_t* indices, int index_count);
-    // Determinant of the upper-left 3x3.
-    float mat3_determinant(const Mat4& m);
 }

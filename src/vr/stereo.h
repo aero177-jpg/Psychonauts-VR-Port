@@ -30,8 +30,6 @@ namespace psyvr
 
     // State the device wrapper forwards here as the game sets it.
     void stereo_note_constants(UINT start, const float* data, UINT count);
-    // Pixel shader constants (c1, the camera position in lit shaders).
-    void stereo_note_ps_constants(UINT start, const float* data, UINT count);
     void stereo_note_render_target(IDirect3DSurface9* rt0);
     void stereo_note_viewport(const D3DVIEWPORT9& vp);
     void stereo_note_vertex_shader(IDirect3DVertexShader9* shader);
@@ -63,13 +61,6 @@ namespace psyvr
     // the next stereo_plan_draw only.
     bool stereo_wants_vertex_box();
     void stereo_note_vertex_box(const float* box);
-
-    // This frame's full-size scene pass, as of its last world camera draw:
-    // an eye's world -> eye view and projection (the game's depth range),
-    // its viewport within the eye's half, and the target (not AddRef'd;
-    // valid this frame). False before such a draw this frame.
-    bool stereo_main_pass(int eye, Mat4* world_to_eye_view, Mat4* eye_proj,
-                          D3DVIEWPORT9* eye_vp, IDirect3DSurface9** target);
 
     // How the last draw was handled, for traces.
     const char* stereo_last_draw_kind();

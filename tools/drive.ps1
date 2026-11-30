@@ -158,8 +158,6 @@ function Click([int]$sx, [int]$sy, [double]$shotScale = (1280.0 / 960.0)) {
     [PsyDrive.M]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)
 }
 
-function Capture { Set-Content -Path "$GameDir\capture.flag" -Value 1 }
-
 # Scripted gamepad input (the mod's pad_script.txt): one "<seconds> [tokens]"
 # line per step, e.g. Pad-Script @('2 ly=1', '1', '1.5 rx=1') -Wait. -Wait
 # sleeps the script's total seconds plus 1.
@@ -309,8 +307,7 @@ function Push-Logic([int]$TimeoutSec = 20, [switch]$NoWait) {
 
 # Sends one command to the running game over the named pipe \\.\pipe\psyvr and
 # returns the reply lines (the final "." excluded). The first line is
-# `ok ...` or `error ...`. Commands: ping, status, trace n, shot name,
-# drawlog name, set section key value.
+# `ok ...` or `error ...`. The commands: tools\README.md, Psy-Cmd.
 function Psy-Cmd([string]$Command) {
     $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'psyvr', [System.IO.Pipes.PipeDirection]::InOut)
     try {

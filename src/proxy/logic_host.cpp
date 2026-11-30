@@ -51,7 +51,6 @@ namespace psyvr
         bool g_blend = false;
         IDirect3DBaseTexture9* g_tex[16] = {};
         float g_vs_c[256][4] = {};
-        float g_ps_c[224][4] = {};
 
         // Length of a vertex shader in tokens, through the end token (0x0000FFFF);
         // 0 if malformed or longer than `limit`.
@@ -231,7 +230,6 @@ namespace psyvr
             for (DWORD s = 0; s < 16; ++s)
                 replay_texture(api, s, g_tex[s]);
             api.note_constants(0, &g_vs_c[0][0], 256);
-            api.note_ps_constants(0, &g_ps_c[0][0], 224);
             api.new_frame();
             return shaders;
         }
@@ -410,16 +408,6 @@ namespace psyvr
             g_api.note_constants(start, data, count);
     }
 
-    void stereo_note_ps_constants(UINT start, const float* data, UINT count)
-    {
-        if (data && start < 224)
-            memcpy(g_ps_c[start], data,
-                   (start + count > 224 ? 224 - start : count) * 4 * sizeof(float));
-        Shared lock;
-        if (g_loaded)
-            g_api.note_ps_constants(start, data, count);
-    }
-
     void stereo_note_render_target(IDirect3DSurface9* rt0)
     {
         g_rt0 = rt0;
@@ -510,13 +498,6 @@ namespace psyvr
         Shared lock;
         if (g_loaded)
             g_api.note_vertex_box(box);
-    }
-
-    bool stereo_main_pass(int eye, Mat4* world_to_eye_view, Mat4* eye_proj,
-                          D3DVIEWPORT9* eye_vp, IDirect3DSurface9** target)
-    {
-        Shared lock;
-        return g_loaded && g_api.main_pass(eye, world_to_eye_view, eye_proj, eye_vp, target);
     }
 
     const char* stereo_last_draw_kind()

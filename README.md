@@ -1,25 +1,66 @@
 # Psychonauts VR mod
 
 A VR mod for Psychonauts (2005), Steam and non-Steam copies: stereo rendering with 6DoF head tracking,
-your VR controllers as the game's pad, and the HUD and menus on a floating screen.
+first person in Raz's body, hand gestures for his moves and powers, your VR controllers as the game's
+pad, and the HUD and menus on a floating screen.
 
-**Version:** 0.1.1. Tested with the Steam copy and the itch.io copy. If something looks wrong, it
-may come from one of the performance options (all can be switched off in the settings overlay), or
-simply from this being an old game with its own original optimisations.
+**Version:** 0.2.0 ([what's new](CHANGELOG.md)). Tested with the Steam copy and the itch.io copy. If
+something looks wrong, it may come from one of the performance options (the settings overlay's System
+tab, with advanced settings on, can switch them off), or simply from this being an old game with its
+own original optimisations.
 
 ## Features
 
-- Head-tracked stereo, with a level horizon and head look
-- Three views on the right stick click: classic chase camera, tabletop "god mode", first person
-- HUD, menus and loading screens on a floating screen; a 3D lock-on reticle
-- Cutscenes on a floating theatre screen (adjustable shape)
-- In-game settings overlay (Insert, or hold the left menu button) with a Quest 3 button guide
-- A controller pointer for the game's menus and the overlay: point and pull the trigger (the
-  game's Options pages are made for a mouse)
-- The game's own Brightness setting works in the headset
-- Jump to any world from your loaded save, keeping its progress, in the overlay's Levels
-  section (with all powers and the global items on request; autosave turns off so no save
-  is replaced)
+**Three views**, switched by holding the right stick click:
+- **Classic:** the game's chase camera, life size, with a level horizon.
+- **God mode:** a tabletop view, Raz a few centimetres tall, seen from a seat above and behind him.
+- **First person, in Raz's body:** *Hands only* (his gloves at your controllers; the default) or
+  *Full body* (you see him below you; experimental IK arms are optional). He turns to face where
+  you look.
+
+**In your hands**
+- Gestures for Raz's attacks and powers ([below](#gestures)); each can be switched off.
+- Raz's gloves at your controllers in classic and god mode too.
+- Telekinesis throws aimed with your hand; psi blasts aimed with your head.
+- Your power slots on the back of your right hand: look at it like a watch (or keep them on the HUD).
+
+**Screens and menus**
+- HUD, menus and loading screens on a floating screen; a 3D lock-on reticle.
+- A controller pointer for the game's menus (its Options pages are made for a mouse).
+- Cutscenes play on a cinema screen, still in 3D (or put the whole game on it, or turn it off).
+  Videos and loading screens always play on it.
+- The game's own Brightness setting works in the headset.
+
+**Settings overlay** (Insert, or hold the left menu button)
+- Tabs: View, First person, Gestures, God mode, HUD, Controls (with a Quest 3 button guide) and
+  System. Fine tuning is hidden until you turn on *Show advanced settings*.
+- **Level select** (System tab): jump to a world from your loaded save, keeping its progress,
+  and add all powers or the global items. **Back up your saves first** (copy the `profiles`
+  folder in the game folder). The game stops autosaving until you restart, so your saves change
+  only if you save; a save made afterwards keeps the changes for good.
+
+## Gestures
+
+They work in all three views during gameplay (not in menus, cutscenes on the cinema screen, or with
+the settings overlay open). Tapping the headset works at any time. Powers work once Raz has learned
+them, whether or not they are on a button.
+
+| Do this | Raz |
+|---|---|
+| Swat a hand inward, across you (right or left) | Melee attack |
+| Push both hands forward | Two-hand push |
+| Push both hands down, mid double jump | Ground pound |
+| Push both hands down, on the ground | Gets on the Levitation ball (again to get off) |
+| Raise your right hand above your head, in the air | Floats down |
+| Tap the side of your headset with your left hand | Talk / interact (Y) |
+| Locked on, hold your right hand at your headset for half a second | Clairvoyance (again to stop) |
+| Locked on, hold your left arm out in front of you | Firestarting, while your arm is out |
+| Holding something with telekinesis, move your right hand | Aims the throw: further out = further |
+| Fire a psi blast with no target | It goes where you look |
+
+The Gestures tab has Low / Medium / High sensitivity for swats and pushes and reach settings for
+fire and telekinesis. The psi blast follows your head wherever horizon lock is on, and always in
+god mode.
 
 ## Quick start
 
@@ -46,8 +87,9 @@ The zip includes [Astralathe](https://gitlab.com/scrunguscrungus/astralathe) 2.1
 scrunguscrungus, unmodified (GPL-3.0-or-later; its licence and source link are in the zip's
 `Licences` folder, and its source archive is attached to the release). The VR mod relies on its
 engine fixes: without it, videos fill the view instead of playing on the theatre screen, screen
-effects such as glow are misplaced, and menus are stretched. The installer leaves an Astralathe you
-already have alone, and the mod hides Astralathe's console window once the game is up.
+effects such as glow are misplaced, and menus are stretched. Some gestures also need it. The
+installer keeps an Astralathe you already have (it only switches on the fixes the mod needs), and
+the mod hides Astralathe's console window once the game is up.
 
 ## HD texture packs (optional)
 
@@ -59,8 +101,8 @@ Astralathe needs; the steps are in `READ ME FIRST.txt` under *HD texture packs*.
 - A pack this size (about 10 GB unpacked) leaves the 32-bit game little spare memory. If it crashes
   after a while, lower `resolution_scale` or MSAA.
 - Some effects are recognised by texture size, which packs change. `texture_pack_compat` (on by
-  default, in the overlay's Performance section) allows for that; turn it off if a pack makes
-  something look wrong.
+  default; *Texture pack support* on the overlay's System tab, advanced) allows for that; turn it
+  off if a pack makes something look wrong.
 
 ## Settings worth knowing
 
@@ -70,12 +112,22 @@ Astralathe needs; the steps are in `READ ME FIRST.txt` under *HD texture packs*.
 | `[graphics] msaa` | `2` | `4` is sharper and slower, `0` is off. |
 | `[graphics] fast_fades` | `0` | `1` = cheaper fading of distant things. |
 | `[vr] cull_fov_degrees` | `99` | How wide the game draws. Raise it if things pop out at the edges. |
+| `[vr] horizon_lock` | `auto` | Keeps the horizon level; `off`, `auto` or `on`. |
 | `[camera] chase_radius_scale` | `0.756` | Camera distance behind Raz. |
+| `[body] arms` | `1` | First person: `1` Hands only, `0` Full body, `2` Full body with IK arms. |
+| `[hud] power_slots` | `2` | Power slots on the HUD (`0`), left (`1`) or right hand (`2`). |
 | `[theatre] mode` | `1` | `0` off, `1` cutscenes on a screen, `2` always. |
 | `[god] raz_height_cm` | `15` | How tall Raz looks in god mode. |
 
 Most settings apply live: edit `psyvr.ini`, then create an empty file named `reload.flag` in the
 game folder. The overlay changes the same settings while you play.
+
+## Performance
+
+Psychonauts is heavily CPU-dependent: on an older processor it may not keep up with the headset
+whatever the graphics settings. Resolution scale and MSAA (System tab), and the advanced *Fast
+fades* and *Skip full-screen effects*, mostly save graphics-card time. *Detail culling* (advanced)
+gives the CPU a little less to draw.
 
 ## Caveats
 
@@ -90,7 +142,9 @@ game folder. The overlay changes the same settings while you play.
 - **It changes `DisplaySettings.ini`** (the game's resolution is set to the headset's); your copy is
   restored on uninstall. Do not change the resolution while the game runs.
 - **Astralathe is required** and installed with the mod (see above).
-- Less tested: god mode (the seat can pass through walls), the theatre's window style, the lock-on
+- Tuned on one headset (Quest 3) and one set of Touch controllers.
+- Less tested: the gestures with other people's arms and habits (use the sensitivity and reach
+  settings), god mode (the seat can pass through walls), the theatre's window style, the lock-on
   reticle.
 
 ## For developers

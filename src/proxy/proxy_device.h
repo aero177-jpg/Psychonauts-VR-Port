@@ -2,9 +2,10 @@
 // IDirect3DDevice9 wrapper.
 //
 // Forked from the Legend VR mod, itself forked from TRAWindowed (MIT,
-// (c) 2018 chreden). A full wrapper rather than vtable patching: Underworld's
-// device vtable is rewritten by d3d9 after creation and Steam's overlay hooks
-// Present, and in-place patching broke on both (the Underworld mod's docs/AUDIT.md 9.2).
+// (c) 2018 chreden). A full wrapper rather than vtable patching, as in the
+// Underworld mod: there d3d9 rewrote the device vtable after creation and
+// Steam's overlay hooked Present, and in-place patching broke on both (its
+// docs/AUDIT.md 9.2).
 //
 // Almost every method is a plain forward. The ones that are not are declared
 // first and live in proxy_device.cpp.
@@ -77,8 +78,8 @@ namespace psyvr
                 _snprintf_s(out, n, _TRUNCATE, "%p", (void*)s);
         }
 
-        // Called once per frame from whichever Present the game uses (the
-        // swap chain's, for Underworld).
+        // Called once per frame, from ProxySwapChain::Present (the device's
+        // Present goes through the implicit swap chain's wrapper too).
         void frame_boundary();
 
         /*** IUnknown ***/
@@ -246,7 +247,7 @@ namespace psyvr
         STDMETHOD(CreatePixelShader)(THIS_ CONST DWORD* pFunction, IDirect3DPixelShader9** ppShader);
         STDMETHOD(SetPixelShader)(THIS_ IDirect3DPixelShader9* pShader) { g_dls.ps = pShader; trace("ps %p", (void*)pShader); return _device->SetPixelShader(pShader); }
         STDMETHOD(GetPixelShader)(THIS_ IDirect3DPixelShader9** ppShader) { return _device->GetPixelShader(ppShader); }
-        STDMETHOD(SetPixelShaderConstantF)(THIS_ UINT StartRegister, CONST float* pConstantData, UINT Vector4fCount) { stereo_note_ps_constants(StartRegister, pConstantData, Vector4fCount); if (drawlog_active()) drawlog_note_psc(StartRegister, pConstantData, Vector4fCount, _ReturnAddress()); if (trace_active() && pConstantData) trace("psc c%u x%u [%g %g %g %g]", StartRegister, Vector4fCount, pConstantData[0], pConstantData[1], pConstantData[2], pConstantData[3]); return _device->SetPixelShaderConstantF(StartRegister, pConstantData, Vector4fCount); }
+        STDMETHOD(SetPixelShaderConstantF)(THIS_ UINT StartRegister, CONST float* pConstantData, UINT Vector4fCount) { if (drawlog_active()) drawlog_note_psc(StartRegister, pConstantData, Vector4fCount, _ReturnAddress()); if (trace_active() && pConstantData) trace("psc c%u x%u [%g %g %g %g]", StartRegister, Vector4fCount, pConstantData[0], pConstantData[1], pConstantData[2], pConstantData[3]); return _device->SetPixelShaderConstantF(StartRegister, pConstantData, Vector4fCount); }
         STDMETHOD(GetPixelShaderConstantF)(THIS_ UINT StartRegister, float* pConstantData, UINT Vector4fCount) { return _device->GetPixelShaderConstantF(StartRegister, pConstantData, Vector4fCount); }
         STDMETHOD(SetPixelShaderConstantI)(THIS_ UINT StartRegister, CONST int* pConstantData, UINT Vector4iCount) { return _device->SetPixelShaderConstantI(StartRegister, pConstantData, Vector4iCount); }
         STDMETHOD(GetPixelShaderConstantI)(THIS_ UINT StartRegister, int* pConstantData, UINT Vector4iCount) { return _device->GetPixelShaderConstantI(StartRegister, pConstantData, Vector4iCount); }

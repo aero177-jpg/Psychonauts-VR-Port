@@ -2,6 +2,59 @@
 
 Newest first. See docs/shaders.md for the shader register layout.
 
+## 2026-11-30 (release prep) — cheats and saves, checked; more defaults
+
+- **What saves on its own.** The save function `FUN_0054E610` has five callers: the level-load
+  autosave (0x500D78, slot 0), the save menu (0x67632E, row + 1), a menu object's deferred save of
+  the chosen slot (0x61F823), and two with write = 0 (0x553B94, 0x553C9C: nothing written). So the
+  level load is the only write the player does not ask for.
+- **All powers is permanent in a save.** `bUsedAllPowersCheat` is read only by `LevelScript.lua`
+  (3278 unpacked scripts scanned; the other mention is `debug/state.lua`, which sets it): it turns
+  every power back on at each load. Nothing clears it.
+- **Fix:** only a level jump turned the autosave off, so after All powers or Global items alone the
+  next level load autosaved them into slot 0. All three now turn it off first. Not exercised in
+  game (the patch is the one the jump uses). Both buttons are no longer behind advanced settings.
+- Saves are in `<game>\profiles` (with `steam_autocloud.vdf`).
+- **CPU note.** In the 2026-11-16 headset log, moving cost 7 to 16 ms of game CPU time a frame
+  (90 Hz allows 11.1). `fast_fades` and `skip_fullscreen_passes` cut fill (GPU); `fast_fades` draws
+  each fading object a second time. Only `detail_culling = 1` gives the CPU less to draw (about 7 %
+  fewer draws at `god_trees_live`, no measured fps change in the simulator).
+- Defaults: push 3.5 m/s (Medium; Low 5.0, High 2.5), eye forward 16, gloves in other views 0.48.
+  Theatre mode is now three buttons under a View tab title, and its default is back to
+  cutscenes (`mode = 1`, as in 0.1.1).
+
+## 2026-11-30 (release prep) — 0.2.0 defaults, cleanup and fixes
+
+- New defaults (the values tuned in the headset): first person Hands only (`[body]` is that
+  preset), `[theatre] mode = 0`, HUD 1.23 m / 81 deg, power slots on the right hand, swat 2.4 and
+  push 5.0 m/s (the Medium presets; Low/High 3.2/1.8 and 6.0/3.5), tap distance 0.20 m,
+  clairvoyance hold 0.5 s, gloves in other views 0.62. No `settings_changes.h` entry: these are
+  taste, so a player who keeps `psyvr.ini` keeps their values.
+- Unmodded mode (`PSYVR_DISABLE`, `psyvr_off.flag`) returned before rewriting the Astralathe
+  script, so the last VR start's `Dart_hooks.lua` stayed on (`PSYVR_ENABLED = 1`: camera shake
+  off, cull field of view applied to the flat game). It is now written switched off.
+- `camera_shake`, `resolution_scale` and `msaa` had no live reload, so their overlay controls
+  snapped back. Camera shake is now live; the other two are shown from `config_saved()` (the
+  file, restart pending).
+- The package now carries the dxbc-spirv and libdisplay-info licences.
+
+## 2026-11-30 (release prep) — the settings overlay in tabs
+
+After the Tomb Raider: Underworld and Legend mods: tabs View, First person, Gestures, God mode, HUD,
+Controls, System; each page scrolls on its own. `[overlay] show_advanced` (System tab, default 0)
+adds the fine tuning under each tab. Descriptions go in a bar at the bottom instead of tooltips,
+which covered the controls under a laser. Preset buttons are as wide as a slider. Left to
+`psyvr.ini` only: `[god] steer_camera`, `aim_with_head`, `[camera] first_person_stays` (only the
+game's own first-person look, which the menu no longer selects), and the live gesture and
+telekinesis readouts. Checked in the simulator at the main menu: every tab, normal and advanced;
+preset and checkbox clicks by scripted pointer save; a pointer sweep of every tab found no ImGui
+id clashes.
+
+Gestures and telekinesis hand aim work in every view in gameplay (`gestures_allowed`: VR, no
+overlay, theatre or start menu); the psi blast aimed by the head needs a seat (god mode, level
+seat, body view). `[vr] world_scale` is the base for every view: god mode and first person
+multiply on top of it.
+
 ## 2026-10-21 (later) — gameplay in stereo
 
 **Astralathe 2.1.1 installed** (loads through dsound.dll, coexists with our

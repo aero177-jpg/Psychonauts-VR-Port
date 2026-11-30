@@ -29,15 +29,14 @@ namespace psyvr
         unsigned g_rt_scale_now = 1;
 
         // The water's reflection targets: 4 times the game's (2048 x 2048,
-        // about 40 MB; was [vr] water_reflection_scale, its default).
+        // about 40 MB).
         unsigned rt_scale_factor()
         {
             return stereo_active() ? 4u : 1u;
         }
 
         // The glow's last target: the half-size glow target's width (half
-        // the back buffer) over 320, rounded up, at most 8 (was [vr]
-        // glow_detail's automatic default).
+        // the back buffer) over 320, rounded up, at most 8.
         unsigned glow_scale_factor(UINT back_width)
         {
             if (!stereo_active() || !back_width)
@@ -708,9 +707,6 @@ namespace psyvr
         return hr;
     }
 
-    // The engine's matrix flush (FUN_00526A20) writes c0..c15 here as
-    // [World x ViewProj, World, View, ViewProj]; see the Underworld mod's docs/AUDIT.md 9.4.
-    // Stereo substitutes per eye at this point in phase 2.
     // The logic may create a shader patched (stereo.h,
     // stereo_patch_vertex_shader: water's reflection coordinates); the rest
     // as the game gave them.
@@ -749,33 +745,12 @@ namespace psyvr
         stereo_note_constants(StartRegister, pConstantData, Vector4fCount);
         if (drawlog_active())
             drawlog_note_vsc(StartRegister, pConstantData, Vector4fCount, _ReturnAddress());
-        // TEMPORARY (first-person research): who uploads Lara's skin palette
-        // (c85, 42 bones x 4 rows), and from where.
-        if (StartRegister == 85 && Vector4fCount >= 160 && pConstantData)
-        {
-            static unsigned told = 0;
-            if (told < 4)
-            {
-                ++told;
-                void* frames[16] = {};
-                const USHORT n = RtlCaptureStackBackTrace(0, 16, frames, nullptr);
-                char line[512];
-                int len = snprintf(line, sizeof(line), "research: palette x%u from %p; stack",
-                                   Vector4fCount, (const void*)pConstantData);
-                for (USHORT i = 0; i < n && len < (int)sizeof(line) - 12; ++i)
-                    len += snprintf(line + len, sizeof(line) - len, " %p", frames[i]);
-                log("%s", line);
-            }
-        }
         if (trace_active() && pConstantData)
         {
-            trace("vsc c%u x%u [%g %g %g %g]%s", StartRegister, Vector4fCount, pConstantData[0],
-                  pConstantData[1], pConstantData[2], pConstantData[3],
-                  StartRegister == 8 ? " (pass camera)" : "");
-            // The rest of a matrix upload (c16 ScreenMatrix and the like).
-            // The skin palette (c85..) prints in full: bone matrices are measured from it.
-            const UINT rows = StartRegister == 85 ? Vector4fCount : 8;
-            for (UINT i = 1; i < Vector4fCount && i < rows; ++i)
+            trace("vsc c%u x%u [%g %g %g %g]", StartRegister, Vector4fCount, pConstantData[0],
+                  pConstantData[1], pConstantData[2], pConstantData[3]);
+            // The rest of a matrix upload, up to eight registers.
+            for (UINT i = 1; i < Vector4fCount && i < 8; ++i)
                 trace("    c%u [%g %g %g %g]", StartRegister + i, pConstantData[i * 4],
                       pConstantData[i * 4 + 1], pConstantData[i * 4 + 2], pConstantData[i * 4 + 3]);
         }

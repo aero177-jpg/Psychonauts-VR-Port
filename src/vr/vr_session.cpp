@@ -14,7 +14,6 @@ namespace psyvr
         bool g_ready = false;
         unsigned g_eye_w = 0, g_eye_h = 0;
 
-        bool g_have_frame = false;
         XrEyeView g_eyes[2]{};
         bool g_eyes_valid = false;
         Mat34 g_head{};
@@ -213,12 +212,6 @@ namespace psyvr
                 vr_recenter();
             }
         }
-        g_have_frame = g_eyes_valid;
-    }
-
-    bool vr_have_frame()
-    {
-        return g_have_frame;
     }
 
     void vr_recenter()
@@ -244,7 +237,7 @@ namespace psyvr
         float g_scale_factor = 1.0f;
 
         // vr_math.h: game_from_xr_pose, at the configured world scale times
-        // the view's factor (board: the world made larger than life).
+        // the view's factor (vr_set_scale_factor).
         Mat4 to_game(const Mat34& p)
         {
             return game_from_xr_pose(p.m, config().world_scale * g_scale_factor);
@@ -293,43 +286,6 @@ namespace psyvr
                               origin.m[i][1] * s.offset_m[1] + origin.m[i][2] * s.offset_m[2];
             return rot;
         }
-
-        // [debug] head_yaw_test: a fixed extra yaw on the head, so the head
-        // path can be checked against a runtime whose head never moves.
-        // [debug] head_sway_test: a sideways position sway of the head (cm,
-        // along the head's own right axis), once every two seconds.
-        // Then the head script, if one is on.
-        Mat34 debug_yaw(const Mat34& tracked)
-        {
-            const Mat34 pose = apply_head_script(tracked);
-            Mat34 head = pose;
-            if (config().debug_head_sway != 0.0f)
-            {
-                const float t = (float)(GetTickCount64() % 2000) * 0.001f;
-                const float d = config().debug_head_sway * 0.01f *
-                                sinf(6.283185f * 0.5f * t);
-                for (int i = 0; i < 3; ++i)
-                    head.m[i][3] += d * pose.m[i][0];
-            }
-            float deg = config().debug_head_yaw;
-            if (config().debug_head_wobble != 0.0f)
-                deg += config().debug_head_wobble *
-                       sinf((float)(GetTickCount64() % 1000) * 0.006283185f);
-            if (deg == 0.0f)
-                return head;
-            const float a = deg * 0.01745329f, c = cosf(a), s = sinf(a);
-            Mat34 y{};
-            y.m[0][0] = c;  y.m[0][2] = s;
-            y.m[1][1] = 1.0f;
-            y.m[2][0] = -s; y.m[2][2] = c;
-            for (int i = 0; i < 3; ++i)
-                y.m[i][3] = head.m[i][3];
-            Mat34 r = head;
-            for (int i = 0; i < 3; ++i)
-                r.m[i][3] = 0.0f;
-            Mat34 out = compose(y, r);
-            return out;
-        }
     }
 
     bool vr_head_to_game_view(Mat4* out)
@@ -341,7 +297,7 @@ namespace psyvr
             *out = Mat4::identity();
             return false;
         }
-        *out = to_game(compose(origin_inverse(), debug_yaw(g_head)));
+        *out = to_game(compose(origin_inverse(), apply_head_script(g_head)));
         return true;
     }
 
@@ -355,11 +311,6 @@ namespace psyvr
         g_head_script = script;
     }
 
-    HeadScript vr_head_script()
-    {
-        return g_head_script;
-    }
-
     void vr_set_hand_script(int hand, const HeadScript& script)
     {
         if (hand >= 0 && hand <= 1)
@@ -370,7 +321,7 @@ namespace psyvr
     {
         if (!out || !g_head_valid || !g_have_origin)
             return false;
-        *out = game_from_xr_pose(compose(origin_inverse(), debug_yaw(g_head)).m, 1.0f);
+        *out = game_from_xr_pose(compose(origin_inverse(), apply_head_script(g_head)).m, 1.0f);
         return true;
     }
 
@@ -394,18 +345,9 @@ namespace psyvr
             }
             if (!g_hand_valid[hand])
                 return false;
-            *out = compose(origin_inverse(), debug_yaw(g_hand[hand]));
+            *out = compose(origin_inverse(), apply_head_script(g_hand[hand]));
             return true;
         }
-    }
-
-    bool vr_hand_to_game_view(int hand, Mat4* out)
-    {
-        Mat34 p;
-        if (!out || !hand_pose_in_origin(hand, &p))
-            return false;
-        *out = to_game(p);
-        return true;
     }
 
     bool vr_hand_in_room_metres(int hand, Mat4* out)
@@ -423,7 +365,7 @@ namespace psyvr
             return false;
         if (!g_aim_valid[hand])
             return vr_hand_in_room_metres(hand, out);
-        *out = game_from_xr_pose(compose(origin_inverse(), debug_yaw(g_aim[hand])).m, 1.0f);
+        *out = game_from_xr_pose(compose(origin_inverse(), apply_head_script(g_aim[hand])).m, 1.0f);
         return true;
     }
 

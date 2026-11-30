@@ -56,10 +56,7 @@ Other view-dependent constants:
   which the replacement pixel shaders (src/vr/shaders/water_ps.hlsl) divide
   per pixel.
 
-Horizon lock needs the camera's view (to remove pitch/roll), which the shader
-doesn't expose; that comes from the engine camera (Lua `GetCameraOrientation`
-or native camera struct) later.
-
-Open: how the game builds `P_game` (FOV units: plan doc suggests degrees,
-chase default 110). Capture it per frame from a draw whose world is identity,
-or from the engine.
+`P_game`'s scales are recovered each frame from the draws' own WVPs
+(`psy_stereo_math.h`; the log's "stereo: game projection" lines). Horizon lock
+does not come from the shaders: it reads and writes the game's camera
+(`game_psy.cpp`, `god_frame.cpp`).

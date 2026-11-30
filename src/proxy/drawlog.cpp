@@ -224,35 +224,6 @@ namespace psyvr
         std::unordered_map<const void*, Decl> g_decls;
         std::unordered_map<const void*, bool> g_dynamic;    // vertex buffer -> D3DUSAGE_DYNAMIC
         DrawLogResult g_result;
-        bool g_dump_vertices = false;       // drawlog_dump_vertices: the next draw's range
-        std::unordered_set<std::string> g_dumped_ranges;    // "vb:at:bytes" this frame
-
-        // Stream 0's vertices [first, first + n) to psyvr_shots\<name>_vb_<vb>_<at>.bin
-        // (raw, the draw's stride); "" if the buffer would not lock.
-        std::string dump_vertex_range(IDirect3DVertexBuffer9* vb, UINT at, UINT bytes)
-        {
-            char key[64];
-            snprintf(key, sizeof(key), "%p_%u_%u", (void*)vb, at, bytes);
-            if (g_dumped_ranges.count(key))
-                return key;
-            void* data = nullptr;
-            if (FAILED(vb->Lock(at, bytes, &data, D3DLOCK_READONLY)) || !data)
-                return "";
-            wchar_t path[MAX_PATH];
-            swprintf_s(path, L"%spsyvr_shots\\%S_vb_%S.bin", exe_dir(), g_name.c_str(), key);
-            bool ok = false;
-            FILE* f = _wfopen(path, L"wb");
-            if (f)
-            {
-                ok = fwrite(data, 1, bytes, f) == bytes;
-                fclose(f);
-            }
-            vb->Unlock();
-            if (!ok)
-                return "";
-            g_dumped_ranges.insert(key);
-            return key;
-        }
 
         void drop_caches()
         {
@@ -501,8 +472,6 @@ namespace psyvr
             g_buf.clear();
             g_draws = 0;
             g_dropped = 0;
-            g_dumped_ranges.clear();
-            g_dump_vertices = false;
             g_vsc.clear();
             g_psc.clear();
             drop_caches();
@@ -534,16 +503,6 @@ namespace psyvr
     {
         if (g_drawlog_active)
             g_buf.append(text, len);
-    }
-
-    unsigned drawlog_serial()
-    {
-        return g_serial;
-    }
-
-    void drawlog_dump_vertices(bool on)
-    {
-        g_dump_vertices = on;
     }
 
     void drawlog_draw(IDirect3DDevice9* dev, const DrawCall& c, void* caller, const char* kind)
@@ -667,15 +626,6 @@ namespace psyvr
             else
                 r += "\"stride\":0,\"offset\":0,\"vb\":null,\"dynamic\":false";
             r += '}';
-            if (g_dump_vertices && s.vb0 && s.vb0_stride)
-            {
-                UINT n = c.num_vertices;
-                const std::string key = n ? dump_vertex_range(s.vb0, s.vb0_offset + c.up_first_vertex * s.vb0_stride,
-                                                              n * s.vb0_stride) : std::string();
-                add(r, ",\"vdump\":{\"first\":%u,\"n\":%u,\"file\":\"%s\"}", c.up_first_vertex, n,
-                    key.c_str());
-                g_dump_vertices = false;        // the skin probe re-arms it before each skinned draw
-            }
             if (vb_first_n)
             {
                 r += ",\"vb_first\":";

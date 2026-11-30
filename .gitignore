@@ -14,6 +14,10 @@
 # Local test artefacts
 psyvr_shots/
 psyvr.log
+psyvr.test.ini
+astralathe.log
+__pycache__/
+.vs/
 
 # Local only, never published: assistant notes and machine-specific tools
 CLAUDE.md

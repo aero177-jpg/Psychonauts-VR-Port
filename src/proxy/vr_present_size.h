@@ -2,8 +2,9 @@
 // Back buffer sizing in VR, shared by CreateDevice and Reset.
 //
 // The device is created at the headset's eye size, twice as wide for side by
-// side stereo. Underworld sizes its own targets from the real back buffer,
-// so nothing else needs to grow (stereo.h).
+// side stereo. The game is told that screen size (game_sync_display_settings,
+// game_psy.h) and sizes its scene targets from it, so nothing else needs to
+// grow (stereo.h).
 
 #include "../vr/stereo.h"
 #include "../vr/vr_session.h"

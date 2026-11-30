@@ -2,9 +2,10 @@
 // The headset: OpenXR instance bring-up, the poses of the frame being drawn,
 // recentring, and turning those into transforms in the game's view space.
 //
-// Conventions (the Underworld mod's docs/AUDIT.md 9.4-9.5): Underworld's matrices are row-vector,
-// row-major, D3D left-handed view space (x right, y up, z forward). OpenXR is
-// right-handed with -z forward, so poses are mirrored in z on the way in.
+// Conventions (from the Underworld mod, its docs/AUDIT.md 9.4-9.5): game view
+// space here is row-vector, row-major, D3D left-handed (x right, y up, z
+// forward). OpenXR is right-handed with -z forward, so poses are mirrored in
+// z on the way in.
 
 #include "vr_math.h"
 #include "xr_runtime.h"
@@ -21,15 +22,15 @@ namespace psyvr
 
     // The frame the next game frame will be drawn for (from xrWaitFrame).
     void vr_set_frame(const XrFrame& frame);
-    bool vr_have_frame();
 
     // The current head yaw and position become "straight ahead". Also done
     // automatically on the first valid pose.
     void vr_recenter();
-    // How many times larger than life the world is shown: head movement and
+    // How many times smaller than life the world is shown: head movement and
     // the eyes' separation in game units are multiplied by it ([vr]
-    // world_scale x factor units per metre). 1 normally; the board view
-    // (camera_rig.h) sets more, gliding with a view switch.
+    // world_scale x factor units per metre). 1 normally; a seat that shows
+    // the world small (god mode, first person in Raz's body) sets more,
+    // gliding with a view switch.
     void vr_set_scale_factor(float factor);
 
     // Goes up by one at every recentre.
@@ -48,7 +49,6 @@ namespace psyvr
         float yaw_deg = 0.0f, pitch_deg = 0.0f, roll_deg = 0.0f;
     };
     void vr_set_head_script(const HeadScript& script);
-    HeadScript vr_head_script();
 
     // A scripted controller grip pose (the pipe's `hand`, for testing without
     // controllers): relative to the recentred origin, OpenXR axes (x right,
@@ -64,13 +64,9 @@ namespace psyvr
     // units: the head's pose relative to the recentred origin.
     bool vr_head_to_game_view(Mat4* out);
 
-    // A controller's grip pose in the same space as vr_head_to_game_view
-    // (hand 0 left, 1 right), so the camera's head composition places it in
-    // the world the same way. False while it is not tracked.
-    bool vr_hand_to_game_view(int hand, Mat4* out);
-
-    // The same grip pose in room metres (like vr_head_in_room_metres; hand
-    // scripts included), for the theatre's god hands.
+    // A controller's grip pose (hand 0 left, 1 right) in room metres (like
+    // vr_head_in_room_metres; hand scripts included). False while it is not
+    // tracked.
     bool vr_hand_in_room_metres(int hand, Mat4* out);
 
     // The controller's aim pose in room metres (where it points: +z of the

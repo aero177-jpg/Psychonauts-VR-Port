@@ -114,9 +114,9 @@ namespace psyvr
     // reach along the head's forward, its pitch held within +-max_pitch
     // (radians) so the game's look-at never points straight up or down.
     // head_up_room (may be null) steadies the heading when the forward is
-    // near vertical (as steady_yaw_of: its horizontal part, weighted by the
-    // forward's vertical part squared), so looking at the feet does not
-    // swing the heading with small head turns.
+    // near vertical (the up vector's horizontal part is blended in, weighted
+    // by the forward's vertical part squared), so looking at the feet does
+    // not swing the heading with small head turns.
     void god_head_aim(const float seat_pos[3], const float seat_rot[3][3], const float head_forward_room[3],
                       const float head_up_room[3], const float head_pos_room[3], float units_per_metre,
                       float max_pitch, float reach, float eye[3], float target[3]);

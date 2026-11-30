@@ -69,9 +69,10 @@ namespace psyvr
         // Set at the open edge: the frame after gives the controllers a
         // visible, focused first item to start from.
         bool g_just_opened = false;
-        // A section header to open at the next frame (control pipe
-        // `overlay open <section>`); "" = none.
-        char g_open_section[48] = "";
+        // A tab, and optionally a header in it, to show at the next frame
+        // (control pipe `overlay open <tab>[/<header>]`); "" = none.
+        char g_open_tab[48] = "";
+        char g_open_header[48] = "";
         // The pointer on the panel last frame (feed_pointer).
         bool g_pointer_on = false;
         bool g_pointer_down = false;
@@ -224,6 +225,9 @@ namespace psyvr
             if (!font[0] || !io.Fonts->AddFontFromFileTTF(font, 18.0f))
                 io.Fonts->AddFontDefault();
             ImGui::StyleColorsDark();
+            // Bigger targets for a hand-held ray (as the Underworld mod).
+            ImGui::GetStyle().FramePadding = ImVec2(8.0f, 5.0f);
+            ImGui::GetStyle().ItemSpacing = ImVec2(8.0f, 6.0f);
 
             if (!ImGui_ImplWin32_Init(hwnd) || !ImGui_ImplDX9_Init(device))
             {
@@ -497,23 +501,27 @@ namespace psyvr
             log("overlay: saved [%ls] %ls = %ls", section, key, text);
         }
 
+        // The hovered or focused control's description, shown in the bar at
+        // the bottom of the window (a tooltip under a laser would cover the
+        // controls next to it; as the Underworld mod). Keep each to about
+        // two lines there.
+        const char* g_help_text = nullptr;
+        float g_footer_height = 0.0f;
+
+        // [overlay] show_advanced, set at the top of build_ui. Off: only the
+        // settings a player who just wants to play would touch; the hidden
+        // ones keep their values.
+        bool g_adv = false;
+
         void help(const char* text)
         {
-            if (!text || !ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
-                return;
-            // Wrapped to about two lines (user 2026-11-25: a long one ran off
-            // the window), never wider than the screen allows.
-            const float full = ImGui::CalcTextSize(text).x;
-            const float screen = ImGui::GetIO().DisplaySize.x;
-            const float pad = ImGui::GetStyle().WindowPadding.x * 2.0f;
-            float wrap = full * 0.5f + ImGui::GetFontSize() * 2.0f;
-            wrap = fmaxf(wrap, ImGui::GetFontSize() * 12.0f);
-            wrap = fminf(wrap, fmaxf(screen - pad - 8.0f, ImGui::GetFontSize() * 8.0f));
-            ImGui::BeginTooltip();
-            ImGui::PushTextWrapPos(wrap);
-            ImGui::TextUnformatted(text);
-            ImGui::PopTextWrapPos();
-            ImGui::EndTooltip();
+            if (text && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                g_help_text = text;
+        }
+
+        void warn_restart()
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Restart the game to apply this.");
         }
 
         // `min_nonzero` is for the settings where 0 means off and anything
@@ -550,31 +558,6 @@ namespace psyvr
             help(tip);
         }
 
-        // Whole-number setting. As slider(): while dragged the slider keeps its
-        // own value (re-reading the loaded one each frame snapped it back, so
-        // it never moved: "stuck at 4", user 2026-11-16).
-        // `zero_text`: what 0 shows as (e.g. "auto"), if it means something.
-        void slider_int(const char* label, int current, int low, int high, const char* format,
-                        const wchar_t* section, const wchar_t* key, const char* tip,
-                        const char* zero_text = nullptr)
-        {
-            ImGuiStorage* store = ImGui::GetStateStorage();
-            const ImGuiID id = ImGui::GetID(label);
-            int v = ImGui::GetCurrentContext()->ActiveId == id ? store->GetInt(id, current) : current;
-            const char* shown = v == 0 && zero_text ? zero_text : format;
-            const bool changed = ImGui::SliderInt(label, &v, low, high, shown, ImGuiSliderFlags_AlwaysClamp);
-            const bool done = ImGui::IsItemDeactivatedAfterEdit();
-            store->SetInt(id, v);
-            if ((changed || done) && v != current && write_due(done))
-            {
-                wchar_t text[16];
-                swprintf_s(text, L"%d", v);
-                config_save_setting(section, key, text);
-                log("overlay: saved [%ls] %ls = %d", section, key, v);
-            }
-            help(tip);
-        }
-
         void toggle(const char* label, bool current, const wchar_t* section,
                     const wchar_t* key, const char* tip)
         {
@@ -602,15 +585,31 @@ namespace psyvr
             help(tip);
         }
 
+        // The lit (chosen) button's colour.
+        bool lit_button(const char* label, bool lit, float width)
+        {
+            if (lit)
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.55f, 0.25f, 1.0f));
+            const bool pressed = ImGui::Button(label, ImVec2(width, 0.0f));
+            if (lit)
+                ImGui::PopStyleColor();
+            return pressed;
+        }
+
+        // The width of each of n buttons in a row as wide as a slider.
+        float row_button_width(int n)
+        {
+            return (ImGui::CalcItemWidth() - ImGui::GetStyle().ItemInnerSpacing.x * (n - 1)) / n;
+        }
+
         // A setting picked from named presets (one key, or two for a range):
-        // "Label:  [Low] [Medium] [High]", the one in use lit (as the
-        // first-person preset buttons). The ini still takes any value; one
-        // that matches no preset lights none and the label says "custom".
+        // "[Low][Medium][High] Label", laid out like a slider, the one in use
+        // lit. The ini still takes any value; one that matches no preset lights
+        // none and the label says "custom".
         struct FloatPreset
         {
             const char* name;
             float a, b;
-            const char* values;     // shown in the button's tooltip
         };
 
         void preset_choice(const char* label, float cur_a, float cur_b, const FloatPreset* p, int n,
@@ -621,34 +620,24 @@ namespace psyvr
                 if (fabsf(cur_a - p[i].a) < 0.005f && (!key_b || fabsf(cur_b - p[i].b) < 0.005f))
                     sel = i;
             ImGui::PushID(label);
-            ImGui::AlignTextToFramePadding();
-            if (sel >= 0)
-                ImGui::Text("%s:", label);
-            else
-                ImGui::Text("%s (custom):", label);
-            help(tip);
-            const float label_w = 170.0f;
-            ImGui::SameLine(label_w);
-            const float spacing = ImGui::GetStyle().ItemSpacing.x;
-            const float w = (ImGui::GetContentRegionAvail().x - spacing * (n - 1)) / n;
+            const float w = row_button_width(n);
+            const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
             for (int i = 0; i < n; ++i)
             {
                 if (i)
-                    ImGui::SameLine();
-                const bool lit = i == sel;
-                if (lit)
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.55f, 0.25f, 1.0f));
-                if (ImGui::Button(p[i].name, ImVec2(w > 40.0f ? w : 40.0f, 0.0f)) && !lit)
+                    ImGui::SameLine(0.0f, spacing);
+                if (lit_button(p[i].name, i == sel, w) && i != sel)
                 {
                     save_float(section, key_a, p[i].a);
                     if (key_b)
                         save_float(section, key_b, p[i].b);
                 }
-                if (lit)
-                    ImGui::PopStyleColor();
-                if (p[i].values && ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", p[i].values);
+                help(tip);
             }
+            ImGui::SameLine(0.0f, spacing);
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text(sel >= 0 ? "%s" : "%s (custom)", label);
+            help(tip);
             ImGui::PopID();
         }
 
@@ -722,9 +711,8 @@ namespace psyvr
             char t[200];
             if (src != SrcNone && src == m.dpad_modifier)
                 part("D-pad: click, slide",
-                     "Click, then slide the stick: the D-pad (left = the item wheel, "
-                     "up / down = camera zoom). Raz stays still meanwhile, and the "
-                     "pause button presses Back.");
+                     "Click, then slide the stick: D-pad (left = item wheel, up / down = "
+                     "zoom). Pause then presses Back.");
             if (src != SrcNone && src == m.start)
             {
                 if (c.overlay_vr_open_hold > 0.0f)
@@ -946,23 +934,17 @@ namespace psyvr
             ImGui::Dummy(ImVec2(width, height));
         }
 
-        void controls_section(const Config& c)
+        void controls_guide(const Config& c)
         {
             static int view = -1;
             if (view < 0)
                 view = c.god_mode ? 1 : 0;
             static const char* const kViews[] = { "Classic", "God mode", "First person" };
             ImGui::Combo("Show for", &view, kViews, 3);
-            help("The view the guide is for: the right stick and its click do "
-                 "different things in each.");
+            help("The right stick and its click differ per view. The game sees an Xbox pad; "
+                 "remap in psyvr.ini [controls].");
             Binding b[BindCount];
             build_bindings(c, view, b);
-            ImGui::PushStyleColor(ImGuiCol_Text,
-                ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            ImGui::TextWrapped("Meta Quest 3 (Touch). The game sees an Xbox pad, so its own "
-                               "button prompts apply; this is which control presses what, "
-                               "and what the mod adds. It follows [controls] in psyvr.ini.");
-            ImGui::PopStyleColor();
             draw_controllers(b);
             if (ImGui::BeginTable("##bindings", 2,
                                   ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
@@ -986,10 +968,79 @@ namespace psyvr
             }
         }
 
-        void vr_section(const Config& c)
+        // --- the tabs --------------------------------------------------------
+        //
+        // One tab per task: View, First person, Gestures, God mode, HUD,
+        // Controls, System. Each shows the everyday settings; with [overlay]
+        // show_advanced (System tab) the fine tuning follows under them. What
+        // has no control here (developer switches) is still in psyvr.ini.
+
+        // A header in a tab; `overlay open <tab>/<header>` opens it.
+        bool header(const char* label, ImGuiTreeNodeFlags flags = 0)
+        {
+            if (g_open_header[0] && !g_open_tab[0] && strcmp(g_open_header, label) == 0)
+            {
+                ImGui::SetNextItemOpen(true);
+                ImGui::SetScrollHereY(0.0f);
+                g_open_header[0] = 0;
+            }
+            return ImGui::CollapsingHeader(label, flags);
+        }
+
+        // The cinema screen ([theatre]): its mode as a row of buttons.
+        void theatre_section(const Config& c)
+        {
+            ImGui::SeparatorText("Cutscene theatre");
+            {
+                static const char* const kModes[] = { "Off", "Cutscenes", "Always" };
+                static const wchar_t* const kValues[] = { L"0", L"1", L"2" };
+                static const char* const kTips[] = {
+                    "Cutscenes play all around you. Videos and loading screens still use the "
+                    "screen.",
+                    "Cutscenes and scripted camera shots play on a floating 3D screen.",
+                    "Gameplay plays on the screen too, with the game's own camera. Most "
+                    "gestures are off then.",
+                };
+                const float w = row_button_width(3);
+                const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+                ImGui::PushID("theatre_mode");
+                for (int i = 0; i < 3; ++i)
+                {
+                    if (i)
+                        ImGui::SameLine(0.0f, spacing);
+                    if (lit_button(kModes[i], c.theatre_mode == i, w) && c.theatre_mode != i)
+                    {
+                        config_save_setting(L"theatre", L"mode", kValues[i]);
+                        log("overlay: saved [theatre] mode = %d", i);
+                    }
+                    help(kTips[i]);
+                }
+                ImGui::SameLine(0.0f, spacing);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("Theatre");
+                ImGui::PopID();
+            }
+            slider("Screen distance", c.theatre_distance, 0.3f, 50.0f, "%.2f m", L"theatre",
+                   L"distance", "How far away the screen is. Recentre to bring it in front of you.",
+                   0.0f, true);
+            slider("Screen width", c.theatre_width_degrees, 10.0f, 150.0f, "%.0f deg", L"theatre",
+                   L"width_degrees", "How wide the screen looks.");
+            slider("3D depth", c.theatre_depth, 0.0f, 3.0f, "%.2f", L"theatre", L"depth",
+                   "Strength of the 3D on the screen. 0 = flat, 1 = life size.");
+            if (!g_adv)
+                return;
+            static const char* const kStyles[] = { "Screen", "Window" };
+            choice("Theatre style", c.theatre_style, kStyles, 2, L"theatre", L"style",
+                   "Screen: a fixed 3D picture. Window: leaning looks into the scene and round "
+                   "its edges.");
+            slider("Screen shape", c.theatre_aspect, 0.5f, 4.0f, "%.2f", L"theatre", L"aspect",
+                   "Width : height. 1.33 = 4:3 (loading screens fit), 1.78 = 16:9.");
+        }
+
+        void view_tab(const Config& c)
         {
             {
-                static const char* const kModes[] = { "off", "auto", "on" };
+                static const char* const kModes[] = { "Off", "Auto", "On" };
                 static const wchar_t* const kModeNames[] = { L"off", L"auto", L"on" };
                 int sel = c.horizon_lock >= 0 && c.horizon_lock <= 2 ? c.horizon_lock : 1;
                 if (ImGui::Combo("Horizon lock", &sel, kModes, 3))
@@ -997,155 +1048,101 @@ namespace psyvr
                     config_save_setting(L"vr", L"horizon_lock", kModeNames[sel]);
                     log("overlay: saved [vr] horizon_lock = %ls", kModeNames[sel]);
                 }
-                help("The view keeps the game camera's position and turn but not "
-                     "its tilt up/down or roll: look down with your head instead. "
-                     "Auto = locked except in the levels listed below; on = locked "
-                     "everywhere; off = the game's camera as it is (it pitches and swoops).");
+                help("Keeps the horizon level; look up and down with your head. Auto: off in "
+                     "levels with their own gravity.");
             }
-            ImGui::TextWrapped("Level %s; auto leaves horizon lock off in: %ls ([vr] "
-                               "horizon_lock_off_levels in psyvr.ini).",
-                               game_level_name()[0] ? game_level_name() : "(none)",
-                               c.horizon_lock_off_levels);
-            if (c.horizon_lock_gravity_levels[0])
-                ImGui::TextWrapped("Except %ls: there it levels against Raz's own gravity.",
-                                   c.horizon_lock_gravity_levels);
-            toggle("Hold the sky", c.sky_lock, L"vr", L"sky_lock",
-                   "Where horizon lock is off, the sky turns only as the view turns "
-                   "left and right, not as the camera rolls and tips with Raz's "
-                   "gravity.");
-            slider("World scale", c.world_scale, 10.0f, 5000.0f, "%.0f",
-                   L"vr", L"world_scale",
-                   "Game units per metre. 100 = life size (Raz is 125 units, "
-                   "1.25 m tall). Higher makes the world smaller, like a "
-                   "diorama; lower makes it bigger.", 0.0f, true);
-            slider("Cull field of view", c.cull_fov_degrees, 0.0f, 179.0f,
-                   "%.0f deg", L"vr", L"cull_fov_degrees",
-                   "Vertical field of view the game draws for, in degrees (its "
-                   "own is about 52). Wider keeps things above and below drawn "
-                   "when you look there. Applies at the next level load. 0 = the "
-                   "game's own.", 10.0f);
-        }
-
-        void theatre_section(const Config& c)
-        {
-            static const char* const kModes[] = { "off", "cutscenes", "always" };
-            // Not "Theatre": that is the section header's label, so the same
-            // ImGui id ("Programmer error: 2 visible items with conflicting
-            // ID", seen in the headset 2026-11-27).
-            choice("Theatre mode", c.theatre_mode, kModes, 3, L"theatre", L"mode",
-                   "The game as in the flat game, on a screen floating in a dark room, "
-                   "still in 3D. The screen, its picture and the HUD stay where they are "
-                   "when you move your head. Cutscenes = only cutscenes and scripted "
-                   "camera shots; always = gameplay too (horizon lock and god mode then "
-                   "show the game's own camera). The screen appears in front of you "
-                   "when it opens; recentre to bring it back. Loading screens and videos "
-                   "always play on it, even when off.");
-            static const char* const kStyles[] = { "screen", "window" };
-            choice("Theatre style", c.theatre_style, kStyles, 2, L"theatre", L"style",
-                   "Screen = a 3D screen: the game's shot in stereo, fixed; moving your head "
-                   "does not change the picture. Window = a window into the game: the same "
-                   "shot seen from where you sat when it appeared, and leaning or turning "
-                   "looks into the scene and round the window's edges.");
-            ImGui::Text("Showing now: %s", game_theatre_showing() ? "yes" : "no");
-            slider("Screen distance", c.theatre_distance, 0.3f, 50.0f, "%.2f m", L"theatre",
-                   L"distance", "Metres from your head to the screen.", 0.0f, true);
-            slider("Screen width", c.theatre_width_degrees, 10.0f, 150.0f, "%.0f deg", L"theatre",
-                   L"width_degrees", "How wide the screen looks from where it was placed.");
-            {
-                // Presets for [theatre] aspect; the slider below is the same
-                // setting, for any other shape.
-                static const char* const kShapes[] = { "16:9 (wide)", "3:2", "4:3 (the game's backdrops)", "custom" };
-                static const float kShapeValue[] = { 1.78f, 1.5f, 1.333f };
-                static const wchar_t* const kShapeText[] = { L"1.78", L"1.5", L"1.333" };
-                int sel = 3;
-                for (int i = 0; i < 3; ++i)
-                    if (fabsf(c.theatre_aspect - kShapeValue[i]) < 0.01f)
-                        sel = i;
-                const int was = sel;
-                if (ImGui::Combo("Screen shape", &sel, kShapes, 4) && sel != was && sel < 3)
-                {
-                    config_save_setting(L"theatre", L"aspect", kShapeText[sel]);
-                    log("overlay: saved [theatre] aspect = %ls", kShapeText[sel]);
-                }
-                help("The theatre screen's shape. 16:9 fits the game's 3D view; the "
-                     "game's loading screens and other backdrops are 4:3, so they leave "
-                     "bars on a 16:9 screen. Custom: set it with the slider below.");
-            }
-            slider("Screen shape (custom)", c.theatre_aspect, 0.5f, 4.0f, "%.2f", L"theatre", L"aspect",
-                   "Width:height: 1.78 = 16:9, 1.5 = 3:2, 1.33 = 4:3.");
-            slider("Depth", c.theatre_depth, 0.0f, 3.0f, "%.2f", L"theatre", L"depth",
-                   "How strong the 3D is: the eyes' separation in the game times this. "
-                   "1 = life size; 0 = flat on the screen; above 1 near things get "
-                   "deeper while far things stay far.");
-        }
-
-        void camera_section(const Config& c)
-        {
             slider("Camera distance", c.chase_radius_scale, 0.1f, 3.0f, "x %.2f",
                    L"camera", L"chase_radius_scale",
-                   "How far the camera follows behind Raz, times the game's "
-                   "own (about 7 m). Below 1 = closer. Live; also zoom while playing "
-                   "with D-pad up/down, or click the right VR stick in and push it "
-                   "right (closer) / left (farther); pushed up/down it raises or "
-                   "lowers the view (not in menus).");
+                   "How far the camera follows behind Raz. In play: D-pad up / down, or hold the "
+                   "right stick click and push left / right.");
+            toggle("Camera shake", c.camera_shake, L"camera", L"camera_shake",
+                   "The game's shake on landings and explosions. Uncomfortable in VR. Applies "
+                   "at the next level load.");
+            toggle("First person in view switch", c.controls.first_person_in_cycle, L"controls",
+                   L"first_person_in_cycle",
+                   "Holding the right stick click switches views: classic, god mode, and first "
+                   "person if this is on.");
+
+            theatre_section(c);
+
+            if (!g_adv)
+                return;
+            ImGui::SeparatorText("Advanced");
+            slider("World scale", c.world_scale, 10.0f, 1000.0f, "%.0f", L"vr", L"world_scale",
+                   "Base scale for every view, in game units per metre (100 = life size). Higher "
+                   "= smaller world.", 0.0f, true);
+            slider("View switch hold", c.controls.god_toggle_hold, 0.0f, 3.0f, "%.1f s",
+                   L"controls", L"god_toggle_hold",
+                   "How long to hold the right stick click to switch views. 0 = no switching.");
+            slider("View glide", c.controls.view_transition_seconds, 0.0f, 2.0f, "%.2f s",
+                   L"controls", L"view_transition_seconds",
+                   "Time to glide from one view to the next. 0 = cut.");
+            toggle("Hold the sky", c.sky_lock, L"vr", L"sky_lock",
+                   "In gravity levels the sky turns only left and right, not with the camera's "
+                   "roll and tilt.");
+            slider("Cull field of view", c.cull_fov_degrees, 0.0f, 179.0f, "%.0f deg", L"vr",
+                   L"cull_fov_degrees",
+                   "How wide the game draws. Raise it if things pop in at the edges. 0 = the "
+                   "game's own. Lowering it may wait for a level load.", 10.0f);
             slider("Start menu zoom", c.start_menu_zoom, 0.0f, 5.0f, "%.2f m",
                    L"camera", L"start_menu_zoom",
-                   "In the start menu, how many metres nearer its 3D scene "
-                   "(Raz and the brain) you are. 0 = where the game's camera is. "
-                   "Also live in the start menu: right stick up = nearer, down = farther.");
+                   "Brings the start menu's scene closer (also: right stick up / down there).");
             slider("Start menu near limit", c.start_menu_near_limit, 0.0f, 10.0f, "%.1f m",
                    L"camera", L"start_menu_near_limit",
-                   "In the start menu, the nearest the floating layers (doodles, "
-                   "credit bubbles) come; one that would be nearer is pushed back "
-                   "to this. 0 = off.");
-            toggle("First person stays", c.first_person_stays, L"camera", L"first_person_stays",
-                   "The first-person look stays on while Raz walks and acts. Off = the "
-                   "game's own: it leaves as soon as he moves.");
-            toggle("Camera shake", c.camera_shake, L"camera", L"camera_shake",
-                   "The game's camera shakes (landings, explosions). Off by "
-                   "default: shaking the whole world in a headset is "
-                   "uncomfortable. Applies at the next level load.");
+                   "Keeps the start menu's floating layers at least this far away. 0 = off.");
         }
 
-        // One of the two preset buttons, lit while it is the one in use.
-        void preset_button(const char* label, BodyPreset preset, bool lit, float width, const char* tip)
-        {
-            if (lit)
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.55f, 0.25f, 1.0f));
-            if (ImGui::Button(label, ImVec2(width, 0.0f)))
-            {
-                config_select_body_preset(preset);
-                log("overlay: first-person preset %s", preset == BodyPresetHands ? "hands only" : "full body");
-            }
-            if (lit)
-                ImGui::PopStyleColor();
-            help(tip);
-        }
-
-        // First person in Raz's body ([body]) and its gestures.
-        void first_person_section(const Config& c)
+        // First person in Raz's body ([body]).
+        void first_person_tab(const Config& c)
         {
             const BodyPreset preset = config_body_preset(c.body_arms);
             const bool body = c.controls.first_person_body;
             const bool full = preset == BodyPresetFull;
-            const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-            preset_button("Full body", BodyPresetFull, body && full, half,
-                          "You see Raz's body below you.");
-            ImGui::SameLine();
-            preset_button("Hands only", BodyPresetHands, body && !full, half,
-                          "Only his gloves, at your controllers, in a smaller world seen from higher up.");
-            if (!body)
-                ImGui::TextWrapped("First person is now the game's own look, which does not draw Raz. "
-                                   "Pick a preset to use his body.");
-            if (ImGui::Button("Reset preset"))
             {
-                config_reset_body_preset();
-                log("overlay: first-person preset reset");
+                const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+                const float w = row_button_width(2);
+                if (lit_button("Full body", body && full, w))
+                {
+                    config_select_body_preset(BodyPresetFull);
+                    log("overlay: first-person preset full body");
+                }
+                help("You see Raz's body below you.");
+                ImGui::SameLine(0.0f, spacing);
+                if (lit_button("Hands only", body && !full, w))
+                {
+                    config_select_body_preset(BodyPresetHands);
+                    log("overlay: first-person preset hands only");
+                }
+                help("Only his gloves, at your controllers, in a smaller world seen from higher up.");
+                ImGui::SameLine(0.0f, spacing);
+                if (ImGui::Button("Reset preset"))
+                {
+                    config_reset_body_preset();
+                    log("overlay: first-person preset reset");
+                }
+                help("Puts this preset's scale, height, hands, body turn and lean back to the "
+                     "defaults. Each preset keeps its own changes.");
             }
-            help("Puts this preset's world scale, eye height, hand size, arms, body turn and "
-                 "lean back to the mod's values. Otherwise your changes to each preset are kept "
-                 "when you switch.");
-            if (full)
+            if (!body)
+                ImGui::TextWrapped("Using the game's own first-person look (no body). Pick a "
+                                   "preset to play in Raz's body.");
+
+            slider("World scale", c.body_scale, 0.5f, 3.0f, "%.2f x", L"body", L"world_scale",
+                   "How many times smaller than life the world is. At 1 it feels large (Raz's "
+                   "eyes are at 1.07 m).");
+            slider("Eye height", c.body_eye_height, 50.0f, 220.0f, "%.0f", L"body", L"eye_height",
+                   "Your eyes above Raz's feet (100 = 1 m at his size).");
+            // The hands follow the controllers: hands only, or IK arms.
+            if (c.body_arms != 0)
+                slider("Hand size", c.body_hand_scale, 0.4f, 2.0f, "%.2f x", L"body", L"hand_scale",
+                       "The size of Raz's hands.");
+            toggle("Raz turns with your head", c.body_turn_raz, L"body", L"turn_raz",
+                   "While standing still, Raz turns to face where you look, so attacks and "
+                   "lock-on go that way.");
+            slider("Body turn deadzone", c.body_turn_deadzone, 0.0f, 90.0f, "%.0f deg", L"body",
+                   L"turn_deadzone", "How far you turn your head before his body follows.");
+            // IK arms: advanced, but always shown while on.
+            if (full && (g_adv || c.body_arms == 2))
             {
                 bool ik = c.body_arms == 2;
                 if (ImGui::Checkbox("IK arms (experimental)", &ik))
@@ -1153,329 +1150,273 @@ namespace psyvr
                     config_save_setting(L"body", L"arms", ik ? L"2" : L"0");
                     log("overlay: saved [body] arms = %d", ik ? 2 : 0);
                 }
-                help("His whole arms reach for your controllers: the shoulder swings part way and "
-                     "the elbow follows the hand's line. Off = the game's own arm animation.");
+                help("His whole arms reach for your controllers. Off: the game's arm animation.");
             }
-            slider("World scale (first person)", c.body_scale, 0.5f, 3.0f, "%.2f x", L"body", L"world_scale",
-                   "How many times smaller than life the world is shown. Raz's eyes are at about "
-                   "1.07 m, so at 1 the world and his body feel large.");
-            slider("Eye height", c.body_eye_height, 50.0f, 220.0f, "%.0f", L"body", L"eye_height",
-                   "Your eyes above Raz's feet, in game units (100 = 1 m at his size). His pupils "
-                   "are at 107.");
+
+            if (!g_adv)
+                return;
+            ImGui::SeparatorText("Advanced");
+            slider("Body turn time", c.body_turn_seconds, 0.0f, 2.0f, "%.2f s", L"body",
+                   L"turn_seconds", "How quickly his body catches up. 0 = at once.");
             toggle("Raz's height", c.body_raz_height, L"body", L"raz_height",
-                   "Your eyes go into Raz's own head (107) and the world scale and hand size drop to match, so "
-                   "you feel as tall as with Eye height, but what the game puts at his head (the psi "
-                   "blast, the eye glow, the levitation ball) is where you are. Off = Eye height.");
+                   "Eyes in Raz's own head, the world scaled to match, so psi blasts and eye "
+                   "effects line up. Feels as tall as Eye height.");
             if (!full && !c.body_raz_height)
                 toggle("Raise his head to your eyes", c.body_raise_head, L"body", L"raise_head",
-                       "Raz's hidden head is moved up to your eye height, so the psi blast starts "
-                       "where you are, not at your chest. Nothing drawn changes. The levitation ball and "
-                       "the eye glow stay at his size: use Raz's height for those.");
-            toggle("Raz turns with your head", c.body_turn_raz, L"body", L"turn_raz",
-                   "While he stands still, Raz turns to where you look once your head is the turn "
-                   "deadzone off, so melee and lock-on go that way. Not while locked on or holding "
-                   "something with telekinesis. Off = only the drawn body turns.");
-            slider("Body turn deadzone", c.body_turn_deadzone, 0.0f, 90.0f, "%.0f deg", L"body",
-                   L"turn_deadzone", "How far your head turns before his body (and Raz, above) turns after it.");
-            slider("Body turn time", c.body_turn_seconds, 0.0f, 2.0f, "%.2f s", L"body", L"turn_seconds",
-                   "How quickly his body catches up with your head once it turns. 0 = at once.");
+                       "Moves Raz's hidden head up to your eyes so the psi blast starts there. "
+                       "Nothing drawn changes.");
             // These place the drawn body, which hands only does not show.
             if (full)
             {
-                slider("Eye forward", c.body_eye_forward, -20.0f, 50.0f, "%.0f", L"body", L"eye_forward",
-                       "Your eyes in front of his neck, in game units. Less shows more of his collar "
-                       "looking down; more puts his body further behind you.");
+                slider("Eye forward", c.body_eye_forward, -20.0f, 50.0f, "%.0f", L"body",
+                       L"eye_forward", "Your eyes in front of his neck. More puts his body further back.");
                 toggle("Body follows your lean", c.body_follow_lean, L"body", L"follow_lean",
-                       "His body slides under your head as you lean or step, so your view never leaves "
-                       "it. Off = it stays at Raz's place and leaning moves only your eyes.");
+                       "His body slides under your head as you lean. Off: leaning moves only "
+                       "your eyes.");
             }
-            // The hands follow the controllers: hands only, or IK arms.
             if (c.body_arms != 0)
             {
-                slider("Hand size", c.body_hand_scale, 0.4f, 2.0f, "%.2f x", L"body", L"hand_scale",
-                       "His hands' size, about the wrist.");
                 if (!full)
                     toggle("Hide wrists", c.body_hide_wrists, L"body", L"hide_wrists",
-                           "The short wrist piece that sticks out of each glove is hidden "
-                           "too, so only the gloves show.");
+                           "Hides the wrist stubs, leaving only the gloves.");
                 toggle("Fingers curl", c.body_finger_curl, L"body", L"finger_curl",
-                       "His fingers curl as you press: the index finger with the trigger, the others "
-                       "with the grip.");
+                       "Fingers curl with the trigger and grip.");
                 slider("Thumbs up", c.body_thumb_up, 0.0f, 1.0f, "%.2f", L"body", L"thumb_up",
-                       "With your thumb off the controller (Touch and Index controllers sense it), "
-                       "his thumb straightens this much past its resting curl.");
+                       "How far his thumb lifts when yours is off the controller.");
             }
-            ImGui::Separator();
-            ImGui::TextDisabled("Gestures work in every camera view (Raz does the move).");
-            toggle("Show VR hands", c.show_hands, L"body", L"show_hands",
-                   "In the other views (classic, god mode), Raz's gloved hands are drawn a second "
-                   "time at your controllers, so you can see your hands. First person in his body "
-                   "already shows them.");
-            slider("VR hands size", c.show_hands_scale, 0.2f, 1.0f, "%.2f x", L"body", L"show_hands_scale",
-                   "Their size in the other views (times Hand size).");
-            toggle("Swat for melee", c.swat_melee, L"body", L"swat_melee",
-                   "A quick inward swat of your right hand (toward your left) presses X, the "
-                   "melee attack.");
-            static const FloatPreset kSwat[] = { { "Low", 5.0f, 0, "5 m/s" }, { "Medium", 3.0f, 0, "3 m/s" },
-                                                 { "High", 2.0f, 0, "2 m/s" } };
-            preset_choice("Swat sensitivity", c.swat_speed, 0, kSwat, 3, L"body", L"swat_speed", nullptr,
-                          "How fast a swat must be to count. High = gentler swats count, with more "
-                          "false hits.");
-            slider("Swat cone", c.swat_cone, 5.0f, 90.0f, "%.0f deg", L"body", L"swat_cone",
-                   "How far from straight inward (level) the movement may point and still count.");
-            slider("Swat palm", c.swat_palm_cone, 10.0f, 180.0f, "%.0f deg", L"body", L"swat_palm_cone",
-                   "How far from inward your palm may face and still swat (180 = any way). Keeps "
-                   "pushes from counting as swats.");
-            slider("Swat cooldown", c.swat_cooldown, 0.0f, 3.0f, "%.2f s", L"body", L"swat_cooldown",
-                   "After a swat, none counts again for this long.");
-            slider("Swat press", c.swat_press, 0.02f, 1.0f, "%.2f s", L"body", L"swat_press",
-                   "How long X is held for each swat.");
-            toggle("Left swat", c.swat_left, L"body", L"swat_left",
-                   "The same with your left hand swung toward your right: his left chop.");
-            toggle("Push for melee", c.push_melee, L"body", L"push_melee",
-                   "Both hands pushed forward together: his two-hand push.");
-            static const FloatPreset kPush[] = { { "Low", 5.0f, 0, "5 m/s" }, { "Medium", 3.0f, 0, "3 m/s" },
-                                                 { "High", 2.0f, 0, "2 m/s" } };
-            preset_choice("Push sensitivity", c.push_speed, 0, kPush, 3, L"body", L"push_speed", nullptr,
-                          "How fast both hands must push forward, or down (ground pound, levitation). "
-                          "High = gentler pushes count, with more false hits.");
-            toggle("Push down for ground pound", c.pound_melee, L"body", L"pound_melee",
-                   "In the air (mid double jump), both hands pushed down press X: the "
-                   "ground pound. On the ground it does nothing. Needs Astralathe.");
-            toggle("Push down to levitate", c.levitate_push, L"body", L"levitate_push",
-                   "On the ground, both hands pushed down start Levitation (his ball), on a power "
-                   "button or not; push down again on the ball to get off, as with its button.");
-            toggle("Tap headset for Y", c.tap_interact, L"body", L"tap_interact",
-                   "Your left hand tapping the side or front of your headset presses Y (interact / "
-                   "talk), in any view.");
-            slider("Tap distance", c.tap_distance, 0.08f, 0.30f, "%.2f m", L"body", L"tap_distance",
-                   "How close the controller must come to the middle of your head. Larger = "
-                   "easier, but a hand near your face may count.");
-            toggle("Hold tap for clairvoyance", c.tap_clairvoyance, L"body", L"tap_clairvoyance",
-                   "Locked on to a target, keep your right hand at the headset to use clairvoyance "
-                   "on it (on a power button or not); the same hold ends it.");
-            slider("Hold time", c.tap_hold_seconds, 0.5f, 5.0f, "%.1f s", L"body", L"tap_hold_seconds",
-                   "How long the hand stays at the headset for clairvoyance.");
-            toggle("Arm out for fire", c.fire_outstretch, L"body", L"fire_outstretch",
-                   "Locked on to a target, hold your left arm out in front of you to use "
-                   "Firestarting on it (on a power button or not); keep it out, as you would hold "
-                   "the button, and pull it back to stop.");
-            toggle("Psi blast where you look", c.blast_with_head, L"body", L"blast_with_head",
-                   "With no target, a psi blast goes where your head looks instead of the way Raz "
-                   "last walked (first person in his body and god mode).");
-            static const FloatPreset kFire[] = { { "Near", 0.40f, 0, "0.40 m" }, { "Medium", 0.50f, 0, "0.50 m" },
-                                                 { "Far", 0.60f, 0, "0.60 m" } };
-            preset_choice("Fire arm reach", c.fire_reach, 0, kFire, 3, L"body", L"fire_reach", nullptr,
-                          "How far from your head the left hand must be held out. Near suits shorter "
-                          "arms; Far keeps a hand held near you from starting fire.");
-            toggle("Raise hand to float", c.raise_float, L"body", L"raise_float",
-                   "In the air, your right hand raised above your head holds the left trigger "
-                   "(lock-on / float): Raz floats down while it stays up.");
-            toggle("Each gesture its own move", c.melee_force_step, L"body", L"melee_force_step",
-                   "Right swat = right chop, left swat = left chop, push = push, whatever came "
-                   "before. Off = each gesture just presses X and the game's combo goes on in "
-                   "its own order. Needs Astralathe.");
-            slider("Strike time", c.melee_strike_ms, 0.0f, 300.0f, "%.0f ms", L"body", L"melee_strike_ms",
-                   "How soon after your gesture the attack strikes: its wind-up plays faster. "
-                   "0 = the game's own timing (150-280 ms). Needs Astralathe.");
-            const SwatDebug d = game_swat_debug();
-            if (!d.active)
-                ImGui::TextDisabled("Melee gestures: not active (needs gameplay in VR and a tracked hand)");
-            else
-            {
-                ImGui::Text("Right inward %5.2f m/s at %3.0f deg   peak %5.2f", d.inward_now, d.angle_now,
-                            d.inward_peak);
-                ImGui::Text("Left inward  %5.2f m/s   peak %5.2f", d.left_now, d.left_peak);
-                ImGui::Text("Push         %5.2f m/s   peak %5.2f", d.push_now, d.push_peak);
-            }
-            ImGui::Text("Gestures: %u   last %c at %.2f m/s", d.count, d.last_step ? d.last_step : '-', d.last_speed);
-            ImGui::Separator();
-            toggle("Telekinesis aimed by hand", c.tk_hand_aim, L"body", L"tk_hand_aim",
-                   "While Raz holds something with telekinesis, move "
-                   "your hand over the floor to aim the throw (any view). The direction from your neck to "
-                   "your hand (seen from above) is the direction round Raz; the further out, the "
-                   "further the throw. Height does not count.");
-            static const char* const kTkHands[] = { "left", "right" };
-            choice("Aiming hand", c.tk_aim_hand, kTkHands, 2, L"body", L"tk_aim_hand",
-                   "Which hand aims the throw.");
-            static const FloatPreset kTk[] = { { "Near", 0.10f, 0.40f, "0.10 - 0.40 m" },
-                                               { "Medium", 0.15f, 0.55f, "0.15 - 0.55 m" },
-                                               { "Far", 0.20f, 0.70f, "0.20 - 0.70 m" } };
-            preset_choice("Telekinesis reach", c.tk_aim_near, c.tk_aim_far, kTk, 3, L"body", L"tk_aim_near",
-                          L"tk_aim_far",
-                          "How far from your neck your hand reaches for the shortest and the longest "
-                          "throw. Near suits shorter arms or less room.");
-            slider("Aim smoothing", c.tk_aim_smooth, 0.0f, 0.5f, "%.2f s", L"body", L"tk_aim_smooth",
-                   "How long the aim takes to glide to your hand. 0 = at once.");
-            const TkAimDebug t = game_tk_aim_debug();
-            if (t.active)
-                ImGui::Text("Telekinesis: hand %.2f m -> %.0f units, %.0f off", t.hand_m, t.want_dist, t.error);
-            else
-                ImGui::TextDisabled("Telekinesis: claw state %d, %s", t.state,
-                                    t.holding ? "holding (hand aim off, or no camera)" : "not holding");
         }
 
-        void god_section(const Config& c)
+        // One gesture's on / off, in the two-column grid.
+        void gesture(const char* label, bool current, const wchar_t* key, const char* tip)
         {
-            // No on/off here: the right stick hold switches views (a
-            // checkbox labelled like the section header also shared its ImGui
-            // id, so opening the section flipped it).
-            ImGui::TextWrapped("God mode: the world shown small, Raz a few centimetres tall, seen "
-                               "from a seat above and behind him on a leash. Cutscenes and scripted "
-                               "cameras play at normal size. Hold the right stick click to switch "
-                               "views: classic, god mode, first person. In god mode the right stick "
-                               "turns the view round Raz (left/right) and zooms (up/down); clicked in "
-                               "and pushed, it makes Raz bigger or smaller (left/right) and raises or "
-                               "lowers the seat (up/down), for the session. A recentre puts those back.");
-            slider("View switch hold", c.controls.god_toggle_hold, 0.0f, 3.0f, "%.1f s", L"controls",
-                   L"god_toggle_hold", "How long the right stick click is held to switch the "
-                   "view: classic, god mode, first person, and round again. A quicker tap "
-                   "resets the view: the camera glides behind Raz at its own height (the "
-                   "zoom and Raz's size stay). 0 = no switching.");
-            toggle("First person in the switch", c.controls.first_person_in_cycle, L"controls",
-                   L"first_person_in_cycle", "The first-person look is one of the views the "
-                   "hold switches through. Off = classic and god mode only.");
-            slider("View glide", c.controls.view_transition_seconds, 0.0f, 2.0f, "%.2f s", L"controls",
-                   L"view_transition_seconds", "Seconds the view glides from one view to the "
-                   "next, instead of a cut. 0 = a cut.");
+            ImGui::TableNextColumn();
+            toggle(label, current, L"body", key, tip);
+        }
+
+        // Hand and head gestures ([body]); they work in every view.
+        void gestures_tab(const Config& c)
+        {
+            ImGui::TextDisabled("Raz does these in every view, during gameplay.");
+            if (ImGui::BeginTable("##gestures", 2, ImGuiTableFlags_SizingStretchSame))
+            {
+                gesture("Swat to attack", c.swat_melee, L"swat_melee",
+                        "Swat your right hand inward, across you, for a melee attack.");
+                gesture("Push to attack", c.push_melee, L"push_melee",
+                        "Push both hands forward: Raz's two-hand push.");
+                gesture("Ground pound", c.pound_melee, L"pound_melee",
+                        "Mid double jump, push both hands down.");
+                gesture("Levitate", c.levitate_push, L"levitate_push",
+                        "On the ground, push both hands down to get on the Levitation ball; again "
+                        "to get off.");
+                gesture("Raise hand to float", c.raise_float, L"raise_float",
+                        "In the air, hold your right hand above your head to float down.");
+                gesture("Tap headset to talk", c.tap_interact, L"tap_interact",
+                        "Tap the side of your headset with your left hand: Y (talk / interact).");
+                gesture("Clairvoyance hold", c.tap_clairvoyance, L"tap_clairvoyance",
+                        "Locked on, hold your right hand at the headset to use clairvoyance; again "
+                        "to stop.");
+                gesture("Arm out for fire", c.fire_outstretch, L"fire_outstretch",
+                        "Locked on, hold your left arm out for Firestarting; pull it back to stop.");
+                gesture("Aim blast with head", c.blast_with_head, L"blast_with_head",
+                        "A psi blast with no target goes where you look (not in the classic view "
+                        "with horizon lock off).");
+                gesture("Aim telekinesis by hand", c.tk_hand_aim, L"tk_hand_aim",
+                        "While holding something with telekinesis, point your hand where to "
+                        "throw: further out = further.");
+                ImGui::EndTable();
+            }
+
+            ImGui::SeparatorText("Sensitivity and reach");
+            // Sensitivity: the speed (m/s) a gesture needs, so High is the
+            // lowest. Medium is the default.
+            static const FloatPreset kSwat[] = { { "Low", 3.2f, 0 }, { "Medium", 2.4f, 0 },
+                                                 { "High", 1.8f, 0 } };
+            preset_choice("Swat", c.swat_speed, 0, kSwat, 3, L"body", L"swat_speed", nullptr,
+                          "High: gentler swats count, with more false hits.");
+            static const FloatPreset kPush[] = { { "Low", 5.0f, 0 }, { "Medium", 3.5f, 0 },
+                                                 { "High", 2.5f, 0 } };
+            preset_choice("Push", c.push_speed, 0, kPush, 3, L"body", L"push_speed", nullptr,
+                          "For pushes forward and down. High: gentler pushes count, with more "
+                          "false hits.");
+            static const FloatPreset kFire[] = { { "Near", 0.40f, 0 }, { "Medium", 0.50f, 0 },
+                                                 { "Far", 0.60f, 0 } };
+            preset_choice("Fire arm", c.fire_reach, 0, kFire, 3, L"body", L"fire_reach", nullptr,
+                          "How far out your arm must be for Firestarting. Near suits shorter arms.");
+            static const FloatPreset kTk[] = { { "Near", 0.10f, 0.40f }, { "Medium", 0.15f, 0.55f },
+                                               { "Far", 0.20f, 0.70f } };
+            preset_choice("Telekinesis", c.tk_aim_near, c.tk_aim_far, kTk, 3, L"body",
+                          L"tk_aim_near", L"tk_aim_far",
+                          "How far your hand reaches for the shortest and longest throw. Near suits "
+                          "shorter arms.");
+            static const char* const kHands[] = { "Left", "Right" };
+            choice("Telekinesis hand", c.tk_aim_hand, kHands, 2, L"body", L"tk_aim_hand",
+                   "Which hand aims the throw.");
+
+            ImGui::SeparatorText("Your hands");
+            toggle("Show hands in other views", c.show_hands, L"body", L"show_hands",
+                   "Shows Raz's gloves at your controllers in classic and god mode.");
+            if (c.show_hands)
+                slider("Glove size", c.show_hands_scale, 0.2f, 1.0f, "%.2f x", L"body",
+                       L"show_hands_scale", "Their size in classic and god mode.");
+
+            if (!g_adv)
+                return;
+            ImGui::SeparatorText("Advanced");
+            toggle("Left-hand swat", c.swat_left, L"body", L"swat_left",
+                   "Swat your left hand inward for his left chop.");
+            toggle("Each gesture its own move", c.melee_force_step, L"body", L"melee_force_step",
+                   "Each gesture plays its matching attack. Off: the game's combo order.");
+            slider("Strike time", c.melee_strike_ms, 0.0f, 300.0f, "%.0f ms", L"body",
+                   L"melee_strike_ms",
+                   "Speeds up the wind-up so the hit lands this soon. 0 = the game's timing.");
+            slider("Swat cone", c.swat_cone, 5.0f, 90.0f, "%.0f deg", L"body", L"swat_cone",
+                   "How far off straight inward a swat may move.");
+            slider("Swat palm", c.swat_palm_cone, 10.0f, 180.0f, "%.0f deg", L"body",
+                   L"swat_palm_cone",
+                   "How far off inward your palm may face (180 = any). Stops pushes counting.");
+            slider("Swat cooldown", c.swat_cooldown, 0.0f, 3.0f, "%.2f s", L"body",
+                   L"swat_cooldown", "Pause before the next swat can count.");
+            slider("Swat press", c.swat_press, 0.02f, 1.0f, "%.2f s", L"body", L"swat_press",
+                   "How long the attack button is held.");
+            slider("Tap distance", c.tap_distance, 0.08f, 0.30f, "%.2f m", L"body",
+                   L"tap_distance",
+                   "How near your head a tap must come. Larger is easier, with more false taps.");
+            slider("Clairvoyance hold time", c.tap_hold_seconds, 0.5f, 5.0f, "%.1f s", L"body",
+                   L"tap_hold_seconds", "How long your hand stays at the headset.");
+            slider("Telekinesis smoothing", c.tk_aim_smooth, 0.0f, 0.5f, "%.2f s", L"body",
+                   L"tk_aim_smooth", "How softly the throw aim follows your hand. 0 = at once.");
+        }
+
+        void god_tab(const Config& c)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("A tabletop view with Raz a few centimetres tall. Right stick "
+                               "turns and zooms; click it and push to resize Raz or raise your seat.");
+            ImGui::PopStyleColor();
             slider("Raz height", c.god_raz_height_cm, 1.0f, 125.0f, "%.0f cm", L"god",
-                   L"raz_height_cm", "How tall Raz looks. Smaller = a bigger world "
-                   "to look down on.", 0.0f, true);
+                   L"raz_height_cm", "How tall Raz looks. Smaller = a bigger world.", 0.0f, true);
             slider("Seat distance", c.god_distance, 0.05f, 5.0f, "%.2f m", L"god",
-                   L"distance", "How far back from the centre the seat is, in metres "
-                   "at the shown scale.", 0.0f, true);
+                   L"distance", "How far back you sit.", 0.0f, true);
             slider("Seat height", c.god_height, -1.0f, 5.0f, "%.2f m", L"god",
-                   L"height", "How far up the seat is, in metres at the shown scale.");
+                   L"height", "How high you sit.");
+            if (!g_adv)
+                return;
+            ImGui::SeparatorText("Advanced");
             slider("Leash", c.god_leash, 0.0f, 3.0f, "%.2f m", L"god", L"leash",
-                   "How far Raz walks from the centre before the seat follows him, "
-                   "in metres at the shown scale. 0 = always on him.");
+                   "How far Raz walks before your seat follows. 0 = always on him.");
             slider("Leash height", c.god_leash_height, 0.0f, 2.0f, "%.2f m", L"god",
                    L"leash_height", "The same, up and down.");
             slider("Turn speed", c.god_turn_speed, 0.0f, 360.0f, "%.0f deg/s", L"god",
-                   L"turn_speed", "How fast the right stick turns the view round Raz, "
-                   "at full tilt.");
-            toggle("Steer the game camera", c.god_steer_camera, L"god", L"steer_camera",
-                   "The game's own chase camera is moved onto the seat's line, so the "
-                   "game draws what you can see from there. Off = it stays behind Raz.");
-            toggle("Aim it with the head", c.god_aim_with_head, L"god", L"aim_with_head",
-                   "That camera also looks where your head looks, so the game keeps drawing "
-                   "what you turn to. Off = it looks at Raz (things at the edges can vanish).");
+                   L"turn_speed", "How fast the right stick turns the view.");
         }
 
-        void hud_section(const Config& c)
-        {
-            ImGui::TextWrapped(hud_showing_menu()
-                                   ? "Showing now: the MENU screen (menus, loading, pause). The Menu settings below apply."
-                                   : "Showing now: the gameplay HUD. Distance, Width and HUD shape apply; the Menu settings are for menus and loading screens.");
-            toggle("HUD on a screen", c.hud_enabled, L"hud", L"enabled",
-                   "The game's 2D (HUD, menus) on a screen floating in front "
-                   "of you. Off = drawn into each eye as the game laid it "
-                   "out.");
-            slider("Distance", c.hud_distance, 0.1f, 100.0f, "%.2f m", L"hud",
-                   L"distance", "How far in front of you the in-game HUD "
-                   "(gameplay) floats, in metres. Menus and loading screens "
-                   "use the Menu settings.", 0.0f, true);
-            slider("Width", c.hud_width_degrees, 2.0f, 179.0f, "%.0f deg",
-                   L"hud", L"width_degrees",
-                   "How wide the in-game HUD (gameplay) looks, in degrees (its "
-                   "visible part). Menus and loading screens use the Menu "
-                   "settings.");
-            slider("HUD shape", c.hud_aspect, 0.0f, 4.0f, "%.2f", L"hud", L"aspect",
-                   "The HUD screen shows only the middle of the game's screen "
-                   "at this width:height shape. Psychonauts lays its 2D out at "
-                   "4:3 (1.33) in the middle; 0 = the whole screen.", 1.0f);
-            slider("Menu distance", c.hud_menu_distance, 0.1f, 100.0f,
-                   "%.2f m", L"hud", L"menu_distance",
-                   "How far away the screen that shows menus and loading "
-                   "screens is, in metres.", 0.0f, true);
-            slider("Menu width", c.hud_menu_width_degrees, 2.0f, 179.0f,
-                   "%.0f deg", L"hud", L"menu_width_degrees",
-                   "How wide the menu screen looks, in degrees (its visible "
-                   "part, after the Menu shape crop).");
-            slider("Menu shape", c.hud_menu_aspect, 0.0f, 4.0f, "%.2f",
-                   L"hud", L"menu_aspect",
-                   "The menu screen shows only the middle part of the game's "
-                   "screen at this width:height shape. 0 = the whole screen, "
-                   "1.33 = the game's 4:3 layout.", 1.0f);
-            toggle("Menus world-locked", c.hud_world_locked, L"hud",
-                   L"world_locked",
-                   "Menus and loading screens stay where they were placed in "
-                   "the room: in front of you whenever one appears, and at a "
-                   "recentre. Off = menus and loading screens move with your "
-                   "head.");
-            toggle("HUD body-locked", c.hud_body_locked, L"hud", L"body_locked",
-                   "The in-game HUD does not turn with your head: it stays "
-                   "straight ahead (the way you faced at the last recentre) "
-                   "and moves only with your head's position. Off = fixed to "
-                   "your head, so the aiming reticle always marks where you "
-                   "look.");
-            toggle("Lock-on reticle in 3D", c.hud_lock_reticle, L"hud", L"lock_reticle",
-                   "While you are locked on (left trigger), the game's lock-on "
-                   "reticle sits on the target in 3D, in both eyes. Off = it "
-                   "stays on the HUD screen.");
-            slider("Reticle size", c.hud_lock_reticle_scale, 0.1f, 10.0f, "%.1fx",
-                   L"hud", L"lock_reticle_scale",
-                   "The 3D lock-on reticle's size, against how big it would "
-                   "look on the HUD screen.");
-            slider("Reticle height", c.hud_lock_reticle_height, -2.0f, 5.0f, "%.2f m",
-                   L"hud", L"lock_reticle_height",
-                   "How high above the target's feet the 3D lock-on reticle "
-                   "sits, in metres.");
-            static const char* const kTintNames[] = { "On the HUD screen", "Over the whole view", "Off" };
-            choice("Fades to black", c.hud_screen_fades, kTintNames, 3, L"hud", L"screen_fades",
-                   "The game's fades to black between areas. Over the whole "
-                   "view = the world fades in both eyes; on the HUD screen = "
-                   "a floating black panel, as before.");
-            choice("Screen flashes", c.hud_screen_flashes, kTintNames, 3, L"hud", L"screen_flashes",
-                   "The game's full-screen colour flashes, such as the ground "
-                   "pound's orange.");
-            static const char* const kPowerSlotNames[] = { "On the HUD screen", "Left hand", "Right hand" };
-            choice("Power slots", c.hud_power_slots, kPowerSlotNames, 3, L"hud", L"power_slots",
-                   "The button slots at the bottom right (your powers, their "
-                   "cool-downs and ammo). On a hand they sit on its back, like "
-                   "a watch. Experimental.");
-            if (c.hud_power_slots != 0)
-            {
-                toggle("Only when you look", c.hud_power_slots_glance, L"hud", L"power_slots_glance",
-                       "The power slots show only while the back of that hand "
-                       "faces you. Off = always.");
-                slider("Power slots size", c.hud_power_slots_width, 0.04f, 0.3f, "%.2f m",
-                       L"hud", L"power_slots_width",
-                       "Their width on the hand, in metres.");
-            }
-        }
-
-        void overlay_section(const Config& c)
+        // This settings window in the headset.
+        void panel_section(const Config& c)
         {
             slider("Panel distance", c.overlay_vr_distance, 0.3f, 5.0f, "%.2f m",
-                   L"overlay", L"vr_distance",
-                   "How far in front of you this window floats in the headset, "
-                   "in metres.");
+                   L"overlay", L"vr_distance", "How far away this window floats.");
             slider("Panel width", c.overlay_vr_width_degrees, 10.0f, 120.0f,
-                   "%.0f deg", L"overlay", L"vr_width_degrees",
-                   "How wide this window looks in the headset, in degrees.");
+                   "%.0f deg", L"overlay", L"vr_width_degrees", "How wide this window looks.");
+            if (!g_adv)
+                return;
             slider("Panel to the left", c.overlay_vr_yaw_degrees, -90.0f, 90.0f,
                    "%.0f deg", L"overlay", L"vr_yaw_degrees",
-                   "How far to the left of straight ahead this window floats, "
-                   "in degrees, round your head (negative = to the right). It "
-                   "keeps facing you.");
+                   "Degrees left of straight ahead (negative = right).");
             slider("Panel up", c.overlay_vr_pitch_degrees, -60.0f, 60.0f,
                    "%.0f deg", L"overlay", L"vr_pitch_degrees",
-                   "How far above straight ahead this window floats, in "
-                   "degrees (negative = below).");
-            slider("Hold to open", c.overlay_vr_open_hold, 0.0f, 3.0f,
-                   "%.1f s", L"overlay", L"vr_open_hold",
-                   "Hold the left controller's menu button this long to open "
-                   "this window. 0 = off (then only the Insert key opens it).");
+                   "Degrees above straight ahead (negative = below).");
+            slider("Hold to open", c.overlay_vr_open_hold, 0.0f, 3.0f, "%.1f s", L"overlay",
+                   L"vr_open_hold",
+                   "Hold the left menu button this long to open this window. 0 = only the Insert "
+                   "key.");
         }
 
-        // Jump to a world from a loaded save, keeping its progress.
+        void hud_tab(const Config& c)
+        {
+            ImGui::SeparatorText("In-game HUD");
+            slider("HUD distance", c.hud_distance, 0.1f, 100.0f, "%.2f m", L"hud",
+                   L"distance", "How far away the HUD floats.", 0.0f, true);
+            slider("HUD width", c.hud_width_degrees, 2.0f, 179.0f, "%.0f deg",
+                   L"hud", L"width_degrees", "How wide the HUD looks.");
+            toggle("HUD stays put as you look around", c.hud_body_locked, L"hud", L"body_locked",
+                   "On: the HUD stays straight ahead (recentre moves it). Off: it follows your "
+                   "head, so the reticle marks where you look.");
+            static const char* const kPowerSlotNames[] = { "On the HUD", "Left hand", "Right hand" };
+            choice("Power slots", c.hud_power_slots, kPowerSlotNames, 3, L"hud", L"power_slots",
+                   "Your power buttons and cool-downs. On a hand they sit on its back like a "
+                   "watch.");
+            if (c.hud_power_slots != 0)
+            {
+                toggle("Only when you look at it", c.hud_power_slots_glance, L"hud",
+                       L"power_slots_glance",
+                       "Shows only while the back of that hand faces you.");
+                slider("Power slots size", c.hud_power_slots_width, 0.04f, 0.3f, "%.2f m",
+                       L"hud", L"power_slots_width", "Their width on your hand.");
+            }
+
+            ImGui::SeparatorText("Menus and loading screens");
+            slider("Menu distance", c.hud_menu_distance, 0.1f, 100.0f, "%.2f m", L"hud",
+                   L"menu_distance", "How far away menus and loading screens are.", 0.0f, true);
+            slider("Menu width", c.hud_menu_width_degrees, 2.0f, 179.0f, "%.0f deg", L"hud",
+                   L"menu_width_degrees", "How wide the menu screen looks.");
+
+            if (header("This settings window"))
+                panel_section(c);
+
+            if (!g_adv)
+                return;
+            ImGui::SeparatorText("Advanced");
+            toggle("HUD on a screen", c.hud_enabled, L"hud", L"enabled",
+                   "Off: the HUD and menus are drawn into each eye as the game lays them out.");
+            slider("HUD shape", c.hud_aspect, 0.0f, 4.0f, "%.2f", L"hud", L"aspect",
+                   "Crops the HUD screen to this width : height. 0 = the whole screen.", 1.0f);
+            slider("Menu shape", c.hud_menu_aspect, 0.0f, 4.0f, "%.2f", L"hud", L"menu_aspect",
+                   "Crops the menu screen to this width : height. 0 = the whole screen.", 1.0f);
+            toggle("Menus stay in the room", c.hud_world_locked, L"hud", L"world_locked",
+                   "On: menus stay where they appeared. Off: they move with your head.");
+            toggle("3D lock-on reticle", c.hud_lock_reticle, L"hud", L"lock_reticle",
+                   "Locked on, the reticle sits on the target in 3D.");
+            if (c.hud_lock_reticle)
+            {
+                slider("Reticle size", c.hud_lock_reticle_scale, 0.1f, 10.0f, "%.1fx",
+                       L"hud", L"lock_reticle_scale", "The 3D reticle's size.");
+                slider("Reticle height", c.hud_lock_reticle_height, -2.0f, 5.0f, "%.2f m",
+                       L"hud", L"lock_reticle_height", "How high above the target's feet it sits.");
+            }
+            static const char* const kTintNames[] = { "On the HUD", "Whole view", "Off" };
+            choice("Fades to black", c.hud_screen_fades, kTintNames, 3, L"hud", L"screen_fades",
+                   "The game's fades between areas.");
+            choice("Screen flashes", c.hud_screen_flashes, kTintNames, 3, L"hud", L"screen_flashes",
+                   "The game's colour flashes, like the ground pound's orange.");
+        }
+
+        void controls_tab(const Config& c)
+        {
+            toggle("Point at menus", c.pointer_enabled, L"pointer", L"enabled",
+                   "Point a controller at the game's menus or this window; the trigger clicks. "
+                   "Needed for the game's Options pages.");
+            static const char* const kHands[] = { "Left", "Right" };
+            choice("Pointing hand", c.pointer_hand, kHands, 2, L"pointer", L"hand",
+                   "Which controller points and clicks.");
+            slider("Vibration", c.controls.rumble, 0.0f, 3.0f, "%.1f x", L"controls", L"rumble",
+                   "Controller vibration strength. 0 = off.");
+            ImGui::SeparatorText("Button guide");
+            controls_guide(c);
+        }
+
+        // Jump to a world from a loaded save, keeping its progress, and the
+        // game's own powers and items cheats. Each turns the level-load
+        // autosave off first (game_psy.cpp, levels_frame).
         void levels_section()
         {
-            ImGui::TextWrapped("Go to the start of a world from your loaded save, keeping its "
-                               "powers, rank, items and story progress. Autosave turns off "
-                               "for the rest of this session, so the jump never replaces a save; "
-                               "save from the pause menu to keep where you are.");
+            ImGui::TextWrapped("Jump to a world from your loaded save, keeping its progress, or "
+                               "add powers and items.");
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1.0f));
+            ImGui::TextWrapped("Back up first: copy the profiles folder in your Psychonauts folder "
+                               "somewhere else. If you save after using these, that save keeps the "
+                               "changes for good, and saving over a slot replaces it. The game "
+                               "stops autosaving until you restart.");
+            ImGui::PopStyleColor();
             const char* blocked = game_levels_blocked();
             if (blocked)
                 ImGui::TextDisabled("Not now: %s.", blocked);
@@ -1490,47 +1431,112 @@ namespace psyvr
                 return static_cast<const LevelEntry*>(data)[i].name;
             }, const_cast<LevelEntry*>(levels), (int)n);
             ImGui::BeginDisabled(blocked != nullptr);
-            if (ImGui::Button("Go"))
+            if (ImGui::Button("Go to world"))
             {
                 game_levels_request(sel + 1);
                 log("overlay: levels jump to %s asked for", levels[sel].code);
             }
-            help("Loads that world's first area, or the area of a mind you were last "
-                 "in. A world you have finished loads as a revisit, as it does through "
-                 "its door in the game.");
+            help("Loads that world's start (or your last area in a mind). Finished worlds load "
+                 "as revisits.");
+            ImGui::SameLine();
             if (ImGui::Button("All powers"))
             {
                 game_levels_request(-1);
                 log("overlay: levels all powers asked for");
             }
-            help("Every psychic power, kept in later saves (the game's own All Powers "
-                 "cheat). Blast, levitation and shield go on empty buttons.");
+            help("Every psychic power (the game's All Powers cheat). A save made afterwards "
+                 "has them for good.");
+            ImGui::SameLine();
             if (ImGui::Button("Global items"))
             {
                 game_levels_request(-2);
                 log("overlay: levels global items asked for");
             }
-            help("Cobweb Duster, Smelling Salts, Mental Magnet and the PSI ball "
-                 "colouriser. The Dowsing Rod, Brainer and Sea Urchin Whistle exist "
-                 "only at the camp and the asylum: after this, they are given again "
-                 "each time you get there, for the rest of this session. The game "
-                 "shows what you got: close that (B) before Go, which waits for it.");
+            help("Cobweb Duster, Smelling Salts and more, given again in each area (in any save "
+                 "you load) until you restart. Close the popup (B).");
             ImGui::EndDisabled();
         }
 
-        void pointer_section(const Config& c)
+        void system_tab(const Config& c)
         {
-            ImGui::TextWrapped("Point a controller at the game's menus or at this window: the cursor "
-                               "follows it (the game's own hand cursor on its menus), and the trigger "
-                               "clicks as the left mouse button. The "
-                               "game's Options pages are made for a mouse, so this is the way to reach "
-                               "all of them. On a menu the trigger is the click, not the pad's trigger.");
-            toggle("Point at menus", c.pointer_enabled, L"pointer", L"enabled",
-                   "The controller points at menus and this window. Off = only the sticks "
-                   "and buttons navigate them.");
-            static const char* const kHands[] = { "left", "right" };
-            choice("Pointing hand", c.pointer_hand, kHands, 2, L"pointer", L"hand",
-                   "Which controller points; its trigger clicks.");
+            toggle("Show advanced settings", c.overlay_show_advanced, L"overlay", L"show_advanced",
+                   "Shows fine tuning and experiments on every tab. Hidden settings keep their "
+                   "values.");
+            ImGui::SeparatorText("Performance");
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("Psychonauts leans heavily on the CPU. Most settings here save "
+                               "graphics-card time; for an older CPU, Detail culling (advanced) "
+                               "gives it less to draw.");
+            ImGui::PopStyleColor();
+            // Both wait for a restart: shown as saved, not as running.
+            const Config& saved = config_saved();
+            slider("Resolution scale", saved.resolution_scale, 0.5f, 1.5f, "%.2f", L"vr",
+                   L"resolution_scale",
+                   "Each eye's render size. Lower is faster (0.75 draws about half the pixels). "
+                   "Restart to apply.");
+            {
+                static const char* const kMsaa[] = { "Off", "2x", "4x", "8x" };
+                static const int kMsaaValue[] = { 0, 2, 4, 8 };
+                int sel = saved.msaa >= 8 ? 3 : saved.msaa >= 4 ? 2 : saved.msaa >= 2 ? 1 : 0;
+                if (ImGui::Combo("Anti-aliasing (MSAA)", &sel, kMsaa, 4))
+                {
+                    wchar_t text[4]{};
+                    swprintf_s(text, L"%d", kMsaaValue[sel]);
+                    config_save_setting(L"graphics", L"msaa", text);
+                    log("overlay: saved [graphics] msaa = %ls", text);
+                }
+                help("Smoother edges, but costly in VR. Restart to apply.");
+            }
+            if (fabsf(saved.resolution_scale - c.resolution_scale) > 0.001f || saved.msaa != c.msaa)
+                warn_restart();
+            if (g_adv)
+            {
+                toggle("Fast fades", c.fast_fades, L"graphics", L"fast_fades",
+                       "Draws fading far objects more cheaply; looks the same. Saves graphics-card time.");
+                toggle("Skip full-screen effects", c.debug_skip_fullscreen, L"debug",
+                       L"skip_fullscreen_passes",
+                       "Saves graphics-card time, but loses glow, far fade-ins, some character shading "
+                       "and the telekinesis hand.");
+                toggle("Detail culling", c.detail_culling, L"vr", L"detail_culling",
+                       "On: the game hides tiny far things. Less to draw, which can help an older CPU "
+                       "a little.");
+                toggle("Texture pack support", c.texture_pack_compat, L"graphics",
+                       L"texture_pack_compat",
+                       "Lets effects work with HD texture packs. Turn off if something looks "
+                       "wrong.");
+                toggle("Game brightness in headset", c.game_brightness, L"graphics",
+                       L"game_brightness",
+                       "Applies the game's Brightness setting to the headset picture.");
+            }
+            if (header("Level select"))
+                levels_section();
+        }
+
+        // A tab whose page scrolls on its own; the tab bar and the
+        // description bar stay put.
+        bool begin_tab(const char* name)
+        {
+            ImGuiTabItemFlags flags = 0;
+            if (g_open_tab[0] && strcmp(g_open_tab, name) == 0)
+            {
+                flags |= ImGuiTabItemFlags_SetSelected;
+                g_open_tab[0] = 0;
+            }
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 9.0f));
+            const bool open = ImGui::BeginTabItem(name, nullptr, flags);
+            ImGui::PopStyleVar();
+            if (!open)
+                return false;
+            ImGui::BeginChild("##page", ImVec2(0.0f, -g_footer_height), ImGuiChildFlags_NavFlattened);
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
+            return true;
+        }
+
+        void end_tab()
+        {
+            ImGui::PopItemWidth();
+            ImGui::EndChild();
+            ImGui::EndTabItem();
         }
 
         // `vr`: laid out for the headset panel (the window fills the
@@ -1538,6 +1544,7 @@ namespace psyvr
         void build_ui(bool vr)
         {
             const Config& c = config();
+            g_adv = c.overlay_show_advanced;
             ImGuiWindowFlags flags = 0;
             if (vr)
             {
@@ -1549,7 +1556,7 @@ namespace psyvr
             else
             {
                 ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_FirstUseEver);
-                ImGui::SetNextWindowSize(ImVec2(480.0f, 640.0f),
+                ImGui::SetNextWindowSize(ImVec2(620.0f, 640.0f),
                                          ImGuiCond_FirstUseEver);
             }
             // Focused on opening, so the controllers start on its first item
@@ -1561,103 +1568,42 @@ namespace psyvr
                 ImGui::End();
                 return;
             }
-            ImGui::Text("Game frame rate: %.0f fps",
-                        (double)ImGui::GetIO().Framerate);
-            ImGui::TextWrapped("Changes apply at once and save to psyvr.ini. "
-                               "Insert closes this window; the game takes no "
-                               "mouse, keys or pad while it is open.");
-            ImGui::TextWrapped("Ctrl+click a slider to type an exact value.");
-            if (vr)
-                ImGui::TextWrapped("VR controllers (the game keeps your Xbox "
-                                   "pad): left stick moves, A selects, B goes "
-                                   "back, right stick scrolls. On a slider: A, "
-                                   "then left/right (hold a grip for slower/"
-                                   "faster), then A. Or point the right "
-                                   "controller at it and click with its "
-                                   "trigger (Pointer below). The left menu "
-                                   "button closes this.");
+            g_help_text = nullptr;
+            g_footer_height = ImGui::GetTextLineHeightWithSpacing() * 3.0f +
+                              ImGui::GetStyle().ItemSpacing.y * 2.0f;
             if (ImGui::Button("Recentre"))
                 vr_recenter();
             if (g_just_opened)
                 ImGui::SetItemDefaultFocus();
-            help("Recentre the view on where you are looking now (the same "
-                 "as the recentre key).");
-            ImGui::Spacing();
-            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-            // `overlay open <section>` (control pipe): that section opened.
-            const auto header = [](const char* label) {
-                if (g_open_section[0] && strcmp(g_open_section, label) == 0)
-                {
-                    ImGui::SetNextItemOpen(true);
-                    ImGui::SetScrollHereY(0.0f);
-                    g_open_section[0] = 0;
-                }
-                return ImGui::CollapsingHeader(label);
-            };
-            if (header("VR"))
-                vr_section(c);
-            if (header("Controls (button guide)"))
-                controls_section(c);
-            if (header("Levels"))
-                levels_section();
-            if (header("Pointer"))
-                pointer_section(c);
-            if (header("Theatre"))
-                theatre_section(c);
-            if (header("Camera"))
-                camera_section(c);
-            if (header("God mode"))
-                god_section(c);
-            if (header("First person"))
-                first_person_section(c);
-            if (header("HUD"))
-                hud_section(c);
-            if (header("This window in VR"))
-                overlay_section(c);
-            if (header("Performance"))
+            help("Recentre the view where you are looking (also: click both sticks).");
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%.0f fps", (double)ImGui::GetIO().Framerate);
+            ImGui::SameLine();
+            ImGui::TextDisabled(vr ? "Point and trigger, or stick + A. Right stick scrolls."
+                                   : "Insert closes. Ctrl+click a slider to type.");
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 9.0f));
+            const bool tabs = ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_FittingPolicyResizeDown);
+            ImGui::PopStyleVar();
+            if (tabs)
             {
-                ImGui::TextWrapped("What a frame costs. Resolution and MSAA apply after a restart.");
-                slider("Resolution scale", c.resolution_scale, 0.5f, 1.5f, "%.2f", L"vr",
-                       L"resolution_scale",
-                       "Each eye's render size as a fraction of what the headset asks "
-                       "for (Virtual Desktop's own setting picks that). 0.75 draws about "
-                       "half the pixels. Restart to apply.");
-                static const char* const kMsaa[] = { "off", "2x", "4x", "8x" };
-                static const int kMsaaValue[] = { 0, 2, 4, 8 };
-                int sel = c.msaa >= 8 ? 3 : c.msaa >= 4 ? 2 : c.msaa >= 2 ? 1 : 0;
-                if (ImGui::Combo("MSAA", &sel, kMsaa, 4))
-                {
-                    wchar_t text[4]{};
-                    swprintf_s(text, L"%d", kMsaaValue[sel]);
-                    config_save_setting(L"graphics", L"msaa", text);
-                    log("overlay: saved [graphics] msaa = %ls", text);
-                }
-                help("Anti-aliasing samples (the game asks for 4x). Each of the game's "
-                     "full-screen passes is paid per sample, so this costs a lot in a "
-                     "headset. Restart to apply.");
-                toggle("Fast fades", c.fast_fades, L"graphics", L"fast_fades",
-                       "Things fading in or out (far away props, mostly) are drawn only "
-                       "where they are. The game lays each one over the whole frame "
-                       "twice, which at headset resolution costs a lot. The picture is "
-                       "the same; off = the game's own way, for comparison.");
-                toggle("Skip full-screen effects", c.debug_skip_fullscreen, L"debug",
-                       L"skip_fullscreen_passes",
-                       "Leave out the game's full-screen effect passes: the glow, things "
-                       "fading in and out far away, some shading on characters, and the "
-                       "telekinesis hand. Faster, but those are missing.");
-                toggle("Detail culling", c.detail_culling, L"vr", L"detail_culling",
-                       "The game's fading out of small things far away (tree tops, "
-                       "rocks, props past 80 m) once they look tiny on screen. Off = "
-                       "everything is drawn at any distance; the game is light enough. "
-                       "On = the game's own behaviour.");
-                toggle("Texture pack compatibility", c.texture_pack_compat, L"graphics",
-                       L"texture_pack_compat",
-                       "Texture packs replace the game's textures with larger ones. The mod "
-                       "recognises a few effects by the size of their texture (the ground "
-                       "pound's orange flash); on = it also accepts the larger versions. "
-                       "Turn off if something looks wrong with a texture pack.");
+                static const struct { const char* name; void (*page)(const Config&); } kTabs[] = {
+                    { "View", view_tab }, { "First person", first_person_tab },
+                    { "Gestures", gestures_tab }, { "God mode", god_tab }, { "HUD", hud_tab },
+                    { "Controls", controls_tab }, { "System", system_tab },
+                };
+                for (const auto& t : kTabs)
+                    if (begin_tab(t.name))
+                    {
+                        t.page(c);
+                        end_tab();
+                    }
+                ImGui::EndTabBar();
             }
-            ImGui::PopItemWidth();
+            ImGui::Separator();
+            ImGui::TextWrapped("%s", g_help_text ? g_help_text
+                                                 : "Point at a setting to see what it does. "
+                                                   "Changes save to psyvr.ini.");
             ImGui::End();
         }
     }
@@ -1680,7 +1626,10 @@ namespace psyvr
     {
         if (!g_ready || !section)
             return false;
-        strncpy_s(g_open_section, section, _TRUNCATE);
+        // "<tab>" or "<tab>/<header>".
+        const char* slash = strchr(section, '/');
+        strncpy_s(g_open_tab, section, slash ? (size_t)(slash - section) : _TRUNCATE);
+        strncpy_s(g_open_header, slash ? slash + 1 : "", _TRUNCATE);
         if (!g_open)
             set_open(true);
         return true;

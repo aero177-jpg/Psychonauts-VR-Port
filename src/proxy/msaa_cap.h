@@ -3,7 +3,7 @@
 // D3DMULTISAMPLE_NONMASKABLE quality it is offered; DXVK maps quality q to
 // 1 << q samples, so it chose quality 3 = 8x MSAA on the 4888x2392
 // side-by-side target -- the GPU scene took 12-15 ms (30 ms at the water)
-// against the 11.1 ms a 90 Hz frame allows. [vr] msaa caps the sample
+// against the 11.1 ms a 90 Hz frame allows. [graphics] msaa caps the sample
 // count: the qualities offered to the game, the device's presentation
 // parameters and every multisampled surface it creates are clamped alike,
 // so they always match each other.

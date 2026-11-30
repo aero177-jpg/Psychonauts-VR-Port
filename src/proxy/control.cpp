@@ -141,8 +141,7 @@ namespace psyvr
             if (verb == "ping" || verb == "trace" || verb == "shot" || verb == "drawlog" || verb == "set" ||
                 verb == "overlay" || verb == "head" || verb == "hand" || verb == "pointer")
                 return KindFrame;
-            if (verb == "status" || verb == "skeleton" || verb == "fpbody" ||
-                verb == "peek" || verb == "poke" || verb == "melee" || verb == "levitate" || verb == "lua" || verb == "levels")
+            if (verb == "status" || verb == "peek" || verb == "melee" || verb == "levitate" || verb == "lua")
                 return KindGame;
             return KindNone;
         }
@@ -343,8 +342,8 @@ namespace psyvr
             else if (verb == "overlay")
             {
                 // overlay open|close: the settings panel, as the controllers' hold opens it.
-                // overlay open <section>: open with that section's header expanded
-                // (its label as shown, e.g. "overlay open HUD").
+                // overlay open <tab>[/<header>]: open on that tab, with that header in
+                // it expanded (labels as shown, e.g. "overlay open View/Cutscene theatre").
                 if (t.size() > 2 && t[1] == "open")
                 {
                     const std::string section = cmd.substr(cmd.find("open") + 5);
@@ -501,9 +500,9 @@ namespace psyvr
             return true;
         }
 
-        // Game-thread commands (run from control_game_update). Returns false
-        // when the answer comes later. Commands could be added that read or
-        // poke Psychonauts' memory (position, camera, peek, teleport ...).
+        // Game commands (run from control_game_update): those that read the
+        // game's memory or call into it. Returns false when the answer comes
+        // later.
         bool run_game_command(unsigned id, const std::string& cmd, std::string* reply)
         {
             (void)id;
@@ -518,27 +517,14 @@ namespace psyvr
                 *reply += fmt("\nhud_menu %d scene %d", hud_showing_menu() ? 1 : 0,
                               stereo_last_frame_had_scene() ? 1 : 0);
             }
-            else if (verb == "skeleton")
-                *reply = game_skeleton_dump();
             else if (verb == "peek" && t.size() == 3)
                 *reply = game_peek(t[1].c_str(), (unsigned)strtoul(t[2].c_str(), nullptr, 10));
-            else if (verb == "poke" && t.size() == 3)
-                *reply = game_poke(t[1].c_str(), (unsigned)strtoul(t[2].c_str(), nullptr, 16));
             else if (verb == "melee")
                 *reply = game_melee_command(t.size() == 2 ? t[1].c_str() : nullptr);
             else if (verb == "levitate")
                 *reply = game_levitate_command(t.size() == 2 ? t[1].c_str() : nullptr);
             else if (verb == "lua")
                 *reply = game_lua(cmd.size() > 4 ? cmd.c_str() + 4 : "");
-            else if (verb == "levels")
-                *reply = game_levels_command(t.size() == 2 ? t[1].c_str() : nullptr);
-            else if (verb == "fpbody")
-            {
-                if (t.size() != 3)
-                    *reply = "error usage: fpbody <key> <value>";
-                else
-                    *reply = game_body_command(t[1].c_str(), (float)atof(t[2].c_str()));
-            }
             else
                 *reply = "error unknown game command";
             return true;
