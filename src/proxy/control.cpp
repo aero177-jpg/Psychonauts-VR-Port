@@ -142,7 +142,7 @@ namespace psyvr
                 verb == "overlay" || verb == "head" || verb == "hand" || verb == "pointer")
                 return KindFrame;
             if (verb == "status" || verb == "skeleton" || verb == "fpbody" ||
-                verb == "peek" || verb == "poke" || verb == "melee" || verb == "lua" || verb == "levels")
+                verb == "peek" || verb == "poke" || verb == "melee" || verb == "levitate" || verb == "lua" || verb == "levels")
                 return KindGame;
             return KindNone;
         }
@@ -526,6 +526,8 @@ namespace psyvr
                 *reply = game_poke(t[1].c_str(), (unsigned)strtoul(t[2].c_str(), nullptr, 16));
             else if (verb == "melee")
                 *reply = game_melee_command(t.size() == 2 ? t[1].c_str() : nullptr);
+            else if (verb == "levitate")
+                *reply = game_levitate_command(t.size() == 2 ? t[1].c_str() : nullptr);
             else if (verb == "lua")
                 *reply = game_lua(cmd.size() > 4 ? cmd.c_str() + 4 : "");
             else if (verb == "levels")

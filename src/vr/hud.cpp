@@ -71,6 +71,37 @@ namespace psyvr
                     d[2] * head_to_room.m[2][2]) / len;
         }
 
+        // [hud] power_slots: the power slots' own texture (their corner of
+        // the 2D screen, kPowerSlotsUnits wide and high, fills it).
+        IDirect3DTexture9* g_power_tex = nullptr;
+        IDirect3DSurface9* g_power_surf = nullptr;
+        bool g_power_failed = false;
+        bool g_power_used_this_frame = false;
+        const unsigned kPowerW = 640;
+        const unsigned kPowerH = (unsigned)(kPowerW * kPowerSlotsUnitsH / kPowerSlotsUnitsW) & ~1u;
+
+        bool ensure_power_target()
+        {
+            if (g_power_surf)
+                return true;
+            if (g_power_failed || !g_device)
+                return false;
+            const HRESULT hr = g_device->CreateTexture(kPowerW, kPowerH, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+                                                       D3DPOOL_DEFAULT, &g_power_tex, nullptr);
+            if (FAILED(hr) || !g_power_tex || FAILED(g_power_tex->GetSurfaceLevel(0, &g_power_surf)))
+            {
+                log("hud: could not create the %ux%u power slots target (0x%08lX); they are not shown",
+                    kPowerW, kPowerH, hr);
+                if (g_power_tex)
+                    g_power_tex->Release();
+                g_power_tex = nullptr;
+                g_power_failed = true;
+                return false;
+            }
+            log("hud: %ux%u power slots target", kPowerW, kPowerH);
+            return true;
+        }
+
         // Saved around a redirected draw.
         IDirect3DSurface9* g_saved_rt = nullptr;
         IDirect3DSurface9* g_saved_ds = nullptr;
@@ -170,6 +201,14 @@ namespace psyvr
         g_theatre_surf = nullptr;
         g_theatre_tex = nullptr;
         g_theatre_failed = false;
+        if (g_power_surf)
+            g_power_surf->Release();
+        if (g_power_tex)
+            g_power_tex->Release();
+        g_power_surf = nullptr;
+        g_power_tex = nullptr;
+        g_power_failed = false;
+        g_power_used_this_frame = false;
     }
 
     namespace
@@ -197,29 +236,41 @@ namespace psyvr
         return config().hud_enabled && stereo_active();
     }
 
-    bool hud_begin_draw(IDirect3DDevice9* device)
+    bool hud_begin_draw(IDirect3DDevice9* device, bool power)
     {
-        if (!hud_enabled() || !ensure_target())
+        if (!hud_enabled() || !(power ? ensure_power_target() : ensure_target()))
             return false;
 
         device->GetRenderTarget(0, &g_saved_rt);
         device->GetDepthStencilSurface(&g_saved_ds);
         device->GetViewport(&g_saved_vp);
-        device->SetRenderTarget(0, g_surface);
+        device->SetRenderTarget(0, power ? g_power_surf : g_surface);
         // The game's depth buffer is bigger than this target, which D3D9
         // allows, but the HUD should not be depth tested against the world.
         device->SetDepthStencilSurface(nullptr);
-        if (!g_used_this_frame)
+        bool& used = power ? g_power_used_this_frame : g_used_this_frame;
+        if (!used)
         {
-            g_used_this_frame = true;
+            used = true;
             device->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_ARGB(0, 0, 0, 0), 1.0f, 0);
         }
         // The game's viewport is in back-buffer pixels; scale it onto the HUD.
+        // The power slots: the whole target (their c10 / c11 are set so
+        // their corner covers it).
         D3DVIEWPORT9 vp = g_saved_vp;
-        vp.X = g_saved_vp.X * g_w / g_back_w;
-        vp.Y = g_saved_vp.Y * g_h / g_back_h;
-        vp.Width = g_saved_vp.Width * g_w / g_back_w;
-        vp.Height = g_saved_vp.Height * g_h / g_back_h;
+        if (power)
+        {
+            vp.X = vp.Y = 0;
+            vp.Width = kPowerW;
+            vp.Height = kPowerH;
+        }
+        else
+        {
+            vp.X = g_saved_vp.X * g_w / g_back_w;
+            vp.Y = g_saved_vp.Y * g_h / g_back_h;
+            vp.Width = g_saved_vp.Width * g_w / g_back_w;
+            vp.Height = g_saved_vp.Height * g_h / g_back_h;
+        }
         device->SetViewport(&vp);
 
         // Colour blends as the game asked; alpha accumulates coverage
@@ -473,6 +524,119 @@ namespace psyvr
                        half_w, half_h, hud_u0, hud_u1, !stereo_last_frame_had_scene());
     }
 
+    namespace
+    {
+        float dot3(const float* a, const float* b)
+        {
+            return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        }
+
+        bool normalize3(float* v)
+        {
+            const float len = sqrtf(dot3(v, v));
+            if (len < 1e-5f)
+                return false;
+            for (int k = 0; k < 3; ++k)
+                v[k] /= len;
+            return true;
+        }
+
+        void cross3(const float* a, const float* b, float* out)
+        {
+            out[0] = a[1] * b[2] - a[2] * b[1];
+            out[1] = a[2] * b[0] - a[0] * b[2];
+            out[2] = a[0] * b[1] - a[1] * b[0];
+        }
+
+        float smoothstep(float lo, float hi, float x)
+        {
+            float t = (x - lo) / (hi - lo);
+            t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+            return t * t * (3.0f - 2.0f * t);
+        }
+
+        // Where the panel sits from the grip pose's origin (the middle of
+        // the controller's handle, in the palm): out past the back of the
+        // hand, and back towards the wrist.
+        const float kPowerOut = 0.05f;
+        const float kPowerBack = 0.03f;
+        // The glance: fully shown once the back of the hand faces the head
+        // within about 50 degrees, gone beyond about 70.
+        const float kGlanceFrom = 0.34f, kGlanceTo = 0.64f;
+    }
+
+    void hud_power_composite(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer)
+    {
+        const bool used = g_power_used_this_frame;
+        g_power_used_this_frame = false;
+        const int hand = config().hud_power_slots - 1;
+        if (!used || hand < 0 || hand > 1 || !g_power_tex || !back_buffer)
+            return;
+        Mat4 head, grip;
+        static bool told_untracked = false;
+        if (!vr_head_in_room_metres(&head) || !vr_hand_in_room_metres(hand, &grip))
+        {
+            if (!told_untracked)
+            {
+                told_untracked = true;
+                log("hud: power slots: the %s hand is not tracked; not shown", hand ? "right" : "left");
+            }
+            return;
+        }
+        told_untracked = false;
+        // The grip pose in room metres (vr_math.h, game_from_xr_pose): row 0
+        // its +x, which points to the right for both hands (out of the left
+        // palm, into the right one), row 2 where the controller points.
+        float out[3], fwd[3], pos[3];
+        const float side = hand == 0 ? -1.0f : 1.0f;
+        for (int k = 0; k < 3; ++k)
+        {
+            out[k] = side * grip.m[0][k];
+            fwd[k] = grip.m[2][k];
+        }
+        if (!normalize3(out) || !normalize3(fwd))
+            return;
+        for (int k = 0; k < 3; ++k)
+            pos[k] = grip.m[3][k] + out[k] * kPowerOut - fwd[k] * kPowerBack;
+
+        // Facing the head, upright to it (it rolls with the head, so it reads
+        // level however the hand is turned).
+        float to_head[3] = { head.m[3][0] - pos[0], head.m[3][1] - pos[1], head.m[3][2] - pos[2] };
+        if (!normalize3(to_head))
+            return;
+        float fade = 1.0f;
+        if (config().hud_power_slots_glance)
+            fade = smoothstep(kGlanceFrom, kGlanceTo, dot3(out, to_head));
+        if (fade <= 0.0f)
+            return;
+        const float z[3] = { -to_head[0], -to_head[1], -to_head[2] };
+        float x[3], y[3];
+        cross3(head.m[1], z, x);
+        if (!normalize3(x))
+            return;
+        cross3(z, x, y);
+        Mat4 panel = Mat4::identity();
+        for (int k = 0; k < 3; ++k)
+        {
+            panel.m[0][k] = x[k];
+            panel.m[1][k] = y[k];
+            panel.m[2][k] = z[k];
+            panel.m[3][k] = pos[k];
+        }
+        const float half_w = 0.5f * config().hud_power_slots_width;
+        const float half_h = half_w * kPowerSlotsUnitsH / kPowerSlotsUnitsW;
+        const float u0[2] = { 0.0f, 0.0f }, u1[2] = { 1.0f, 1.0f };
+        static bool told = false;
+        if (!told)
+        {
+            told = true;
+            log("hud: power slots on the back of the %s hand, %.2f x %.2f m", hand ? "right" : "left",
+                2.0f * half_w, 2.0f * half_h);
+        }
+        hud_draw_panel_eyes(device, back_buffer, g_power_tex, panel, head, half_w, half_h, u0, u1, false, false,
+                            false, fade);
+    }
+
     void hud_draw_panel(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer,
                         IDirect3DTexture9* texture, const Mat4& panel_to_room,
                         const Mat4& head_to_room, float half_w, float half_h,
@@ -487,9 +651,11 @@ namespace psyvr
                              IDirect3DTexture9* texture, const Mat4& panel_to_room,
                              const Mat4& head_to_room, float half_w, float half_h,
                              const float u0[2], const float u1[2], bool clear_eyes, bool opaque,
-                             bool screen_uv)
+                             bool screen_uv, float fade)
     {
         D3DSURFACE_DESC desc{};
+        if (fade <= 0.0f)
+            return;
         if (!device || !back_buffer || !texture ||
             FAILED(back_buffer->GetDesc(&desc)) || desc.Width < 2 || !desc.Height)
             return;
@@ -518,10 +684,17 @@ namespace psyvr
         device->SetTexture(0, texture);
         for (DWORD s = 1; s < 8; ++s)
             device->SetTexture(s, nullptr);
-        device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+        // A fade: colour and alpha times the texture factor (the texture is
+        // premultiplied, so both scale together).
+        const bool faded = fade < 1.0f;
+        const DWORD f = (DWORD)(fade * 255.0f + 0.5f);
+        device->SetRenderState(D3DRS_TEXTUREFACTOR, D3DCOLOR_ARGB(f, f, f, f));
+        device->SetTextureStageState(0, D3DTSS_COLOROP, faded ? D3DTOP_MODULATE : D3DTOP_SELECTARG1);
         device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-        device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+        device->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_TFACTOR);
+        device->SetTextureStageState(0, D3DTSS_ALPHAOP, faded ? D3DTOP_MODULATE : D3DTOP_SELECTARG1);
         device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+        device->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_TFACTOR);
         device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
         device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
         device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);

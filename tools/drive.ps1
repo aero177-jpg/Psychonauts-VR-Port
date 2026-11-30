@@ -403,8 +403,7 @@ $TestSlot = 'profiles\profile 2\SavedGame5'
 $TestSaves = [ordered]@{
     gpc       = @{ Level = 'ca.CAGP'; About = 'Whispering Rock - GPC & Wilderness: the default, smoke test, stereo checks' }
     reception = @{ Level = 'ca.CARE'; About = 'Whispering Rock - Reception Area: outdoors; god mode rendering, culling' }
-    circus    = @{ Level = 'mc.MCTC'; About = 'Meat Circus - Tent City, one enemy nearby: targeting and player actions' }
-    lake      = @{ Level = 'ca.CABH'; About = 'Whispering Rock - Boathouse and Beach, at the lake: water reflections' }
+    lake      = @{ Level = 'ca.CABH'; About = 'Whispering Rock - Boathouse and Beach: powers already given; powers, targeting, player actions, water' }
 }
 function Restore-TestSave([string]$Name = 'gpc') {
     if (-not $TestSaves.Contains($Name)) { throw "unknown test save '$Name' (known: $($TestSaves.Keys -join ', '))" }
@@ -500,7 +499,38 @@ function Wait-Status([string]$Level, [int]$TimeoutSec = 60) {
 # menu (Global.levelScript:loadNewLevel, as the game's own scripts do; codes
 # in docs/LEVELS.md, e.g. CARE, MCTC), with no save and no story state.
 # Refuses when the game is already running, unless -Force (then kills it).
-function Start-TestGame([string[]]$Ini = @(), [switch]$Continue, [string]$Save = '', [string]$Level = '', [switch]$Force) {
+# The player's own settings file: the game folder's psyvr.ini, or the copy
+# Save-UserIni kept if that one is a test ini or missing.
+function Get-UserIniPath {
+    $ini = "$GameDir\psyvr.ini"
+    if ((Test-Path $ini) -and (Get-Content $ini -TotalCount 1) -ne $TestIniMark) { return $ini }
+    $kept = "$SettingsStore\psyvr.user.ini"
+    if (Test-Path $kept) { return $kept }
+    return $null
+}
+
+# Merges ini lines into $Into (ordered: section -> ordered key -> value).
+# Later calls win key by key; comments and blank lines are dropped. Keys
+# before any section header go to [vr] (as -Ini has always treated them).
+function Merge-IniLines($Into, [string[]]$Lines) {
+    $sec = 'vr'
+    foreach ($raw in $Lines) {
+        $l = ($raw -replace '^\s*[;#].*$', '').Trim()
+        if (-not $l) { continue }
+        if ($l -match '^\[(.+)\]$') { $sec = $matches[1].Trim().ToLower(); continue }
+        if ($l -notmatch '^([^=]+)=(.*)$') { continue }
+        $k = $matches[1].Trim(); $v = $matches[2].Trim()
+        if (-not $Into.Contains($sec)) { $Into[$sec] = [ordered]@{} }
+        $match = @($Into[$sec].Keys | Where-Object { $_ -ieq $k })
+        if ($match.Count) { $Into[$sec][$match[0]] = $v } else { $Into[$sec][$k] = $v }
+    }
+}
+
+# -UserSettings: start from the player's psyvr.ini (power slots, first-person
+# preset, HUD, theatre ...), so a test sees what the player sees; -Ini lines
+# and the harness's keys (runtime, [debug]) still win.
+function Start-TestGame([string[]]$Ini = @(), [switch]$Continue, [string]$Save = '', [string]$Level = '', [switch]$Force,
+                        [switch]$UserSettings) {
     if ($Level -and ($Save -or $Continue)) { throw "Start-TestGame: -Level and -Save / -Continue exclude each other" }
     if ($Level -and $Level -notmatch '^[A-Za-z0-9]{4}$') { throw "Start-TestGame: -Level takes a 4-character level code (e.g. CARE, MMI1)" }
     if ($Continue -and -not $Save) { $Save = 'gpc' }
@@ -533,25 +563,29 @@ function Start-TestGame([string[]]$Ini = @(), [switch]$Continue, [string]$Save =
     }
     # -Ini's [vr] keys go into the one [vr] section: of a repeated section
     # only the first is read, so a second [vr] was ignored.
-    $vrKeys = @(); $other = @(); $sec = ''
-    foreach ($l in $Ini) {
-        if ($l -match '^\s*\[(.+)\]\s*$') { $sec = $matches[1] }
-        if ($sec -ieq 'vr') { if ($l -notmatch '^\s*\[') { $vrKeys += $l } }
-        else { $other += $l }
-    }
-    $lines = @($TestIniMark, '[vr]', "xr_runtime_json=$SimJson") + $vrKeys + $other
+    # The test ini, merged key by key (a repeated section or key is read only
+    # once, so lines are never just appended): the player's settings first
+    # with -UserSettings, then -Ini, then the harness's own keys.
     # skip_fullscreen_passes=1: the game's full-screen effect passes stay off
-    # in tests, as the user plays (they block sprites the mod cannot place in
-    # the world, and shots taken with them on are not comparable).
+    # in tests (they block sprites the mod cannot place in the world, and
+    # shots taken with them on are not comparable).
     # autosave=0: the game's level-load autosave always writes slot 0 of the
     # profile in use, the player's profile 2 (docs/findings.md 2026-11-29).
-    $debugLines = @('control_pipe=1', 'hang_exit_seconds=20', 'hot_reload=1', 'skip_fullscreen_passes=1', 'autosave=0')
-    $at = [Array]::IndexOf($lines, '[debug]')
-    if ($at -ge 0) {
-        $rest = if ($at + 1 -lt $lines.Count) { @($lines[($at + 1)..($lines.Count - 1)]) } else { @() }
-        $lines = @($lines[0..$at]) + $debugLines + $rest
+    $merged = [ordered]@{}
+    if ($UserSettings) {
+        $user = Get-UserIniPath
+        if (-not $user) { throw "Start-TestGame -UserSettings: no player psyvr.ini (game folder or $SettingsStore)" }
+        Merge-IniLines $merged (Get-Content $user -Encoding UTF8)
+        "settings: the test uses the player's settings from $user"
     }
-    else { $lines = $lines + '[debug]' + $debugLines }
+    Merge-IniLines $merged $Ini
+    Merge-IniLines $merged @('[vr]', "xr_runtime_json=$SimJson", '[debug]', 'control_pipe=1', 'hang_exit_seconds=20',
+                             'hot_reload=1', 'skip_fullscreen_passes=1', 'autosave=0')
+    $lines = @($TestIniMark)
+    foreach ($s in $merged.Keys) {
+        $lines += "[$s]"
+        foreach ($k in $merged[$s].Keys) { $lines += "$k=$($merged[$s][$k])" }
+    }
     Set-Content $TestIni -Encoding Unicode -Value ($lines -join "`r`n")
     Set-SimDisplaySettings
     # Fresh logs, so waits only see this launch.
@@ -585,9 +619,9 @@ function Set-SimDisplaySettings {
 # with -Save / -Continue for that save's level), then -Wait more seconds;
 # reports whether the game is alive plus the key log lines. Stops it unless -Keep.
 function Quick-Vr([string[]]$Ini = @(), [int]$Wait = 10, [switch]$Keep, [switch]$Continue, [string]$Save = '',
-                  [string]$Level = '', [switch]$Force = $true) {
+                  [string]$Level = '', [switch]$Force = $true, [switch]$UserSettings) {
     if ($Continue -and -not $Save) { $Save = 'gpc' }
-    Start-TestGame -Ini $Ini -Save $Save -Level $Level -Force:$Force
+    Start-TestGame -Ini $Ini -Save $Save -Level $Level -Force:$Force -UserSettings:$UserSettings
     if ($null -eq (Wait-Log $PsyLog 'first frame accepted' 300)) { 'no VR frame (see psyvr.log)' }
     elseif ($Level -and $null -eq (Wait-Status $Level.ToUpper() 300)) { "never reached level $($Level.ToUpper())" }
     elseif ($Level) { "in level $($Level.ToUpper()) (loaded from the main menu)" }
@@ -987,7 +1021,8 @@ function Psy-TkClaw {
 # PASS / FAIL per item. Eye pictures and summary.json are kept in
 # <ShotDir>\smoke_<time>\. Ends with Clean-Game unless -Keep. Refuses to run
 # while the game is running unless -Force. Returns the summary object.
-function Run-Smoke([string[]]$Ini = @(), [string]$Save = 'gpc', [int]$Settle = 8, [switch]$Keep, [switch]$Force) {
+function Run-Smoke([string[]]$Ini = @(), [string]$Save = 'gpc', [int]$Settle = 8, [switch]$Keep, [switch]$Force,
+                   [switch]$UserSettings) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $out = Join-Path $ShotDir ('smoke_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
     New-Item -ItemType Directory -Force $out | Out-Null
@@ -997,7 +1032,7 @@ function Run-Smoke([string[]]$Ini = @(), [string]$Save = 'gpc', [int]$Settle = 8
     }
     $eyes = $null; $simFps = $null; $perf = $null
     try {
-        Start-TestGame -Ini $Ini -Save $Save -Force:$Force
+        Start-TestGame -Ini $Ini -Save $Save -Force:$Force -UserSettings:$UserSettings
         $up = Wait-Log $PsyLog 'vr: up' 300
         Add-Check 'OpenXR session up' ($null -ne $up) "$up"
         $first = Wait-Log $PsyLog 'first frame accepted' 120
@@ -1165,18 +1200,6 @@ function Psy-Teleport([string]$Name = '', [double[]]$Pos = $null, [switch]$NoSte
         & $write
     }
     Psy-Where
-}
-
-# From a loaded `circus` save: to the tent with the enemy for targeting tests
-# (it barely moves and does not attack). Teleporting straight in skips the
-# door's trigger and no enemy spawns, so: the door, a walk through it (the
-# interior is at Y ~ -23392), then the recorded spot and Raz's facing.
-function Psy-GotoEnemy {
-    Psy-Teleport aiming_door | Out-Null
-    $w = Psy-Walk -Seconds 2 -Spot aiming_door
-    if (-not $w.Raz -or $w.Raz[1] -gt -20000) { throw "the walk did not go through the door (Raz at $($w.Raz -join ', '))" }
-    Start-Sleep 1
-    Psy-Teleport aiming_tent_enemy -NoStep
 }
 
 # Walks Raz for -Seconds towards a world heading (-Yaw, degrees, as Psy-Where's

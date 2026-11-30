@@ -78,6 +78,12 @@ namespace psyvr
     // VR session submits from (the game's loader thread draws and presents
     // loading screens, docs/findings.md 2026-11-17). False before VR runs.
     bool game_loading_screen();
+    // [vr] sky_lock: for a sky draw (drawn round the camera), a rotation of
+    // game view space (D3D view, row vectors) applied before the eyes' own
+    // view, so the sky is shown at its held heading (game_psy.cpp sky_frame).
+    // False when the sky is drawn as everything else is.
+    struct Mat4;
+    bool game_sky_correction(Mat4* out);
 
     // Addresses of the game's stored XInput GetState / SetState function
     // pointers, for the VR pad hook (vr_pad.cpp): the exe's import slots for
@@ -120,6 +126,8 @@ namespace psyvr
     bool game_melee_step(char step);
     // Control pipe: "melee a|b|c" forces that step and presses X.
     std::string game_melee_command(const char* step);
+    // Control pipe: Levitation without a button (levitate on|off|status).
+    std::string game_levitate_command(const char* arg);
     SwatDebug game_swat_debug();
     // Telekinesis aimed by hand ([body] tk_*), for the overlay: the player's
     // claw state (-1 unreadable), whether it holds something (the throw

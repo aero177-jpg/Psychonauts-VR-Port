@@ -82,6 +82,9 @@ namespace psyvr
     // 6 = its target's full-screen clear, done as a Clear; 7 = the object,
     // once per eye into its target and again into the back buffer's stencil;
     // 8 = its full-screen composite, drawn once where that stencil is set.
+    // 9 = a draw of the power slots ([hud] power_slots): into their own
+    // texture (hud_power_draw), with c10 / c11 set by
+    // stereo_before_single_draw so their corner fills it; stereo_end after.
     int stereo_plan_draw();
     void stereo_begin_eye(IDirect3DDevice9* device, int eye);
     void stereo_end(IDirect3DDevice9* device);
@@ -137,6 +140,13 @@ namespace psyvr
         {
             stereo_before_single_draw(device);
             return hud_draw(device, draw);
+        }
+        if (plan == 9)
+        {
+            stereo_before_single_draw(device);
+            const HRESULT r = hud_power_draw(device, draw);
+            stereo_end(device);
+            return r;
         }
         HRESULT hr = D3D_OK;
         for (int eye = 0; eye < 2; ++eye)

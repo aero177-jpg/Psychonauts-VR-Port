@@ -82,20 +82,46 @@ namespace psyvr
     // The same with each eye's own [u0, u1] of the texture (eye 0 left), and
     // `opaque`: the texture's alpha ignored (no blending). `screen_uv`: the
     // texture is a copy of the back buffer and each pixel of the quad shows
-    // the same pixel of it (u0 / u1 unused): a cut-out.
+    // the same pixel of it (u0 / u1 unused): a cut-out. `fade` (0 .. 1)
+    // scales the (premultiplied) texture: 0 = not drawn.
     void hud_draw_panel_eyes(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer,
                              IDirect3DTexture9* texture, const Mat4& panel_to_room,
                              const Mat4& head_to_room, float half_w, float half_h,
                              const float u0[2], const float u1[2], bool clear_eyes, bool opaque,
-                             bool screen_uv = false);
+                             bool screen_uv = false, float fade = 1.0f);
 
     // The theatre's window (screen space -> room, metres; +z away from the
     // viewer): placed in front of the head when the theatre opens, at a
     // recentre and at a new distance. False before a head pose.
     bool hud_theatre_window(Mat4* window_to_room);
 
-    // Implementation of hud_draw.
-    bool hud_begin_draw(IDirect3DDevice9* device);
+    // The power slots' corner of the game's 2D screen, in its 2D units (480
+    // high): from x kPowerSlotsX0, this wide, and this high from the
+    // screen's bottom (docs/findings.md 2026-11-30: the slots' draw boxes
+    // span x 566 .. 720, y 284 .. 472). Fixed units, not the screen's right
+    // edge: Astralathe's widescreen layout moves the slots a fixed 100 units
+    // right of the 640 layout whatever the screen's width (the right edge
+    // was 759 in the simulator, 877 on a 4992 x 2152 headset buffer, the
+    // slots in the same place). stereo.cpp moves a 2D draw whose centre is
+    // inside it and that is no bigger; the texture and the panel on the hand
+    // have its shape.
+    const float kPowerSlotsX0 = 529.0f;
+    const float kPowerSlotsUnitsW = 230.0f;
+    const float kPowerSlotsUnitsH = 190.0f;
+
+    // [hud] power_slots: the power slots' draws (stereo.cpp, plan 9) go into
+    // a small texture of their own, the slots' corner of the 2D screen
+    // filling it (the logic rescales their c10 / c11), and at Present
+    // (hud_power_composite, after hud_composite) that texture is a panel on
+    // the back of a hand, shown while it faces the head. Not drawn at all
+    // when the target cannot be made.
+    template <typename Draw>
+    HRESULT hud_power_draw(IDirect3DDevice9* device, Draw draw);
+    void hud_power_composite(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer);
+
+    // Implementation of hud_draw (power = into the power slots' texture,
+    // with its whole surface as the viewport).
+    bool hud_begin_draw(IDirect3DDevice9* device, bool power = false);
     void hud_end_draw(IDirect3DDevice9* device);
 
     template <typename Draw>
@@ -103,6 +129,16 @@ namespace psyvr
     {
         if (!hud_begin_draw(device))
             return draw();
+        const HRESULT hr = draw();
+        hud_end_draw(device);
+        return hr;
+    }
+
+    template <typename Draw>
+    HRESULT hud_power_draw(IDirect3DDevice9* device, Draw draw)
+    {
+        if (!hud_begin_draw(device, true))
+            return D3D_OK;
         const HRESULT hr = draw();
         hud_end_draw(device);
         return hr;

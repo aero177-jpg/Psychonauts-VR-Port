@@ -113,10 +113,23 @@ namespace psyvr
         void pointer_install(); // the menu pointer's mouse movement, below
         void movie_install();   // video playback, for the theatre, below
         void body_install();    // the first-person body's entity update hook, at the end
+        void ghost_hands_log(); // Raz's hands at the controllers in the other views: a line now and then
         void swat_frame();      // the swat gesture (melee), at the end
         void float_frame();     // the raised hand holding the float button, at the end
+        void lev_install();     // levitation without a button: its button check hook, at the end
+        void lev_frame();       // levitation without a button: when to get off, at the end
+        void tap_frame();       // a hand tapping the headset: Y, at the end
+        void clairvoyance_frame();  // the held tap's clairvoyance: its follow-up log, at the end
+        int control_handler_id_seh();
+        void fire_frame();      // the left arm held out: Firestarting, at the end
+        bool gestures_allowed();    // gameplay in VR: not a menu, the theatre or the settings panel
+        bool raz_locked_on_seh();
+        bool lev_gesture(unsigned n, float speed);  // the push down on the ground, at the end
+        bool raz_action_state_seh(char* buf, size_t size);
+        bool in_air_state(const char* s);
         void tk_aim_frame();    // telekinesis aimed by hand: the claw state, for the overlay
         void tk_install();      // telekinesis aimed by hand: the aim stick hook, at the end
+        void blast_install();   // a psi blast with no target aimed by the head, at the end
 
         // First person in Raz's body ([controls] first_person_body): chosen in
         // the view switch (game thread, game_frame); while it is chosen the
@@ -675,6 +688,8 @@ namespace psyvr
         detail_install();
         body_install();
         tk_install();
+        blast_install();
+        lev_install();
         if (vr_ready())
         {
             pointer_install();
@@ -979,13 +994,44 @@ namespace psyvr
         // the game's own framing. [vr] horizon_lock_off_levels: levels that
         // play better with the game's own camera (the start menu, Sasha's Shooting
         // Gallery, the Milkman Conspiracy).
+        // A level of horizon_lock_off_levels under "auto".
+        bool in_lock_off_level()
+        {
+            return config().horizon_lock == Config::HorizonAuto &&
+                   level_in_list(config().horizon_lock_off_levels, game_level_name());
+        }
+
+        // [vr] horizon_lock_gravity_levels under "auto": the lock stays,
+        // levelled against Raz's own gravity (the seats' frame,
+        // GodSeatState::grav) instead of world up. Wins over the off list.
+        bool in_lock_gravity_level()
+        {
+            return config().horizon_lock == Config::HorizonAuto &&
+                   level_in_list(config().horizon_lock_gravity_levels, game_level_name());
+        }
+
+        bool horizon_lock_gravity_mode()
+        {
+            return !game_theatre_showing() && in_lock_gravity_level();
+        }
+
         bool horizon_lock_applies()
         {
             const int mode = config().horizon_lock;
             return !(mode == Config::HorizonOff || game_theatre_showing() ||
-                     (mode == Config::HorizonAuto &&
-                      level_in_list(config().horizon_lock_off_levels, game_level_name())));
+                     (in_lock_off_level() && !in_lock_gravity_level()));
         }
+
+        // The view's up is Raz's, not world up: horizon lock off, or levelled
+        // against his gravity (GodFrameIn::gravity, the sky lock).
+        bool view_follows_gravity()
+        {
+            return !horizon_lock_applies() || horizon_lock_gravity_mode();
+        }
+
+        // The seats' frame (GodSeatState::grav) as of the last chase update:
+        // update_horizon_lock levels in it.
+        float g_lock_grav[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
 
         void update_horizon_lock()
         {
@@ -1003,8 +1049,16 @@ namespace psyvr
             }
             for (float& c : q)
                 c /= len;
+            float rw[3][3];
+            quat_to_matrix(q, rw);
+            // In the seats' frame (identity but under horizon_lock_gravity_levels):
+            // r = G^T R, levelled there; the correction R_lev^T R is then
+            // R_yaw^T r, the same expression.
             float r[3][3];
-            quat_to_matrix(q, r);
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    r[i][j] = g_lock_grav[0][i] * rw[0][j] + g_lock_grav[1][i] * rw[1][j] +
+                              g_lock_grav[2][i] * rw[2][j];
             // Forward = R * (0, 0, -1); yaw so that R_yaw * (0, 0, -1) = (-sin, 0, -cos).
             const float fx = -r[0][2], fz = -r[2][2];
             if (fx * fx + fz * fz < 1e-6f)
@@ -1500,6 +1554,29 @@ namespace psyvr
             return fabsf(view[3][3] - 1.0f) < 1e-3f;
         }
 
+        // The game camera's world -> view matrix (row-vector; camera + 0x50,
+        // as read_lock_target reads it), for the camera the game draws with.
+        bool game_camera_view_seh(float view[4][4])
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const char* camera = game ? *reinterpret_cast<char* const*>(game + 0x8C98) : nullptr;
+                if (!camera)
+                    return false;
+                memcpy(view, camera + 0x50, 64);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+            for (int r = 0; r < 4; ++r)
+                for (int c = 0; c < 4; ++c)
+                    if (!std::isfinite(view[r][c]))
+                        return false;
+            return fabsf(view[3][3] - 1.0f) < 1e-3f;
+        }
+
         bool read_camera_rot(const char* camera, float rot[3][3])
         {
             float q[4];
@@ -1685,6 +1762,7 @@ namespace psyvr
             in.first_person = first_person;
             in.lock = horizon_lock_applies();
             in.raz_up_ok = read_raz_up(in.raz_up);
+            in.gravity = view_follows_gravity();
             in.real_dt = real_dt;
             in.dt_ms = dt;
             VrRightStick rs;
@@ -1705,6 +1783,7 @@ namespace psyvr
                 g_seat.glide = 1.0f;
                 return;
             }
+            memcpy(g_lock_grav, g_seat.grav, sizeof(g_lock_grav));
             apply_writes(camera);
             // A plain view on its own leaves the draws to the game camera.
             if (!g_out.seat)
@@ -1817,32 +1896,120 @@ namespace psyvr
         // frame as a real click does. 0x102 = the left button (the confirm,
         // 0x405DB0(0), tests it). Through the mouse a list (Load, Save) takes
         // the row under the cursor; pad A took the pad's selected row.
+        // But a click on a Load / Save row only selects it (the pages'
+        // activate, 0x674B00 / 0x6764A0: a hovered row and the left button
+        // -> selection = hover; otherwise the selected row is loaded or
+        // saved). So there the row under the pointer becomes the selection
+        // as the pointer reaches it (A then takes it too), and the trigger is
+        // Enter (0x1C, also the confirm), which loads or saves it.
         typedef void(__cdecl* PFN_MouseDelta)(float* dx, float* dy);
         PFN_MouseDelta g_mouse_delta = nullptr;
         void* const kCursorUpdateReturn = reinterpret_cast<void*>(0x535218);
         typedef void(__cdecl* PFN_KeyEvent)(int code, bool down);
         const PFN_KeyEvent kKeyEvent = reinterpret_cast<PFN_KeyEvent>(0x405470);
         const int kMouseLeft = 0x102;
+        const int kKeyEnter = 0x1C;
         bool g_pointer_button = false;      // what we last told the game
+        int g_pointer_code = kMouseLeft;    // and with which key
+
+        // The Load or Save page's row under the game's cursor, if that page
+        // drew the row last frame. The UI menu (*(GameApp + 0x8C64)) keeps
+        // the hot regions of the last draws (+ 0x7C bytes, 32 each, at
+        // + 0x84; a region: rect, int* hover (+ 0x10), its index (+ 0x14));
+        // a page left open in the background draws none, so its stale hover
+        // is not taken. The pages (UI menu + 0x1D0 -> + 0x160 Load, vtable
+        // 0x71BE44, + 0x164 Save, 0x71BF44): selection + 0xF0, hover
+        // + 0x114; rows below Load + 0x134, below Save + 0x23C - 1.
+        bool list_row_hovered(uintptr_t game, uintptr_t* page_out, int* row_out)
+        {
+            const uintptr_t ui = *reinterpret_cast<const uintptr_t*>(game + 0x8C64);
+            if (!ui)
+                return false;
+            // A yes / no dialog is open (its count, as the cursor update
+            // 0x5351A0 reads it): it takes the click, not the list.
+            const uintptr_t dialogs = *reinterpret_cast<const uintptr_t*>(game + 0x88D8);
+            if (dialogs)
+            {
+                const uintptr_t d = *reinterpret_cast<const uintptr_t*>(dialogs + 4);
+                if (d && *reinterpret_cast<const int*>(d + 0x10) > 0)
+                    return false;
+            }
+            const uintptr_t pages = *reinterpret_cast<const uintptr_t*>(ui + 0x1D0);
+            if (!pages)
+                return false;
+            const struct { int slot; uintptr_t vtable; int rows_at; int rows_less; } kPages[] = {
+                { 0x160, 0x71BE44, 0x134, 0 },
+                { 0x164, 0x71BF44, 0x23C, 1 },
+            };
+            for (const auto& k : kPages)
+            {
+                const uintptr_t page = *reinterpret_cast<const uintptr_t*>(pages + k.slot);
+                if (!page || *reinterpret_cast<const uintptr_t*>(page) != k.vtable)
+                    continue;
+                const int hover = *reinterpret_cast<const int*>(page + 0x114);
+                const int rows = *reinterpret_cast<const int*>(page + k.rows_at) - k.rows_less;
+                if (hover < 0 || hover >= rows)
+                    continue;
+                const unsigned regions = *reinterpret_cast<const unsigned*>(ui + 0x7C) >> 5;
+                const uintptr_t data = *reinterpret_cast<const uintptr_t*>(ui + 0x84);
+                if (!data || regions > 4096)
+                    continue;
+                for (unsigned i = 0; i < regions; ++i)
+                {
+                    const uintptr_t r = data + i * 32;
+                    if (*reinterpret_cast<const uintptr_t*>(r + 0x10) == page + 0x114 &&
+                        *reinterpret_cast<const int*>(r + 0x14) == hover)
+                    {
+                        *page_out = page;
+                        *row_out = hover;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        uintptr_t g_synced_page = 0;        // the row last made the selection
+        int g_synced_row = -1;
 
         void __cdecl mouse_delta_detour(float* dx, float* dy)
         {
             g_mouse_delta(dx, dy);
             if (_ReturnAddress() != kCursorUpdateReturn || !dx || !dy)
                 return;
-            const bool button = pointer_mouse_down();
-            if (button != g_pointer_button)
-            {
-                g_pointer_button = button;
-                kKeyEvent(kMouseLeft, button);
-            }
             float tx = 0.0f, ty = 0.0f;
-            if (!pointer_game_target(&tx, &ty))
-                return;
+            const bool on_menu = pointer_game_target(&tx, &ty);
+            const bool button = pointer_mouse_down();
             __try
             {
                 const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
-                if (!game)
+                uintptr_t page = 0;
+                int row = -1;
+                const bool on_row = game && (on_menu || button) && list_row_hovered(game, &page, &row);
+                // The row under the pointer is the selection: once as it
+                // gets there (the stick can move it on), and at a press.
+                if (on_row && (page != g_synced_page || row != g_synced_row ||
+                               (button && !g_pointer_button)))
+                {
+                    *reinterpret_cast<int*>(page + 0xF0) = row;
+                    static unsigned told = 0;
+                    if ((page != g_synced_page || row != g_synced_row) && told++ < 40)
+                        log("pointer: list row %d is the selection", row);
+                }
+                if (on_row)
+                {
+                    g_synced_page = page;
+                    g_synced_row = row;
+                }
+                else if (on_menu)
+                    g_synced_row = -1;
+                if (button != g_pointer_button)
+                {
+                    if (button)
+                        g_pointer_code = on_row ? kKeyEnter : kMouseLeft;
+                    g_pointer_button = button;
+                    kKeyEvent(g_pointer_code, button);
+                }
+                if (!on_menu || !game)
                     return;
                 const float* cursor = reinterpret_cast<const float*>(game + 0x9E58);
                 *dx = tx - cursor[0];
@@ -1872,10 +2039,169 @@ namespace psyvr
                              reinterpret_cast<void**>(&g_screen_size), kScreenSizeBytes, sizeof(kScreenSizeBytes),
                              "screen size for detail culling");
         }
+
+        // [vr] sky_lock (docs/findings.md 2026-11-30). In levels with their
+        // own gravity (horizon lock off) the sky is fixed in the world, drawn
+        // round the camera (stereo.cpp's sky rule), and turns in the eyes only
+        // because the camera rolls and tips with Raz. Held: the sky gets its
+        // own frame (g_sky_rot, camera -> world as the game's), which takes
+        // each frame only the turn of the view's frame about its own up (stick
+        // turns, the camera swinging round), not its pitch or roll. It starts
+        // equal to the view (no jump) and starts again so on a cut. The view's
+        // frame ("anchor") is god mode's / the body view's seat while one is
+        // drawn, else the game camera.
+        SRWLOCK g_sky_lock = SRWLOCK_INIT;
+        bool g_sky_on = false;
+        float g_sky_rot[3][3] = {};
+        float g_sky_prev[3][3] = {};        // last frame's anchor
+        const float kSkyCutCos = 0.866f;    // a turn of more than 30 deg in a frame: a cut
+
+        // The anchor (the frame the eyes are seated in) and the game camera
+        // the draws use, now.
+        bool sky_anchor(float anchor[3][3], float cam[3][3])
+        {
+            AcquireSRWLockShared(&g_god_lock);
+            const GodShared s = g_god;
+            ReleaseSRWLockShared(&g_god_lock);
+            if (s.ran)
+            {
+                memcpy(anchor, s.rot, sizeof(s.rot));
+                return read_camera_rot(s.camera, cam);
+            }
+            const char* camera = nullptr;
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                camera = game ? *reinterpret_cast<char* const*>(game + 0x8C98) : nullptr;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+            if (!camera || !read_camera_rot(camera, cam))
+                return false;
+            memcpy(anchor, cam, sizeof(float) * 9);
+            return true;
+        }
+
+        void m3_orthonormalize(float g[3][3])
+        {
+            float y[3] = { g[0][1], g[1][1], g[2][1] }, z[3] = { g[0][2], g[1][2], g[2][2] };
+            float n = sqrtf(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]);
+            if (!(n > 1e-6f))
+                return;
+            for (float& v : y)
+                v /= n;
+            const float d = z[0] * y[0] + z[1] * y[1] + z[2] * y[2];
+            for (int k = 0; k < 3; ++k)
+                z[k] -= d * y[k];
+            n = sqrtf(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
+            if (!(n > 1e-6f))
+                return;
+            for (float& v : z)
+                v /= n;
+            const float x[3] = { y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0] };
+            for (int k = 0; k < 3; ++k)
+            {
+                g[k][0] = x[k];
+                g[k][1] = y[k];
+                g[k][2] = z[k];
+            }
+        }
+
+        // At Present, for the frame just drawn (before god_present clears
+        // its seat).
+        void sky_frame()
+        {
+            float anchor[3][3], cam[3][3];
+            const bool want = vr_ready() && config().sky_lock && view_follows_gravity() &&
+                              !game_theatre_showing() && sky_anchor(anchor, cam);
+            static char level[32] = "";
+            const bool new_level = strcmp(level, game_level_name()) != 0;
+            if (new_level)
+                strcpy_s(level, game_level_name());
+            AcquireSRWLockExclusive(&g_sky_lock);
+            if (!want)
+            {
+                if (g_sky_on)
+                    log("sky: follows the camera again");
+                g_sky_on = false;
+                ReleaseSRWLockExclusive(&g_sky_lock);
+                return;
+            }
+            // The anchor's turn since last frame, in last frame's anchor axes.
+            float d[3][3];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    d[i][j] = g_sky_prev[0][i] * anchor[0][j] + g_sky_prev[1][i] * anchor[1][j] +
+                              g_sky_prev[2][i] * anchor[2][j];
+            const float cos_turn = 0.5f * (d[0][0] + d[1][1] + d[2][2] - 1.0f);
+            if (!g_sky_on || new_level || cos_turn < kSkyCutCos)
+            {
+                log("sky: held (%s)", !g_sky_on ? "the view follows Raz's gravity" : new_level ? "new level" : "a cut");
+                memcpy(g_sky_rot, anchor, sizeof(g_sky_rot));
+                g_sky_on = true;
+            }
+            else
+            {
+                // Only the turn about the anchor's up: where it takes the
+                // back axis (column 2), seen from above.
+                const float fx = d[0][2], fz = d[2][2];
+                if (fx * fx + fz * fz > 1e-6f)
+                {
+                    const float a = atan2f(fx, fz);
+                    const float c = cosf(a), s = sinf(a);
+                    const float ry[3][3] = { { c, 0, s }, { 0, 1, 0 }, { -s, 0, c } };
+                    float r[3][3];
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j)
+                            r[i][j] = g_sky_rot[i][0] * ry[0][j] + g_sky_rot[i][1] * ry[1][j] +
+                                      g_sky_rot[i][2] * ry[2][j];
+                    memcpy(g_sky_rot, r, sizeof(r));
+                    m3_orthonormalize(g_sky_rot);
+                }
+            }
+            memcpy(g_sky_prev, anchor, sizeof(g_sky_prev));
+            ReleaseSRWLockExclusive(&g_sky_lock);
+        }
+    }
+
+    bool game_sky_correction(Mat4* out)
+    {
+        AcquireSRWLockShared(&g_sky_lock);
+        const bool on = g_sky_on;
+        float sky[3][3];
+        memcpy(sky, g_sky_rot, sizeof(sky));
+        ReleaseSRWLockShared(&g_sky_lock);
+        float anchor[3][3], cam[3][3];
+        if (!on || !out || !sky_anchor(anchor, cam))
+            return false;
+        // Game view v = S cam^T w (S = diag(1, 1, -1)); the eyes take v as
+        // seen from the anchor. For the sky they get it as seen from the
+        // held frame instead: v' = S cam^T anchor sky^T cam S v, which as a
+        // row-vector matrix is its transpose, S M S with
+        // M = cam^T sky anchor^T cam.
+        float a[3][3], b[3][3], m[3][3];
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+            {
+                a[i][j] = cam[0][i] * sky[0][j] + cam[1][i] * sky[1][j] + cam[2][i] * sky[2][j];    // cam^T sky
+                b[i][j] = anchor[0][i] * cam[0][j] + anchor[1][i] * cam[1][j] + anchor[2][i] * cam[2][j]; // anchor^T cam
+            }
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                m[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+        static const float kS[3] = { 1.0f, 1.0f, -1.0f };
+        *out = Mat4::identity();
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                out->m[i][j] = kS[i] * kS[j] * m[i][j];
+        return true;
     }
 
     void game_frame()
     {
+        sky_frame();
         god_present();
         // [camera] start_menu_zoom: nearer the start menu's 3D scene.
         start_menu_zoom_frame();
@@ -1896,10 +2222,18 @@ namespace psyvr
         // game's own, entered and left with a short R3 as a tap does; the
         // eyes glide between them (god_frame.cpp).
         first_person_patch_frame();
+        // Leaving first person for classic also resets the view (as a tap
+        // does): the chase camera was left where it was while first person
+        // showed (in the body Raz turns with the head under it), so classic
+        // would come back from there instead of behind Raz.
+        auto reset_after_first_person = [] {
+            g_view_reset_until = GetTickCount64() + 1500;
+        };
         if (g_body_view && !config().controls.first_person_body)
         {
             g_body_view = false;
-            log("view: first person in Raz's body turned off -> classic");
+            reset_after_first_person();
+            log("view: first person in Raz's body turned off -> classic, behind Raz");
         }
         if (vr_pad_take_god_toggle())
         {
@@ -1909,14 +2243,16 @@ namespace psyvr
                 g_body_view = false;
                 if (c.god_mode)
                     config_save_setting(L"god", L"enabled", L"0");
-                log("view: first person (body) -> classic (right stick held)");
+                reset_after_first_person();
+                log("view: first person (body) -> classic, behind Raz (right stick held)");
             }
             else if (in_first_person())
             {
                 vr_pad_press_r3();
                 if (c.god_mode)
                     config_save_setting(L"god", L"enabled", L"0");
-                log("view: first person -> classic (right stick held)");
+                reset_after_first_person();
+                log("view: first person -> classic, behind Raz (right stick held)");
             }
             else if (c.god_mode)
             {
@@ -1957,6 +2293,11 @@ namespace psyvr
         }
         swat_frame();
         float_frame();
+        ghost_hands_log();
+        lev_frame();
+        tap_frame();
+        clairvoyance_frame();
+        fire_frame();
         tk_aim_frame();
         zoom_frame();
         hold_settings_frame();
@@ -2584,6 +2925,27 @@ namespace psyvr
             }
         }
 
+        // His head's subtree (neckJA_1 down: head, pupils, head end) moved up
+        // by dy units in skeleton space (y up), in + 0x00 only: the bone
+        // positions the game asks for (the psi blast's start, joint world
+        // positions), not what is drawn (+ 0x40, folded away in hands only).
+        // The animation rebuilds + 0x00 every frame, so nothing builds up.
+        void body_raise_head_seh(float dy)
+        {
+            if (!(dy > 0.5f || dy < -0.5f))
+                return;
+            __try
+            {
+                const BodyCache& c = g_body;
+                for (unsigned i = 0; i < c.body_count; ++i)
+                    if (c.hide[i])
+                        reinterpret_cast<float*>(c.body_bones + i * 0xB0)[13] += dy;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
         // The fingers curled (a hand following its controller): each bending
         // joint turns, with the rest of its finger, about its own z axis (the
         // axis the animation bends them about) through the joint. The index
@@ -2801,6 +3163,140 @@ namespace psyvr
                 turning = false;
         }
 
+        // --- The world matrix Raz is drawn with
+        // The fragment draw (0x44A170) does not draw with his entity matrix
+        // (entity + 0x10, + 0x10, what the arms' answer is worked out with)
+        // but with his mesh instance's (item + 0x14), cached at its + 0xF0 by
+        // FUN_00438390 (fastcall, ecx = the instance, returns the cache) from
+        // the instance's own position and rotation, which follow the entity a
+        // step later. While he moves or turns the two differ, so hands placed
+        // with the entity matrix trailed the controllers (most with the stick
+        // in the classic view, user 2026-11-30). The pose is worked out with,
+        // or corrected to, the matrix the draw uses. docs/findings.md.
+        typedef float*(__fastcall* PFN_NodeWorld)(uintptr_t node);
+
+        // Raz's body fragment (not the hat's or the pack's): its mesh instance
+        // is his + 0xA8 (or what that links to).
+        bool raz_body_item_seh(const char* item)
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                if (!raz)
+                    return false;
+                const uintptr_t inst = *reinterpret_cast<const uintptr_t*>(item + 0x14);
+                return inst > 1 && (inst == *reinterpret_cast<const uintptr_t*>(raz + 0xA8) || inst == raz_mesh_seh(nullptr));
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // The world matrix the draw of `item` uses (the same call it makes).
+        bool item_world_seh(const char* item, Mat4* out)
+        {
+            __try
+            {
+                const uintptr_t inst = *reinterpret_cast<const uintptr_t*>(item + 0x14);
+                if (inst <= 1)
+                    return false;
+                const float* m = reinterpret_cast<PFN_NodeWorld>(0x438390)(inst);
+                if (!m)
+                    return false;
+                memcpy(out->m, m, 64);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // Use the draw's matrix `draw` for one worked out with `entity` only
+        // if they are close (the same rotation scale, under 3 m apart): a
+        // guard against a reading that is not what was thought.
+        bool draw_world_plausible(const Mat4& entity, const Mat4& draw)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                const float le = sqrtf(entity.m[i][0] * entity.m[i][0] + entity.m[i][1] * entity.m[i][1] +
+                                       entity.m[i][2] * entity.m[i][2]);
+                const float ld = sqrtf(draw.m[i][0] * draw.m[i][0] + draw.m[i][1] * draw.m[i][1] +
+                                       draw.m[i][2] * draw.m[i][2]);
+                if (!(le > 1e-4f) || !(fabsf(ld / le - 1.0f) < 0.05f))
+                    return false;
+            }
+            const float dx = draw.m[3][0] - entity.m[3][0], dy = draw.m[3][1] - entity.m[3][1],
+                        dz = draw.m[3][2] - entity.m[3][2];
+            return dx * dx + dy * dy + dz * dz < 300.0f * 300.0f && fabsf(draw.m[3][3] - 1.0f) < 1e-3f;
+        }
+
+        // A line now and then: how far the two matrices were apart.
+        struct DrawWorldStats
+        {
+            unsigned used = 0, rejected = 0;
+            float max_move = 0.0f;      // units
+        };
+        DrawWorldStats g_draw_world;
+
+        void draw_world_note(const Mat4& entity, const Mat4& draw, bool used)
+        {
+            if (!used)
+            {
+                if (!g_draw_world.rejected++)
+                    log("hands: Raz's draw matrix not used (pos %.0f %.0f %.0f vs entity %.0f %.0f %.0f)",
+                        draw.m[3][0], draw.m[3][1], draw.m[3][2], entity.m[3][0], entity.m[3][1], entity.m[3][2]);
+                return;
+            }
+            ++g_draw_world.used;
+            const float dx = draw.m[3][0] - entity.m[3][0], dy = draw.m[3][1] - entity.m[3][1],
+                        dz = draw.m[3][2] - entity.m[3][2];
+            const float d = sqrtf(dx * dx + dy * dy + dz * dz);
+            if (d > g_draw_world.max_move)
+                g_draw_world.max_move = d;
+        }
+
+        // Body view: the arms were worked out in his update with the entity
+        // matrix; before his first fragment of the frame is drawn they are
+        // moved by entity * inverse(draw), so they land on the controllers
+        // in the matrix the draw uses.
+        struct BodyArmsFix
+        {
+            bool pending = false;
+            Mat4 entity;
+        };
+        BodyArmsFix g_body_fix;
+
+        void body_arms_fix_seh(const Mat4& move)
+        {
+            __try
+            {
+                const BodyCache& c = g_body;
+                for (unsigned i = 0; i < c.body_count; ++i)
+                    if (c.cls[i])
+                        mat_mul_into(reinterpret_cast<float*>(c.body_bones + i * 0xB0 + 0x40), move);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        void body_arms_fix(const char* item)
+        {
+            if (!g_body_fix.pending || !raz_body_item_seh(item))
+                return;
+            g_body_fix.pending = false;
+            Mat4 draw, inv;
+            if (!item_world_seh(item, &draw))
+                return;
+            const bool ok = draw_world_plausible(g_body_fix.entity, draw) && invert(draw, &inv);
+            draw_world_note(g_body_fix.entity, draw, ok);
+            if (ok)
+                body_arms_fix_seh(g_body_fix.entity * inv);
+        }
+
         // The arms to the controllers (body_ik.h), in the body view.
         void body_arms_frame()
         {
@@ -2815,17 +3311,33 @@ namespace psyvr
             in.units_per_metre = config().world_scale;
             in.mode = config().body_arms;
             in.hand_scale = config().body_hand_scale;
+            // [body] raz_height lowers the world scale by 107 / eye_height
+            // (god_frame.cpp); the gloves shrink by as much, so they look
+            // the same size as at eye_height.
+            if (config().body_raz_height && config().body_eye_height > 1.0f)
+                in.hand_scale *= 107.0f / config().body_eye_height;
             for (int s = 0; s < 2; ++s)
                 in.arm[s].hand_ok = vr_hand_in_room_metres(s, &in.arm[s].hand_room);
             if (!logic_body_arms(in, out))
                 return;
             body_arms_apply_seh(out);
+            g_body_fix.entity = in.raz_world;
+            g_body_fix.pending = true;
             if (config().body_finger_curl)
                 for (int s = 0; s < 2; ++s)
                     if (out.arm[s].ok)
                         body_fingers_curl_seh(s);
             if (in.mode == 1)
+            {
                 body_hide_all_but_hands_seh(out, config().body_hide_wrists);
+                // [body] raise_head: with the eyes above his own (eye_height,
+                // not raz_height), his hidden head goes up to them, so what
+                // the game puts at his head (the psi blast starts at
+                // HeadJA_1's world position) starts where you are.
+                const Config& cfg = config();
+                if (cfg.body_raise_head && !cfg.body_raz_height)
+                    body_raise_head_seh(cfg.body_eye_height - 107.0f);
+            }
         }
 
         // The camera the game draws with is the chase camera (type 2) in its
@@ -2842,6 +3354,214 @@ namespace psyvr
             {
                 return false;
             }
+        }
+
+        // --- Raz's hands at the controllers in the other views ([body] show_hands)
+        // As the Legend mod does it: the hands-only body, drawn a second time.
+        // At his first fragment drawn in a frame (not in his update: the
+        // chase camera moves after it, so the classic view's hands trailed the
+        // camera by a frame, user 2026-11-30) the hands-only pose is worked
+        // out on his real bones with the current view's seat (g_out: the game camera in
+        // the classic view, scale 1; god mode's seat and scale), every bone
+        // but the hands folded away; the skinning matrices (+0x40, the only
+        // part the palette reads) are kept and his real bones put back. The
+        // game draws a mesh fragment at once with FUN_0044A170 (fastcall,
+        // ecx = render item), building the skinning palette (FUN_00524950,
+        // c96+) from the bones' +0x40 each time. So after each of Raz's
+        // fragments in the main pass (game + 0x228 == 0, + 0x22C == -1) the
+        // kept matrices are swapped in, the fragment drawn again and his own
+        // put back. Shadows go another way (0x446F40), so the copies cast
+        // none. docs/findings.md 2026-11-30.
+        const unsigned kGhostMaxBones = 512;
+        struct GhostHands
+        {
+            bool allowed = false;       // set in his update: wanted this frame (not the body view)
+            bool ready = false;
+            unsigned stamp = 0;         // game + 0x190 (the frame) it was worked out in
+            unsigned count = 0;
+            uintptr_t bone[kGhostMaxBones] = {};
+            float mat[kGhostMaxBones][16] = {};
+            unsigned drawn = 0, seen = 0;
+        };
+        GhostHands g_ghost;
+        typedef void(__fastcall* PFN_ItemDraw)(char* item);
+        PFN_ItemDraw g_item_draw = nullptr;
+
+        void ghost_collect_bones()
+        {
+            const BodyCache& c = g_body;
+            g_ghost.count = 0;
+            const uintptr_t arrays[3] = { c.body_bones, c.hat_bones, c.pack_bones };
+            const unsigned counts[3] = { c.body_count, c.hat_count, c.pack_count };
+            for (int a = 0; a < 3; ++a)
+                for (unsigned i = 0; arrays[a] && i < counts[a] && g_ghost.count < kGhostMaxBones; ++i)
+                    g_ghost.bone[g_ghost.count++] = arrays[a] + i * 0xB0;
+        }
+
+        // At his first body fragment of the frame `stamp` (`item`): the
+        // hands-only matrices for it, worked out with the world matrix that
+        // fragment is drawn with, or none (off, no hands, not gameplay).
+        void ghost_hands_update(unsigned stamp, const char* item)
+        {
+            static unsigned char saved[kGhostMaxBones][0xB0];
+            const Config& cfg = config();
+            g_ghost.ready = false;
+            g_ghost.stamp = stamp;      // tried for this frame, whatever comes of it
+            if (!cfg.show_hands || !g_ghost.allowed || !g_item_draw || !gestures_allowed())
+                return;
+            static BodyArmsIn in;
+            static BodyArmsOut out;
+            memset(&in, 0, sizeof(in));
+            if (!body_arms_read_seh(&in))
+                return;
+            Mat4 draw;
+            if (item_world_seh(item, &draw))
+            {
+                const bool ok = draw_world_plausible(in.raz_world, draw);
+                draw_world_note(in.raz_world, draw, ok);
+                if (ok)
+                    in.raz_world = draw;
+            }
+            ghost_collect_bones();
+            __try
+            {
+                for (unsigned i = 0; i < g_ghost.count; ++i)
+                    memcpy(saved[i], reinterpret_cast<const void*>(g_ghost.bone[i]), 0xB0);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return;
+            }
+            memcpy(in.seat_pos, g_out.pos, sizeof(in.seat_pos));
+            memcpy(in.seat_rot, g_out.rot, sizeof(in.seat_rot));
+            in.seat_scale = g_out.scale > 0.0f ? g_out.scale : 1.0f;
+            in.units_per_metre = cfg.world_scale;
+            in.mode = 1;
+            in.hand_scale = cfg.body_hand_scale * cfg.show_hands_scale * in.seat_scale;
+            bool any = false;
+            for (int s = 0; s < 2; ++s)
+            {
+                in.arm[s].hand_ok = vr_hand_in_room_metres(s, &in.arm[s].hand_room);
+                any = any || in.arm[s].hand_ok;
+            }
+            if (any && logic_body_arms(in, out))
+            {
+                body_arms_apply_seh(out);
+                if (cfg.body_finger_curl)
+                    for (int s = 0; s < 2; ++s)
+                        if (out.arm[s].ok)
+                            body_fingers_curl_seh(s);
+                body_hide_all_but_hands_seh(out, cfg.body_hide_wrists);
+                body_hide_head_seh();       // the hat too (and what the head hide folds)
+                __try
+                {
+                    for (unsigned i = 0; i < g_ghost.count; ++i)
+                        memcpy(g_ghost.mat[i], reinterpret_cast<const void*>(g_ghost.bone[i] + 0x40), 64);
+                    g_ghost.ready = true;
+                }
+                __except (EXCEPTION_EXECUTE_HANDLER)
+                {
+                }
+            }
+            __try
+            {
+                for (unsigned i = 0; i < g_ghost.count; ++i)
+                    memcpy(reinterpret_cast<void*>(g_ghost.bone[i]), saved[i], 0xB0);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                g_ghost.ready = false;
+            }
+        }
+
+        // Raz's fragment in the main pass; *stamp = the frame.
+        bool ghost_item_wanted_seh(const char* item, unsigned* stamp)
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                if (!raz)
+                    return false;
+                const bool his = *reinterpret_cast<const uintptr_t*>(item + 0x18) == raz ||
+                                 *reinterpret_cast<const uintptr_t*>(item + 0x14) ==
+                                     *reinterpret_cast<const uintptr_t*>(raz + 0xA8);
+                if (!his)
+                    return false;
+                ++g_ghost.seen;
+                *stamp = *reinterpret_cast<const unsigned*>(game + 0x190);
+                return *reinterpret_cast<const int*>(game + 0x228) == 0 &&
+                       *reinterpret_cast<const int*>(game + 0x22C) == -1;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        bool ghost_swap_seh(float (*keep)[16], bool in)
+        {
+            __try
+            {
+                for (unsigned i = 0; i < g_ghost.count; ++i)
+                {
+                    float* m = reinterpret_cast<float*>(g_ghost.bone[i] + 0x40);
+                    if (in)
+                    {
+                        memcpy(keep[i], m, 64);
+                        memcpy(m, g_ghost.mat[i], 64);
+                    }
+                    else
+                        memcpy(m, keep[i], 64);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        void __fastcall item_draw_detour(char* item)
+        {
+            body_arms_fix(item);
+            g_item_draw(item);
+            unsigned stamp = 0;
+            if (!g_ghost.allowed || !ghost_item_wanted_seh(item, &stamp))
+                return;
+            if (stamp != g_ghost.stamp)
+            {
+                if (!raz_body_item_seh(item))
+                    return;     // the hat's or the pack's: wait for his body's
+                ghost_hands_update(stamp, item);
+            }
+            if (!g_ghost.ready)
+                return;
+            static float keep[kGhostMaxBones][16];
+            if (!ghost_swap_seh(keep, true))
+                return;
+            g_item_draw(item);
+            ghost_swap_seh(keep, false);
+            ++g_ghost.drawn;
+        }
+
+        // A line now and then: his fragments seen and copies drawn.
+        void ghost_hands_log()
+        {
+            static ULONGLONG next = 0;
+            const ULONGLONG t = GetTickCount64();
+            if (t < next)
+                return;
+            next = t + 10000;
+            if (g_ghost.seen || g_ghost.drawn)
+                log("hands: Raz's hands at the controllers: %u copies drawn of %u fragments of his seen (10 s)",
+                    g_ghost.drawn, g_ghost.seen);
+            if (g_draw_world.used || g_draw_world.rejected)
+                log("hands: placed with Raz's draw matrix %u times, %u not (10 s); it was up to %.1f units "
+                    "from his entity matrix",
+                    g_draw_world.used, g_draw_world.rejected, g_draw_world.max_move);
+            g_ghost.seen = g_ghost.drawn = 0;
+            g_draw_world = DrawWorldStats();
         }
 
         void __fastcall entity_update_detour(char* entity, void* edx, float dt)
@@ -2864,6 +3584,9 @@ namespace psyvr
             was_body_view = body_view;
             if (g_body_hide_head || body_view)
                 body_hide_head_seh();
+            g_ghost.allowed = !body_view;
+            if (body_view)
+                g_ghost.ready = false;
         }
 
         void body_install()
@@ -2874,6 +3597,12 @@ namespace psyvr
                 hook_install(reinterpret_cast<void*>(0x43D300), reinterpret_cast<void*>(&entity_update_detour),
                              reinterpret_cast<void**>(&g_entity_update), kEntityUpdateBytes,
                              sizeof(kEntityUpdateBytes), "entity update (first-person body)");
+            // push ebp; mov ebp, esp; sub esp, 0x1CC (9 bytes, no relative branch)
+            static const unsigned char kItemDrawBytes[] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xCC, 0x01, 0x00, 0x00 };
+            if (!g_item_draw)
+                hook_install(reinterpret_cast<void*>(0x44A170), reinterpret_cast<void*>(&item_draw_detour),
+                             reinterpret_cast<void**>(&g_item_draw), kItemDrawBytes, sizeof(kItemDrawBytes),
+                             "mesh fragment draw (hands in the other views)", true);
         }
     }
 
@@ -2972,8 +3701,8 @@ namespace psyvr
 
     // --- Melee gestures: swats and a push press X (melee) --------------------
     // Right hand swung inward: the combo's first step (right chop); left hand
-    // swung inward: the second (left chop); right hand pushed forward: the
-    // third (two-hand push, Crane.jan); right hand pushed down, in the air
+    // swung inward: the second (left chop); both hands pushed forward: the
+    // third (two-hand push, Crane.jan); both hands pushed down, in the air
     // only: X for the ground pound (step 'd'). Which step plays is the game's Lua
     // (Dart's stateMelee plays self.rCurAttack and queues the next one);
     // melee_force_step asks it for the gesture's step (game_melee_step and
@@ -3072,7 +3801,8 @@ namespace psyvr
             last_t = now;
             Mat4 hand[2], head;
             bool tracked[2] = {};
-            const bool on = (c.swat_melee || c.swat_left || c.push_melee || c.pound_melee) && g_body_view && g_body_drawn &&
+            const bool on = (c.swat_melee || c.swat_left || c.push_melee || c.pound_melee || c.levitate_push) &&
+                            gestures_allowed() &&
                             vr_head_in_room_metres(&head);
             for (int s = 0; s < 2; ++s)
                 tracked[s] = on && vr_hand_in_room_metres(s, &hand[s]);
@@ -3109,18 +3839,37 @@ namespace psyvr
                 along_level(hands[0].vel, fz, -fx, &l_in, &l_ang);     // left hand toward the right
                 along_level(hands[0].vel, fx, fz, &lp, &lp_ang);
             }
-            // A push: the right hand forward (one hand since 2026-11-29).
-            const float push = hands[1].have ? rp : 0.0f;
-            const float push_ang = rp_ang;
-            // A ground pound: the right hand pushed down (y is up).
-            float pound = 0.0f, pound_ang = 90.0f;
-            if (hands[1].have)
-            {
-                const float* v = hands[1].vel;
-                const float n = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-                pound = -v[1];
-                pound_ang = n > 1e-3f ? acosf(fminf(fmaxf(pound / n, -1.0f), 1.0f)) * 57.29578f : 90.0f;
-            }
+            // A swat counts only with the palm turned inward (within
+            // swat_palm_cone of the swat's direction), so a push or a push
+            // down (palms forward / down) is not taken for one. OpenXR's grip
+            // +X is the palm's normal, out of the left palm and into the right
+            // one; row 0 of the room matrix is that axis.
+            auto palm_angle = [&](int s, float dx, float dz) {
+                const float* x = hand[s].m[0];
+                const float n = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+                const float d = n > 1e-4f ? (s ? -1.0f : 1.0f) * (x[0] * dx + x[2] * dz) / n : -1.0f;
+                return acosf(fminf(fmaxf(d, -1.0f), 1.0f)) * 57.29578f;
+            };
+            const float r_palm = hands[1].have ? palm_angle(1, -fz, fx) : 180.0f;
+            const float l_palm = hands[0].have ? palm_angle(0, fz, -fx) : 180.0f;
+            // A push: both hands forward, their average counts (the slower
+            // must reach half of push_speed: see below). Waiting for the
+            // slower hand (the minimum) fired 1-2 frames later.
+            const bool both = hands[0].have && hands[1].have;
+            const float push = both ? 0.5f * (rp + lp) : 0.0f;
+            const float push_ang = fmaxf(rp_ang, lp_ang);
+            // A ground pound: both hands pushed down (y is up), the same way.
+            float down[2] = {}, down_ang[2] = { 90.0f, 90.0f };
+            for (int s = 0; s < 2; ++s)
+                if (hands[s].have)
+                {
+                    const float* v = hands[s].vel;
+                    const float n = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                    down[s] = -v[1];
+                    down_ang[s] = n > 1e-3f ? acosf(fminf(fmaxf(down[s] / n, -1.0f), 1.0f)) * 57.29578f : 90.0f;
+                }
+            const float pound = both ? 0.5f * (down[0] + down[1]) : 0.0f;
+            const float pound_ang = fmaxf(down_ang[0], down_ang[1]);
             const float decay = expf(-dt / 1.5f);
             g_swat.inward_now = r_in;
             g_swat.angle_now = r_ang;
@@ -3192,36 +3941,60 @@ namespace psyvr
             float speed = 0.0f;
             const char* what = "";
             int buzz = 1;
-            if (c.push_melee && hands[1].have && passes(2, c.push_speed) && push_ang <= c.swat_cone)
+            if (c.push_melee && both && passes(2, c.push_speed) && fminf(rp, lp) > 0.5f * c.push_speed &&
+                push_ang <= c.swat_cone)
             {
                 step = 'c';
                 speed = push;
                 what = "push";
+                buzz = 2;
             }
-            else if (c.swat_melee && hands[1].have && passes(0, c.swat_speed) && r_ang <= c.swat_cone)
+            else if (c.swat_melee && hands[1].have && passes(0, c.swat_speed) && r_ang <= c.swat_cone &&
+                     r_palm <= c.swat_palm_cone)
             {
                 step = 'a';
                 speed = r_in;
                 what = "right swat";
             }
-            else if (c.swat_left && hands[0].have && passes(1, c.swat_speed) && l_ang <= c.swat_cone)
+            else if (c.swat_left && hands[0].have && passes(1, c.swat_speed) && l_ang <= c.swat_cone &&
+                     l_palm <= c.swat_palm_cone)
             {
                 step = 'b';
                 speed = l_in;
                 what = "left swat";
                 buzz = 0;
             }
-            else if (c.pound_melee && hands[1].have && passes(3, c.push_speed) && pound_ang <= c.swat_cone)
+            else if ((c.pound_melee || c.levitate_push) && both && passes(3, c.push_speed) &&
+                     fminf(down[0], down[1]) > 0.5f * c.push_speed && pound_ang <= c.swat_cone)
             {
                 step = 'd';
                 speed = pound;
                 what = "push down (ground pound)";
+                buzz = 2;
             }
             if (!step)
+            {
+                // A swat the palm turned away (at most one line per 0.5 s).
+                static ULONGLONG told = 0;
+                const bool r_swat = c.swat_melee && hands[1].have && meas[0] > c.swat_speed && r_ang <= c.swat_cone;
+                const bool l_swat = c.swat_left && hands[0].have && meas[1] > c.swat_speed && l_ang <= c.swat_cone;
+                if ((r_swat || l_swat) && t - told > 500)
+                {
+                    told = t;
+                    log("body: melee: %s swat %.2f m/s not taken: palm %.0f deg from inward (swat_palm_cone %.0f)",
+                        r_swat ? "right" : "left", r_swat ? r_in : l_in, r_swat ? r_palm : l_palm, c.swat_palm_cone);
+                }
                 return;
+            }
             const unsigned n = ++g_swat.count;
-            const bool forced = melee_press(step, n);
             ready_at = t + (ULONGLONG)(c.swat_cooldown * 1000.0f);
+            // The push down on the ground: Levitation (lev_gesture); in the
+            // air, the ground pound below.
+            if (step == 'd' && lev_gesture(n, speed))
+                return;
+            if (step == 'd' && !c.pound_melee)
+                return;
+            const bool forced = melee_press(step, n);
             if (step == 'd' && !forced)
             {
                 log("body: melee #%u push down %.2f m/s: not pressed (needs Astralathe's Lua hook)", n, speed);
@@ -3230,7 +4003,12 @@ namespace psyvr
             g_swat.last_speed = speed;
             g_swat.last_step = step;
             const int k = step - 'a';
-            const char* hands_text = "";
+            char hands_text[48] = "";
+            if (step >= 'c')
+                snprintf(hands_text, sizeof(hands_text), " (left %.2f, right %.2f)", step == 'c' ? lp : down[0],
+                         step == 'c' ? rp : down[1]);
+            else
+                snprintf(hands_text, sizeof(hands_text), " (palm %.0f deg from inward)", step == 'a' ? r_palm : l_palm);
             const bool early = speed <= (step >= 'c' ? c.push_speed : c.swat_speed);
             log("body: melee #%u %s %.2f m/s%s%s -> X (melee%s%c); motion began %.0f ms before, frame %.1f ms", n,
                 what, speed, early ? " (early: still rising)" : "", hands_text, forced ? ", step " : "",
@@ -3305,7 +4083,7 @@ namespace psyvr
             const float kUp = 0.10f, kDown = 0.03f;
             const Config& c = config();
             Mat4 hand, head;
-            const bool tracked = c.raise_float && g_body_view && g_body_drawn && vr_head_in_room_metres(&head) &&
+            const bool tracked = c.raise_float && gestures_allowed() && vr_head_in_room_metres(&head) &&
                                  vr_hand_in_room_metres(1, &hand);
             const float above = tracked ? hand.m[3][1] - head.m[3][1] : -1.0f;
             raised = tracked && above > (raised ? kDown : kUp);
@@ -3315,7 +4093,11 @@ namespace psyvr
             {
                 holding = air;
                 if (air)
+                {
                     log("body: float: right hand up %.2f m, Raz \"%s\" -> holding the left trigger", above, state);
+                    if (vr_ready())
+                        xr_input_haptic(1, 0.03f, 0.0f, 0.3f);      // a tiny buzz: floating
+                }
                 else
                     log("body: float: let go (%s)", raised ? "Raz not in the air" : "hand lowered");
             }
@@ -3330,6 +4112,634 @@ namespace psyvr
                 told_ground = false;
             vr_pad_hold_left_trigger(holding);
         }
+
+        // --- Tap the headset: Y (left), clairvoyance (right, held) -----------
+        // The tap itself cannot be felt, so its position stands in: a
+        // controller's grip (the palm) coming quickly toward the headset and
+        // ending within tap_distance of it, at about head height (within kLevel
+        // up or down: a hand above the head is the raised-hand float). The
+        // left hand presses Y for 0.12 s ([body] tap_interact); the right hand
+        // kept there tap_hold_seconds toggles clairvoyance ([body]
+        // tap_clairvoyance; taken away sooner, nothing). One hand, one action,
+        // since 2026-11-30 (both doing both overlapped). Each buzzes that hand.
+        // The hand must go back past tap_distance + kRearm before it taps
+        // again; 0.6 s cooldown. Any view, not while the settings panel is open.
+        void clairvoyance_toggle(int hand);
+        bool clairvoyance_active_seh();
+        bool raz_locked_on_seh();
+
+        void tap_frame()
+        {
+            static bool armed[2] = { true, true };
+            static ULONGLONG held_since[2] = {};     // a waiting tap (locked on)
+            static float last_d[2] = { -1.0f, -1.0f }, closing[2] = {};
+            static ULONGLONG ready_at = 0;
+            static LARGE_INTEGER freq{}, last_t{};
+            const Config& c = config();
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            if (!freq.QuadPart)
+                QueryPerformanceFrequency(&freq);
+            const float dt = last_t.QuadPart ? (float)(now.QuadPart - last_t.QuadPart) / (float)freq.QuadPart : 0.0f;
+            last_t = now;
+            Mat4 head;
+            if (!(c.tap_interact || c.tap_clairvoyance) || !vr_ready() || overlay_open() || !vr_head_in_room_metres(&head) ||
+                !(dt > 0.0f && dt < 0.1f))
+            {
+                last_d[0] = last_d[1] = -1.0f;
+                held_since[0] = held_since[1] = 0;
+                return;
+            }
+            const float kLevel = 0.12f, kRearm = 0.08f, kClosing = 0.4f;
+            const ULONGLONG t = GetTickCount64();
+            for (int s = 0; s < 2; ++s)
+            {
+                Mat4 hand;
+                if (!vr_hand_in_room_metres(s, &hand))
+                {
+                    last_d[s] = -1.0f;
+                    held_since[s] = 0;
+                    continue;
+                }
+                float v[3];
+                for (int k = 0; k < 3; ++k)
+                    v[k] = hand.m[3][k] - head.m[3][k];
+                const float d = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                // How fast the hand closes in (m/s), lightly smoothed.
+                if (last_d[s] >= 0.0f)
+                    closing[s] += ((last_d[s] - d) / dt - closing[s]) * 0.5f;
+                else
+                    closing[s] = 0.0f;
+                last_d[s] = d;
+                if (held_since[s])
+                {
+                    if (d > c.tap_distance + kRearm)
+                    {
+                        if (held_since[s] != 1)
+                            log("body: tap: right hand taken away after %.1f s, short of the %.1f s hold: nothing",
+                                (t - held_since[s]) / 1000.0, c.tap_hold_seconds);
+                        held_since[s] = 0;
+                    }
+                    else if (held_since[s] != 1 && t - held_since[s] >= (ULONGLONG)(c.tap_hold_seconds * 1000.0f))
+                    {
+                        held_since[s] = 1;          // done: no Y when the hand goes
+                        clairvoyance_toggle(s);
+                    }
+                }
+                if (d > c.tap_distance + kRearm)
+                    armed[s] = true;
+                if (!armed[s] || d > c.tap_distance || fabsf(v[1]) > kLevel || !(s ? c.tap_clairvoyance : c.tap_interact))
+                    continue;
+                armed[s] = false;
+                if (closing[s] < kClosing || t < ready_at)
+                    continue;           // drifted in slowly (resting near the face), or too soon
+                ready_at = t + 600;
+                xr_input_haptic(s, 0.04f, 0.0f, 0.4f);
+                if (s == 1)
+                {
+                    held_since[s] = t;
+                    log("body: tap: right hand at the headset (%.2f m, %+.2f m up, closing %.1f m/s): clairvoyance "
+                        "if held %.1f s (%s)",
+                        d, v[1], closing[s], c.tap_hold_seconds,
+                        clairvoyance_active_seh() ? "on now: ends it" : raz_locked_on_seh() ? "has a target" : "no target");
+                    continue;
+                }
+                vr_pad_press_buttons(XINPUT_GAMEPAD_Y, 120);
+                log("body: tap: left hand at the headset (%.2f m, %+.2f m up, closing %.1f m/s) -> Y", d, v[1],
+                    closing[s]);
+            }
+        }
+
+        // --- Clairvoyance without a button (a held headset tap) -------------
+        // Clairvoyance is power 4 (the power name table 0x77F1E0). A slot
+        // press does not start it at once: FUN_004E8580 -> FUN_004C4B10(slot,
+        // code) only checks it (FUN_004C23E0: a held item or the lock-on
+        // target with an onClairvoyance script function or a live
+        // "ClairvoyanceTarget") and records it in the bubble handler B =
+        // *(game + 0x823C) at + 0x278; then FUN_004E80E0(0, 1) (thiscall on
+        // the current handler *(game + 0x8238)) enters control handler 1 (the
+        // bubble), whose update (FUN_004BF850) starts the recorded power on
+        // the next frame (FUN_004C2520, if DAT_0077F240[4] says it is
+        // learned). The same here, without a slot. Active: game + 0x8463 (a
+        // target's camera) or + 0x8464 (a scripted cloud). It is ended by
+        // Lua InterruptPowers(1) here (not verified), or by the game's own
+        // cancel. docs/findings.md 2026-11-30.
+        ULONGLONG g_cv_watch_until = 0;
+
+        bool clairvoyance_active_seh()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                return game && (*reinterpret_cast<const unsigned char*>(game + 0x8463) ||
+                                *reinterpret_cast<const unsigned char*>(game + 0x8464));
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // Raz has a target: entity + 0x80, what the game's own power checks
+        // read (FUN_004C4B10, FUN_004C23E0, FUN_004C1B10). Not the hard
+        // lock-on flag (+ 0x184): requiring it refused every headset try
+        // (2026-11-30 logs, no lock-on held), and the game does not need it.
+        bool raz_locked_on_seh()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                return raz && *reinterpret_cast<const uintptr_t*>(raz + 0x80);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // 0 = started (the game starts it next frame), else why not.
+        const char* clairvoyance_start_seh()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                if (!game)
+                    return "no game";
+                char* b = *reinterpret_cast<char* const*>(game + 0x823C);
+                char* h = *reinterpret_cast<char* const*>(game + 0x8238);
+                if (!b || !h)
+                    return "no control handlers";
+                if (!*reinterpret_cast<const unsigned char*>(0x77F240 + 4))
+                    return "not learned";
+                const int state = *reinterpret_cast<const int*>(b + 0x240);
+                if (state != 0 && state != 3)
+                    return "the power wheel is busy";
+                if (!reinterpret_cast<char(__fastcall*)(char*, void*)>(0x4C23E0)(b, nullptr))
+                    return "the target has no clairvoyance";
+                *reinterpret_cast<int*>(b + 0x278) = 4;
+                *reinterpret_cast<unsigned char*>(b + 0x276) = 0;
+                typedef char(__fastcall * PFN_Enter)(char*, void*, int, int);
+                if (!reinterpret_cast<PFN_Enter>(0x4E80E0)(h, nullptr, 0, 1))
+                {
+                    *reinterpret_cast<int*>(b + 0x278) = -1;
+                    return "the game refused the power now";
+                }
+                return nullptr;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return "exception";
+            }
+        }
+
+        // The held tap: clairvoyance on (locked on, Raz standing as usual)
+        // or off (already in it).
+        void clairvoyance_toggle(int hand)
+        {
+            if (!game_is_supported_build())
+                return;
+            if (clairvoyance_active_seh())
+            {
+                lua_do_string_seh("InterruptPowers(1)");
+                log("clairvoyance: held tap (%s hand) -> off (InterruptPowers)", hand ? "right" : "left");
+                g_cv_watch_until = GetTickCount64() + 1000;
+            }
+            else
+            {
+                const int id = control_handler_id_seh();
+                const char* why = id != 0 ? "Raz is busy (not his normal controls)"
+                                  : !raz_locked_on_seh() ? "no target (look at one, or lock on)"
+                                                         : clairvoyance_start_seh();
+                if (why)
+                {
+                    log("clairvoyance: held tap (%s hand), not started: %s (control handler %d)", hand ? "right" : "left",
+                        why, id);
+                    return;
+                }
+                log("clairvoyance: held tap (%s hand) -> started like a power button press", hand ? "right" : "left");
+                g_cv_watch_until = GetTickCount64() + 1000;
+            }
+            if (vr_ready())
+                xr_input_haptic(hand, 0.03f, 0.0f, 0.3f);
+        }
+
+        // One line a second after a start or stop: what the game made of it.
+        void clairvoyance_frame()
+        {
+            if (g_cv_watch_until && GetTickCount64() >= g_cv_watch_until)
+            {
+                g_cv_watch_until = 0;
+                log("clairvoyance: a second later: control handler %d, active %d", control_handler_id_seh(),
+                    clairvoyance_active_seh() ? 1 : 0);
+            }
+        }
+
+        // Gestures act in every camera view since 2026-11-30 (Raz does the
+        // move either way), but only in gameplay in VR: not the start menu,
+        // the theatre (cutscenes, videos) or with the settings panel open.
+        bool gestures_allowed()
+        {
+            return vr_ready() && !overlay_open() && !game_theatre_showing() && !in_start_menu();
+        }
+
+        // --- Firestarting without a button: the left arm held out ----------
+        // Firestarting is power 3, a hold (docs/findings.md 2026-11-30). A
+        // slot press records it (B + 0x278 = 3, B + 0x280 = the slot's input
+        // code to watch) and FUN_004E80E0(0, 1) enters the bubble handler,
+        // whose update starts it (FUN_004C1B10: B + 0x240 = 4, charging, on
+        // the lock-on target). While charging, case 4 (0x4C114F) reads the
+        // held byte input + 0x10 + *(B + 0x280), input = game + 0x8294: above
+        // 0x20 it goes on ("FireBurn" each frame; the ignition itself is the
+        // scripts'), else it stops (B + 0x240 = 3). The binding code
+        // (FUN_004055D0) never writes code 10, so the mod watches code 10 and
+        // holds its byte, game + 0x82AE, at 0xFF while the arm is out.
+        bool g_fire_holding = false;
+        ULONGLONG g_fire_since = 0;
+
+        void fire_hold_byte_seh(bool held)
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                if (game)
+                    *reinterpret_cast<unsigned char*>(game + 0x82AE) = held ? 0xFF : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        int fire_state_seh()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const char* b = game ? *reinterpret_cast<char* const*>(game + 0x823C) : nullptr;
+                return b ? *reinterpret_cast<const int*>(b + 0x240) : -1;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return -1;
+            }
+        }
+
+        // 0 = started (charging from the next frame), else why not.
+        const char* fire_start_seh()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                if (!game)
+                    return "no game";
+                char* b = *reinterpret_cast<char* const*>(game + 0x823C);
+                char* h = *reinterpret_cast<char* const*>(game + 0x8238);
+                if (!b || !h)
+                    return "no control handlers";
+                if (!*reinterpret_cast<const unsigned char*>(0x77F240 + 3))
+                    return "not learned";
+                if (*reinterpret_cast<const unsigned char*>(0x787920 + 3))
+                    return "turned off here";
+                const int state = *reinterpret_cast<const int*>(b + 0x240);
+                if (state != 0 && state != 3)
+                    return "the power wheel is busy";
+                // The cooldown (FUN_004C1F30, thiscall, ret 0x14): al = 0 while cooling down.
+                typedef char(__fastcall * PFN_Cool)(char*, void*, int, const char*, const char*, const char*, int);
+                if (!reinterpret_cast<PFN_Cool>(0x4C1F30)(b, nullptr, 3, nullptr, "FirestartingCoolDown",
+                                                         "lastFirestartingActivation", 0))
+                    return "cooling down";
+                *reinterpret_cast<int*>(b + 0x278) = 3;
+                *reinterpret_cast<unsigned char*>(b + 0x276) = 0;
+                *reinterpret_cast<int*>(b + 0x280) = 10;
+                *reinterpret_cast<unsigned char*>(game + 0x82AE) = 0xFF;
+                typedef char(__fastcall * PFN_Enter)(char*, void*, int, int);
+                if (!reinterpret_cast<PFN_Enter>(0x4E80E0)(h, nullptr, 0, 1))
+                {
+                    *reinterpret_cast<int*>(b + 0x278) = -1;
+                    *reinterpret_cast<unsigned char*>(game + 0x82AE) = 0;
+                    return "the game refused the power now";
+                }
+                return nullptr;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return "exception";
+            }
+        }
+
+        // The left hand held out ([body] fire_outstretch): more than fire_reach
+        // from the head (level), within 60 degrees of straight ahead, from
+        // 0.55 m below to 0.25 m above head height, nearly still (under
+        // 1.2 m/s), with the right hand not held out in front (the end of a push),
+        // for kSettle before it counts. It starts Firestarting on the lock-on
+        // target and holds it until the arm comes back (reach under fire_reach
+        // - 0.08 m) or the game ends it (ignited, target lost). After a start
+        // or a refusal the arm must come back before it tries again.
+        void fire_frame()
+        {
+            static bool armed = true;
+            static ULONGLONG out_since = 0;
+            static float last_p[3] = {};
+            static bool have_last = false;
+            static LARGE_INTEGER freq{}, last_t{};
+            const Config& c = config();
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            if (!freq.QuadPart)
+                QueryPerformanceFrequency(&freq);
+            const float dt = last_t.QuadPart ? (float)(now.QuadPart - last_t.QuadPart) / (float)freq.QuadPart : 0.0f;
+            last_t = now;
+            const ULONGLONG t = GetTickCount64();
+            auto release = [&](const char* why) {
+                fire_hold_byte_seh(false);
+                if (g_fire_holding)
+                    log("fire: let go (%s), %.1f s, power state %d", why, (t - g_fire_since) / 1000.0, fire_state_seh());
+                g_fire_holding = false;
+            };
+            Mat4 head, hand, other;
+            if (!c.fire_outstretch || !gestures_allowed() || !vr_head_in_room_metres(&head) ||
+                !vr_hand_in_room_metres(0, &hand) || !(dt > 0.0f && dt < 0.1f))
+            {
+                release("no hands or turned off");
+                have_last = false;
+                out_since = 0;
+                return;
+            }
+            float fx = head.m[2][0], fz = head.m[2][2];
+            const float fl = sqrtf(fx * fx + fz * fz);
+            if (fl < 1e-4f)
+                return;
+            fx /= fl;
+            fz /= fl;
+            const float* p = hand.m[3];
+            const float dx = p[0] - head.m[3][0], dy = p[1] - head.m[3][1], dz = p[2] - head.m[3][2];
+            const float reach = sqrtf(dx * dx + dz * dz);
+            const float ahead = dx * fx + dz * fz;
+            float speed = 0.0f;
+            if (have_last)
+                speed = sqrtf((p[0] - last_p[0]) * (p[0] - last_p[0]) + (p[1] - last_p[1]) * (p[1] - last_p[1]) +
+                              (p[2] - last_p[2]) * (p[2] - last_p[2])) / dt;
+            memcpy(last_p, p, sizeof(last_p));
+            have_last = true;
+            bool right_out = false;
+            if (vr_hand_in_room_metres(1, &other))
+            {
+                const float ox = other.m[3][0] - head.m[3][0], oz = other.m[3][2] - head.m[3][2];
+                // Out in front too (a push's end), not just away from the head.
+                const float oreach = sqrtf(ox * ox + oz * oz);
+                right_out = oreach > c.fire_reach - 0.05f && ox * fx + oz * fz > 0.7f * oreach;
+            }
+            if (g_fire_holding)
+            {
+                const int st = fire_state_seh();
+                if (reach < c.fire_reach - 0.08f)
+                    release("arm back");
+                else if (t - g_fire_since > 1000 && st != 4)
+                    release("the game ended it: ignited, or the target was lost");
+                else
+                    fire_hold_byte_seh(true);
+                return;
+            }
+            if (reach < c.fire_reach - 0.08f)
+                armed = true;
+            const bool far_enough = reach > c.fire_reach, in_front = ahead > 0.5f * reach,
+                       height = dy > -0.55f && dy < 0.25f, still = speed < 1.2f;
+            const bool out = far_enough && in_front && height && still && !right_out;
+            // Why not, while the left hand is mostly out (at most once a second).
+            static ULONGLONG told = 0;
+            if (!out && armed && reach > 0.8f * c.fire_reach && t - told > 1000)
+            {
+                told = t;
+                log("fire: left hand %.2f m out (fire_reach %.2f), %+.2f m up, %.0f%% ahead, %.1f m/s: not yet:%s%s%s%s%s",
+                    reach, c.fire_reach, dy, reach > 0.0f ? 100.0f * ahead / reach : 0.0f, speed,
+                    far_enough ? "" : " not far enough", in_front ? "" : " not in front",
+                    height ? "" : " not at shoulder height", still ? "" : " moving", right_out ? " right hand out too" : "");
+            }
+            if (!out || !armed)
+            {
+                out_since = 0;
+                return;
+            }
+            const ULONGLONG kSettle = 400;
+            if (!out_since)
+                out_since = t;
+            if (t - out_since < kSettle)
+                return;
+            armed = false;
+            out_since = 0;
+            const int id = control_handler_id_seh();
+            const char* why = id != 0 ? "Raz is busy (not his normal controls)"
+                              : !raz_locked_on_seh() ? "no target (look at one, or lock on)"
+                                                     : fire_start_seh();
+            if (why)
+            {
+                log("fire: left arm out (%.2f m, %+.2f m up), not started: %s (pull it back to try again)", reach, dy,
+                    why);
+                return;
+            }
+            g_fire_holding = true;
+            g_fire_since = t;
+            log("fire: left arm out (%.2f m, %+.2f m up) -> Firestarting, holding while the arm stays out", reach, dy);
+            if (vr_ready())
+                xr_input_haptic(0, 0.03f, 0.0f, 0.3f);
+        }
+
+        // --- Levitation without a button ([body] levitate_push) -------------
+        // A slot press of Levitation (power 0: FUN_004C4B10 -> FUN_004C2C00(-1))
+        // switches Raz to control handler 3 (ELevitationControlHandler,
+        // vtable 0x707564, id 3 at vtable +0x1C). The ball then stays until
+        // something ends it; no button has to be held (simulator: 10 s on it
+        // with nothing pressed, mounted or not). Its update (0x4B9650) asks
+        // FUN_004BBED0 (thiscall, (input) -> al) each frame whether
+        // Levitation's button was pressed: a slot's flag in the input state
+        // (+0x1E / +0x21 / +0x23) with that slot holding power 0 (the bubble
+        // handler's +0x2E4 / +0x358 / +0x3CC). Pressed while riding, Raz gets
+        // off (FUN_004BC180: Fall, then Land).
+        // Here: Lua ActivateLevitation() (0x58B8B0 -> FUN_004C2C00(-1), no
+        // slot) starts it, and to get off the hooked check answers "pressed"
+        // (g_lev_pulse) until handler 3 has ended; if it has not within
+        // 0.5 s, Lua InterruptPowers(1) ends it. The slots are never read or
+        // changed, so whichever powers are mounted (or remapped) does not matter.
+        typedef char(__fastcall* PFN_LevPressed)(void* self, void* edx, void* input);
+        PFN_LevPressed g_lev_check = nullptr;
+        volatile LONG g_lev_pulse = 0;      // the mod presses Levitation's button (to get off)
+        ULONGLONG g_lev_pulse_at = 0;
+        bool g_lev_active = false;          // a ball the mod started, watched for the hands
+        bool g_lev_seen = false;            // handler 3 seen since it started
+        ULONGLONG g_lev_since = 0;
+
+        char __fastcall lev_pressed_detour(void* self, void* edx, void* input)
+        {
+            if (g_lev_pulse)
+                return 1;
+            return g_lev_check(self, edx, input);
+        }
+
+        void lev_install()
+        {
+            // push ebp; mov ebp, esp; sub esp, 0x14
+            static const unsigned char kBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
+            if (!g_lev_check)
+                hook_install(reinterpret_cast<void*>(0x4BBED0), reinterpret_cast<void*>(&lev_pressed_detour),
+                             reinterpret_cast<void**>(&g_lev_check), kBytes, sizeof(kBytes),
+                             "levitation button check (levitation without a button)", true);
+        }
+
+        // The current control handler's id (game + 0x8238, its id from vtable
+        // +0x1C, as FUN_00502250 compares them); -1 = none.
+        int control_handler_id_seh()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                void* h = game ? *reinterpret_cast<void* const*>(game + 0x8238) : nullptr;
+                if (!h)
+                    return -1;
+                void* const* vt = *reinterpret_cast<void* const* const*>(h);
+                return reinterpret_cast<int(__fastcall*)(void*, void*)>(vt[7])(h, nullptr);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return -1;
+            }
+        }
+
+        // Starts Levitation if Raz has learned it (IsPowerEnabled(0)).
+        bool lev_start(const char* why)
+        {
+            if (!game_is_supported_build())
+                return false;
+            if (control_handler_id_seh() == 3)
+            {
+                log("levitate: %s, already levitating", why);
+                return true;
+            }
+            if (!lua_do_string_seh("if IsPowerEnabled(0) == 1 then ActivateLevitation() end"))
+            {
+                log("levitate: %s, but the Lua call failed", why);
+                return false;
+            }
+            g_lev_active = true;
+            g_lev_seen = false;
+            g_lev_since = GetTickCount64();
+            log("levitate: %s -> ActivateLevitation()", why);
+            return true;
+        }
+
+        // Raz gets off the ball (any ball, the player's own too).
+        void lev_get_off(const char* why)
+        {
+            g_lev_active = false;
+            if (control_handler_id_seh() != 3)
+                return;
+            if (!g_lev_check)
+            {
+                lua_do_string_seh("InterruptPowers(1)");
+                log("levitate: get off (%s): InterruptPowers (no hook)", why);
+                return;
+            }
+            g_lev_pulse_at = GetTickCount64();
+            InterlockedExchange(&g_lev_pulse, 1);
+            log("levitate: get off (%s), %.1f s on the ball", why, (g_lev_pulse_at - g_lev_since) / 1000.0);
+        }
+
+        // A tiny buzz in both hands: the gesture started or ended the ball.
+        void lev_buzz()
+        {
+            if (!vr_ready())
+                return;
+            xr_input_haptic(0, 0.03f, 0.0f, 0.3f);
+            xr_input_haptic(1, 0.03f, 0.0f, 0.3f);
+        }
+
+        bool lev_gesture(unsigned n, float speed)
+        {
+            const Config& c = config();
+            if (!c.levitate_push)
+                return false;
+            // A toggle, as Levitation's button: on the ball (any, the
+            // player's own too), the push down gets Raz off.
+            if (control_handler_id_seh() == 3)
+            {
+                char off[48];
+                snprintf(off, sizeof(off), "melee #%u push down again", n);
+                lev_get_off(off);
+                lev_buzz();
+                return true;
+            }
+            char state[48] = "";
+            if (raz_action_state_seh(state, sizeof(state)) && in_air_state(state))
+                return false;               // in the air: the ground pound
+            char why[96];
+            snprintf(why, sizeof(why), "melee #%u push down %.2f m/s, Raz \"%s\"", n, speed, state[0] ? state : "?");
+            if (lev_start(why))
+                lev_buzz();
+            return true;
+        }
+
+        // The press to get off lasts until handler 3 has ended (or 0.5 s).
+        // A ball the mod started is watched only for the log: until the
+        // game ends it (a jump off, a hit, water, a cutscene) or it did not
+        // start (not learned, or not possible there).
+        void lev_frame()
+        {
+            const ULONGLONG t = GetTickCount64();
+            if (!g_lev_pulse && !g_lev_active)
+                return;
+            const int id = control_handler_id_seh();
+            if (g_lev_pulse)
+            {
+                if (id != 3)
+                {
+                    InterlockedExchange(&g_lev_pulse, 0);
+                    log("levitate: off the ball after %.0f ms", (double)(t - g_lev_pulse_at));
+                }
+                else if (t - g_lev_pulse_at > 500)
+                {
+                    InterlockedExchange(&g_lev_pulse, 0);
+                    lua_do_string_seh("InterruptPowers(1)");
+                    log("levitate: still on the ball after 0.5 s: InterruptPowers");
+                }
+                return;
+            }
+            if (id == 3)
+                g_lev_seen = true;
+            if (id != 3 && (g_lev_seen || t - g_lev_since > 600))
+            {
+                g_lev_active = false;
+                log("levitate: %s", g_lev_seen ? "the ball ended (the game)"
+                                              : "did not start: not learned, or not possible here");
+                return;
+            }
+        }
+    }
+
+    std::string game_levitate_command(const char* arg)
+    {
+        // Control pipe (tests): levitate on (start, no hands), off (get
+        // off), status.
+        const std::string a = arg ? arg : "";
+        char buf[128];
+        if (a == "on")
+        {
+            if (!lev_start("control"))
+                return "error Lua failed or unsupported build";
+            return "ok started";
+        }
+        if (a == "off")
+        {
+            lev_get_off("control");
+            return "ok getting off";
+        }
+        if (a == "status")
+        {
+            char state[48] = "";
+            raz_action_state_seh(state, sizeof(state));
+            snprintf(buf, sizeof(buf), "ok handler %d active %d pulse %d hook %d state %s", control_handler_id_seh(),
+                     g_lev_active ? 1 : 0, (int)g_lev_pulse, g_lev_check ? 1 : 0, state[0] ? state : "?");
+            return buf;
+        }
+        return "error usage: levitate on|off|status";
     }
 
     std::string game_melee_command(const char* step)
@@ -3456,7 +4866,11 @@ namespace psyvr
         bool tk_hand_point(const TkWorld& w, float want[2], float* hand_m)
         {
             const Config& c = config();
-            if (!c.tk_hand_aim || !g_body_view || !g_body_drawn || !g_out.seat)
+            // Any view (2026-11-30): through the seat (god mode, the level
+            // seat, the body view), else the game camera's own turn.
+            float cam_view[4][4];
+            const bool seat = g_out.seat;
+            if (!c.tk_hand_aim || !gestures_allowed() || (!seat && !game_camera_view_seh(cam_view)))
                 return false;
             Mat4 hand, head;
             if (!vr_hand_in_room_metres(c.tk_aim_hand ? 1 : 0, &hand) || !vr_head_in_room_metres(&head))
@@ -3474,12 +4888,27 @@ namespace psyvr
             {
                 // Room (left-handed, +z forward) -> world through the seat,
                 // as body_ik's room_dir_to_world: flip z, turn by the seat.
-                const float v[3] = { ox / r, 0.0f, -oz / r };
+                // Without a seat the room is the game camera's view space
+                // (the head is composed onto it), row-vector world -> view:
+                // world = view * V^T.
                 float wx = 0.0f, wz = 0.0f;
-                for (int j = 0; j < 3; ++j)
+                if (seat)
                 {
-                    wx += g_out.rot[0][j] * v[j];
-                    wz += g_out.rot[2][j] * v[j];
+                    const float v[3] = { ox / r, 0.0f, -oz / r };
+                    for (int j = 0; j < 3; ++j)
+                    {
+                        wx += g_out.rot[0][j] * v[j];
+                        wz += g_out.rot[2][j] * v[j];
+                    }
+                }
+                else
+                {
+                    const float v[3] = { ox / r, 0.0f, oz / r };
+                    for (int j = 0; j < 3; ++j)
+                    {
+                        wx += cam_view[0][j] * v[j];
+                        wz += cam_view[2][j] * v[j];
+                    }
                 }
                 const float l = sqrtf(wx * wx + wz * wz);
                 if (l > 1e-4f)
@@ -3551,6 +4980,90 @@ namespace psyvr
                 hook_install(reinterpret_cast<void*>(0x4E7E70), reinterpret_cast<void*>(&tk_stick_detour),
                              reinterpret_cast<void**>(&g_tk_stick), kStickBytes, sizeof(kStickBytes),
                              "telekinesis aim stick (hand aim)");
+        }
+
+        // A psi blast's aim (docs/findings.md, "The psi blast's aim"):
+        // FUN_005F2DC0 (thiscall on the blast object, game + 0x81A4; one
+        // argument, a point or 0) writes the direction a blast with no
+        // target flies to + 0x10 .. + 0x18 (world, unit). With 0 it is taken
+        // from a matrix of Raz's animation that only turns when he walks,
+        // so in VR the blast went the way he last walked. Here, with 0 and a
+        // seat (body view, god mode), the head's forward replaces it.
+        typedef void(__fastcall* BlastAimFn)(void* self, void* edx, const float* point);
+        BlastAimFn g_blast_aim = nullptr;
+
+        // + 0x10 holds angles, not a direction: (pitch, yaw, 0) in degrees
+        // (FUN_00692890 from a matrix, FUN_0069BA90 from a direction). So
+        // the head's aim goes in as a point far along the head's forward,
+        // and the game's own point path turns it into its angles.
+        bool blast_head_point(float point[3])
+        {
+            if (!config().blast_with_head || !g_out.seat || !gestures_allowed())
+                return false;
+            Mat4 head;
+            float raz[3];
+            if (!vr_head_in_room_metres(&head) || !read_raz(raz))
+                return false;
+            // Room -> world through the seat, as body_ik's room_dir_to_world.
+            const float v[3] = { head.m[2][0], head.m[2][1], -head.m[2][2] };
+            float w[3];
+            for (int i = 0; i < 3; ++i)
+                w[i] = g_out.rot[i][0] * v[0] + g_out.rot[i][1] * v[1] + g_out.rot[i][2] * v[2];
+            const float l = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+            if (!(l > 1e-4f))
+                return false;
+            // 100 m out from his head height, so where the shot starts (a
+            // bone near his head) hardly changes the angle.
+            const float far_units = 10000.0f;
+            const float eye[3] = { raz[0], raz[1] + 150.0f, raz[2] };
+            for (int i = 0; i < 3; ++i)
+                point[i] = eye[i] + w[i] / l * far_units;
+            return true;
+        }
+
+        void __fastcall blast_aim_detour(void* self, void* edx, const float* point)
+        {
+            float p[3];
+            if (point || !self || !blast_head_point(p))
+            {
+                g_blast_aim(self, edx, point);
+                return;
+            }
+            float before[3] = {}, after[3] = {};
+            const float* aim = reinterpret_cast<const float*>(reinterpret_cast<uintptr_t>(self) + 0x10);
+            g_blast_aim(self, edx, nullptr);    // the game's own, to log
+            __try
+            {
+                memcpy(before, aim, sizeof(before));
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            g_blast_aim(self, edx, p);
+            __try
+            {
+                memcpy(after, aim, sizeof(after));
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            static int logged = 0;
+            if (logged < 20)
+            {
+                ++logged;
+                log("blast: aimed with the head: pitch %.1f yaw %.1f (the game's own: pitch %.1f yaw %.1f)",
+                    after[0], after[1], before[0], before[1]);
+            }
+        }
+
+        void blast_install()
+        {
+            // push ebp; mov ebp, esp; sub esp, 0xF8
+            static const unsigned char kAimBytes[] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xF8, 0x00, 0x00, 0x00 };
+            if (!g_blast_aim && game_is_supported_build())
+                hook_install(reinterpret_cast<void*>(0x5F2DC0), reinterpret_cast<void*>(&blast_aim_detour),
+                             reinterpret_cast<void**>(&g_blast_aim), kAimBytes, sizeof(kAimBytes),
+                             "psi blast aim (head)");
         }
     }
 

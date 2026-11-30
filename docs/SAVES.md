@@ -10,17 +10,18 @@ harness knows; `$TestSaves` in `tools\drive.ps1` lists them.
 |---|---|---|---|
 | `gpc` | Whispering Rock: GPC & Wilderness, by the gate | `ca.CAGP` | the default: smoke test, stereo checks, head sweeps |
 | `reception` | Whispering Rock: Reception Area, outdoors among the trees | `ca.CARE` | outdoor rendering, god mode rendering, culling problems |
-| `circus` | Meat Circus: Tent City, one enemy near Raz | `mc.MCTC` | targeting (lock-on, aiming) and player actions |
-| `lake` | Whispering Rock: Boathouse and Beach, at the lake | `ca.CABH` | water reflections |
+| `lake` | Whispering Rock: Boathouse and Beach, every power already given and mapped | `ca.CABH` | powers, targeting, player actions, water reflections |
 
-The second level is called "circus" in this project, not by its full name.
+The `lake` save already has its powers and slot mapping: tests must not give powers or remap slots by script (`GivePower`, `MapPowerToButton`, the Levels menu's All powers), or the slots differ from the player's game. The old `circus` save is gone.
+
+To see what the player sees, add `-UserSettings` (`Start-TestGame`, `Quick-Vr`, `Run-Smoke`): the test ini then starts from the player's `psyvr.ini` (power slots, first-person preset, HUD, theatre), with `-Ini` and the harness's own keys on top. Without it a test runs on the defaults. Other differences from play that remain: the simulator's 2560 x 1400 back buffer (the 2D screen is about 759 units wide instead of 877 on a wide headset), `skip_fullscreen_passes = 1`, and loading by the test mod's Continue.
 
 ## Using them
 
 ```powershell
 . .\tools\drive.ps1
 Run-Smoke -Save reception              # PASS/FAIL checks in that save
-Quick-Vr -Save circus -Keep            # start there and leave the game running
+Quick-Vr -Save lake -UserSettings -Keep   # there, with the player's settings, left running
 Run-Vr -Save reception                 # start there and take screenshots
 Psy-Sweep basic                        # then e.g. a head-pose sweep
 Clean-Game                             # always last

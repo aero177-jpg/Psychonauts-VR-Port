@@ -141,7 +141,7 @@ namespace psyvr
         Mat4 g_eye_proj[2];
         PsyProjection g_draw_proj;
 
-        enum Kind { KindMono, KindCamera, KindScreen, Kind2D, KindReticle, KindTint, KindTintOff, KindPicture };
+        enum Kind { KindMono, KindCamera, KindScreen, Kind2D, KindReticle, KindTint, KindTintOff, KindPicture, KindPower };
         Kind g_kind = KindMono;
         bool g_patched_wvp = false;
         uint64_t g_patched_bb = 0;      // billboard registers holding an eye's values
@@ -151,7 +151,7 @@ namespace psyvr
         // as the 3D is. 0 = not one.
         float g_backdrop_x = 0.0f;
 
-        unsigned g_counts[8] = {};
+        unsigned g_counts[9] = {};
         unsigned g_frame_index = 0;
         bool g_frame_scene = false, g_last_frame_scene = false;
         bool g_announced = false;
@@ -306,6 +306,85 @@ namespace psyvr
             return g_tex0_w == 1 && g_tex0_h == 1 ? TintFade : TintFlash;
         }
 
+        // [hud] power_slots (hud.h): the power slots, the button slots at the
+        // bottom right (docs/findings.md 2026-11-30). A gameplay 2D draw of
+        // HUD art (Sprite.vsh: screen = v0 * c10 + c11) whose vertex box lies
+        // inside their corner (hud.h: fixed units, kPowerSlotsX0 .. + W, H up from the 2D
+        // screen's bottom right) goes to their own texture (plan 9), with
+        // c10 / c11 set so the corner fills it. A larger box that only
+        // overlaps the corner (a dialogue box) stays on the HUD screen. Only
+        // after a camera draw this frame: menus have no scene, and their
+        // buttons there are not the slots.
+        bool g_power_box_ok = false;
+        float g_power_c[2][4] = {};     // c10, c11 for the power slots' texture
+
+        bool power_candidate()
+        {
+            return config().hud_power_slots != 0 && g_frame_scene && g_rt_stereo && g_rt_w == g_back_w &&
+                   g_rt_tex_stages == 0 && !g_tex0_is_target && hud_enabled() && g_have_vs && !g_vs.reads_wvp &&
+                   g_vs.reads_c10 && fabsf(g_c[10][0]) > 1e-6f && fabsf(g_c[10][1]) > 1e-6f &&
+                   !(fabsf(g_c[10][0]) >= 1.99f && fabsf(g_c[10][1]) >= 1.99f);
+        }
+
+        bool plan_power()
+        {
+            if (!g_power_box_ok || !power_candidate())
+                return false;
+            // The corner (hud.h): fixed 2D units across, from the 2D screen's
+            // bottom edge (NDC y = -1) up.
+            const float x0 = kPowerSlotsX0, right = kPowerSlotsX0 + kPowerSlotsUnitsW;
+            const float bottom = (-1.0f - g_c[11][1]) / g_c[10][1];
+            const float y0 = bottom - kPowerSlotsUnitsH;
+            const float screen_right = (1.0f - g_c[11][0]) / g_c[10][0];
+            // Its centre in the corner and no bigger than it: the power icon
+            // is one draw of four quads (icon, glow, cool-down) whose box
+            // reaches a little past the corner; what lies outside is cut
+            // off on the hand's panel. A dialogue box or a full-screen draw
+            // is bigger, so it stays.
+            const float cx = 0.5f * (g_box[0] + g_box[2]), cy = 0.5f * (g_box[1] + g_box[3]);
+            const bool overlaps = g_box[2] > x0 && g_box[3] > y0;
+            const bool inside = cx >= x0 && cx <= right && cy >= y0 && cy <= bottom &&
+                                g_box[2] - g_box[0] <= kPowerSlotsUnitsW && g_box[3] - g_box[1] <= kPowerSlotsUnitsH;
+            // The log: not the full-screen draws (a 1 x 1 tint every frame
+            // used up the lines before a power icon appeared).
+            const bool screen_sized = g_box[2] - g_box[0] > 0.5f * (screen_right - (-1.0f - g_c[11][0]) / g_c[10][0]);
+            // Each distinct draw near the corner once (texture size and box
+            // to a unit; at most 64), so something that appears later (a
+            // power's icon) is logged too.
+            if (overlaps && !screen_sized)
+            {
+                const unsigned sig = (g_tex0_w * 131u + g_tex0_h) * 2654435761u ^ (unsigned)(int)g_box[0] * 40503u ^
+                                     (unsigned)(int)g_box[1] * 9973u ^ (unsigned)(int)g_box[2] * 7919u ^
+                                     (unsigned)(int)g_box[3] * 104729u ^ (inside ? 1u : 0u);
+                static unsigned seen[64] = {};
+                static unsigned seen_n = 0;
+                bool new_sig = seen_n < 64;
+                for (unsigned k = 0; k < seen_n && new_sig; ++k)
+                    new_sig = seen[k] != sig;
+                if (new_sig)
+                {
+                    seen[seen_n++] = sig;
+                    log("stereo: power slots: 2D draw box x %.1f .. %.1f, y %.1f .. %.1f (%ux%u texture), corner "
+                        "x %.1f .. %.1f, y %.1f .. %.1f: %s",
+                        g_box[0], g_box[2], g_box[1], g_box[3], g_tex0_w, g_tex0_h, x0, right, y0, bottom,
+                        inside ? "to the hand" : "overlaps only, stays on the HUD");
+                }
+            }
+            if (!inside)
+                return false;
+            float* c10 = g_power_c[0];
+            float* c11 = g_power_c[1];
+            c10[0] = 2.0f / (right - x0);
+            c11[0] = -1.0f - x0 * c10[0];
+            c10[1] = -2.0f / (bottom - y0);
+            c11[1] = 1.0f - y0 * c10[1];
+            c10[2] = g_c[10][2];
+            c10[3] = g_c[10][3];
+            c11[2] = g_c[11][2];
+            c11[3] = g_c[11][3];
+            return true;
+        }
+
         // Test aid: each eye drawn with the game's own matrix (false in builds that ship).
         const bool kPassThrough = false;
 
@@ -387,6 +466,8 @@ namespace psyvr
                 }
                 return true;
             }
+            Mat4 sky_turn;
+            const bool sky_turned = sky && game_sky_correction(&sky_turn);
             for (int eye = 0; eye < 2; ++eye)
             {
                 Mat4 eye_to_view, view_to_eye;
@@ -396,7 +477,13 @@ namespace psyvr
                 if (!invert(eye_to_view, &view_to_eye))
                     return false;
                 if (sky)
+                {
+                    // [vr] sky_lock: the sky turned to its held heading
+                    // first (game_psy.cpp sky_frame), in game view space.
+                    if (sky_turned)
+                        view_to_eye = sky_turn * view_to_eye;
                     view_to_eye.m[3][0] = view_to_eye.m[3][1] = view_to_eye.m[3][2] = 0.0f;
+                }
                 g_eye_view_from_game[eye] = view_to_eye;
                 // The eye's field of view with the game's own depth terms, so
                 // depth (and the depth buffer) matches the game's exactly.
@@ -468,6 +555,7 @@ namespace psyvr
             case KindTint: return 'T';
             case KindTintOff: return 't';
             case KindPicture: return 'P';
+            case KindPower: return 'W';
             }
             return '?';
         }
@@ -704,6 +792,7 @@ namespace psyvr
         case KindTint:   return "full-screen tint, over the whole view";
         case KindTintOff: return "full-screen tint, left out";
         case KindPicture: return "full-screen picture, per eye";
+        case KindPower:  return "power slots, to the hand's panel";
         default:         return "mono target";
         }
     }
@@ -763,8 +852,9 @@ namespace psyvr
         g_box_ok = false;
         g_tint_box_ok = false;
         g_vbox_ok = false;
+        g_power_box_ok = false;
         const bool fade = g_fade_rt && g_rt_ptr == g_fade_rt;
-        return reticle_candidate() || tint_candidate() || fade || small_texture_2d();
+        return reticle_candidate() || tint_candidate() || fade || small_texture_2d() || power_candidate();
     }
 
     void stereo_note_vertex_box(const float* box)
@@ -772,6 +862,7 @@ namespace psyvr
         g_box_ok = box != nullptr;
         g_tint_box_ok = box != nullptr;
         g_vbox_ok = box != nullptr;
+        g_power_box_ok = box != nullptr;
         if (box)
         {
             memcpy(g_box, box, sizeof(g_box));
@@ -859,6 +950,13 @@ namespace psyvr
     void stereo_before_single_draw(IDirect3DDevice9* device)
     {
         set_game_wvp(device);
+        // The power slots (plan 9): their corner over the whole of their
+        // texture. stereo_end puts the game's c10 / c11 back.
+        if (g_kind == KindPower)
+        {
+            device->SetVertexShaderConstantF(10, &g_power_c[0][0], 2);
+            g_patched_bb |= (1ull << 10) | (1ull << 11);
+        }
         // A fading object's composite (plan 8): only over where the object
         // is. The shim puts the game's scissor state back after the draw.
         if (g_fade_scissor)
@@ -1050,6 +1148,17 @@ namespace psyvr
             ++g_counts[g_kind];
             return 1;
         }
+        // The power slots: to their own texture, for the hand.
+        if (g_kind == Kind2D && plan_power())
+        {
+            g_box_ok = false;
+            g_tint_box_ok = false;
+            g_power_box_ok = false;
+            g_kind = KindPower;
+            ++g_counts[g_kind];
+            return 9;
+        }
+        g_power_box_ok = false;
         g_box_ok = false;
         // A full-screen tint: over the whole view (once across both eyes,
         // as a screen pass) or left out, instead of on the HUD screen.

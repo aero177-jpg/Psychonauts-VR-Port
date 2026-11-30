@@ -75,6 +75,16 @@ namespace psyvr
         // The pointer on the panel last frame (feed_pointer).
         bool g_pointer_on = false;
         bool g_pointer_down = false;
+        // Whichever was used last leads: the pointer once it has moved
+        // kPointerLeadPixels from where it was at the last D-pad / left stick
+        // move (or came onto the panel), the D-pad again at its next move.
+        // While the pointer leads, an A press is its click (on the item under
+        // it, as the trigger), not ImGui's activate (the focused item).
+        const float kPointerLeadPixels = 12.0f;
+        bool g_pointer_leads = false;
+        float g_lead_x = 0.0f, g_lead_y = 0.0f;
+        bool g_a_click = false;     // this A press is the pointer's click
+        bool g_a_prev = false;
 
         // The controllers (vr_pad_menu_state) as ImGui sees them this frame.
         XINPUT_GAMEPAD g_pad{};
@@ -362,7 +372,9 @@ namespace psyvr
         void feed_gamepad(ImGuiIO& io)
         {
             io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-            const WORD buttons = g_pad.wButtons | g_stick_dpad;
+            WORD buttons = g_pad.wButtons | g_stick_dpad;
+            if (g_a_click)
+                buttons &= ~XINPUT_GAMEPAD_A;   // the pointer's click (feed_pointer)
             const struct { ImGuiKey key; WORD bit; } map[] = {
                 { ImGuiKey_GamepadFaceDown, XINPUT_GAMEPAD_A },
                 { ImGuiKey_GamepadFaceRight, XINPUT_GAMEPAD_B },
@@ -397,16 +409,49 @@ namespace psyvr
             analog(ImGuiKey_GamepadRStickDown, -ry);
         }
 
+        // Who leads (g_pointer_leads) and whether this A press is the
+        // pointer's click. Before feed_gamepad and feed_pointer.
+        void pointer_or_pad()
+        {
+            float x = 0.0f, y = 0.0f;
+            bool down = false;
+            const bool on = pointer_on_panel(&x, &y, &down);
+            const WORD nav = (g_pad.wButtons & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT |
+                                                XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN)) |
+                             g_stick_dpad;
+            if (!on)
+                g_pointer_leads = false;
+            else if (nav)
+            {
+                g_pointer_leads = false;
+                g_lead_x = x;
+                g_lead_y = y;
+            }
+            else if (!g_pointer_on ||
+                     (x - g_lead_x) * (x - g_lead_x) + (y - g_lead_y) * (y - g_lead_y) >
+                         kPointerLeadPixels * kPointerLeadPixels)
+                g_pointer_leads = true;
+
+            const bool a = (g_pad.wButtons & XINPUT_GAMEPAD_A) != 0;
+            if (!a)
+                g_a_click = false;
+            else if (!g_a_prev)
+                g_a_click = on && g_pointer_leads;
+            g_a_prev = a;
+        }
+
         // The menu pointer (menu_pointer.h) on the panel is ImGui's mouse: its
-        // position in panel pixels and the trigger as the left button. Added
-        // after the Win32 backend's own mouse events, so it wins while it is
-        // on the panel; when it leaves, the mouse is let go.
+        // position in panel pixels and the trigger (or A while the pointer
+        // leads, pointer_or_pad) as the left button. Added after the Win32
+        // backend's own mouse events, so it wins while it is on the panel;
+        // when it leaves, the mouse is let go.
         void feed_pointer(ImGuiIO& io)
         {
             float x = 0.0f, y = 0.0f;
             bool down = false;
             if (pointer_on_panel(&x, &y, &down))
             {
+                down = down || g_a_click;
                 io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
                 io.AddMousePosEvent(x, y);
                 if (down != g_pointer_down)
@@ -555,6 +600,56 @@ namespace psyvr
                 log("overlay: saved [%ls] %ls = %d", section, key, v);
             }
             help(tip);
+        }
+
+        // A setting picked from named presets (one key, or two for a range):
+        // "Label:  [Low] [Medium] [High]", the one in use lit (as the
+        // first-person preset buttons). The ini still takes any value; one
+        // that matches no preset lights none and the label says "custom".
+        struct FloatPreset
+        {
+            const char* name;
+            float a, b;
+            const char* values;     // shown in the button's tooltip
+        };
+
+        void preset_choice(const char* label, float cur_a, float cur_b, const FloatPreset* p, int n,
+                           const wchar_t* section, const wchar_t* key_a, const wchar_t* key_b, const char* tip)
+        {
+            int sel = -1;
+            for (int i = 0; i < n; ++i)
+                if (fabsf(cur_a - p[i].a) < 0.005f && (!key_b || fabsf(cur_b - p[i].b) < 0.005f))
+                    sel = i;
+            ImGui::PushID(label);
+            ImGui::AlignTextToFramePadding();
+            if (sel >= 0)
+                ImGui::Text("%s:", label);
+            else
+                ImGui::Text("%s (custom):", label);
+            help(tip);
+            const float label_w = 170.0f;
+            ImGui::SameLine(label_w);
+            const float spacing = ImGui::GetStyle().ItemSpacing.x;
+            const float w = (ImGui::GetContentRegionAvail().x - spacing * (n - 1)) / n;
+            for (int i = 0; i < n; ++i)
+            {
+                if (i)
+                    ImGui::SameLine();
+                const bool lit = i == sel;
+                if (lit)
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.55f, 0.25f, 1.0f));
+                if (ImGui::Button(p[i].name, ImVec2(w > 40.0f ? w : 40.0f, 0.0f)) && !lit)
+                {
+                    save_float(section, key_a, p[i].a);
+                    if (key_b)
+                        save_float(section, key_b, p[i].b);
+                }
+                if (lit)
+                    ImGui::PopStyleColor();
+                if (p[i].values && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", p[i].values);
+            }
+            ImGui::PopID();
         }
 
         // --- Controller guide: what each Quest 3 (Touch) input does -----------
@@ -911,6 +1006,13 @@ namespace psyvr
                                "horizon_lock_off_levels in psyvr.ini).",
                                game_level_name()[0] ? game_level_name() : "(none)",
                                c.horizon_lock_off_levels);
+            if (c.horizon_lock_gravity_levels[0])
+                ImGui::TextWrapped("Except %ls: there it levels against Raz's own gravity.",
+                                   c.horizon_lock_gravity_levels);
+            toggle("Hold the sky", c.sky_lock, L"vr", L"sky_lock",
+                   "Where horizon lock is off, the sky turns only as the view turns "
+                   "left and right, not as the camera rolls and tips with Raz's "
+                   "gravity.");
             slider("World scale", c.world_scale, 10.0f, 5000.0f, "%.0f",
                    L"vr", L"world_scale",
                    "Game units per metre. 100 = life size (Raz is 125 units, "
@@ -1060,6 +1162,15 @@ namespace psyvr
             slider("Eye height", c.body_eye_height, 50.0f, 220.0f, "%.0f", L"body", L"eye_height",
                    "Your eyes above Raz's feet, in game units (100 = 1 m at his size). His pupils "
                    "are at 107.");
+            toggle("Raz's height", c.body_raz_height, L"body", L"raz_height",
+                   "Your eyes go into Raz's own head (107) and the world scale and hand size drop to match, so "
+                   "you feel as tall as with Eye height, but what the game puts at his head (the psi "
+                   "blast, the eye glow, the levitation ball) is where you are. Off = Eye height.");
+            if (!full && !c.body_raz_height)
+                toggle("Raise his head to your eyes", c.body_raise_head, L"body", L"raise_head",
+                       "Raz's hidden head is moved up to your eye height, so the psi blast starts "
+                       "where you are, not at your chest. Nothing drawn changes. The levitation ball and "
+                       "the eye glow stay at his size: use Raz's height for those.");
             toggle("Raz turns with your head", c.body_turn_raz, L"body", L"turn_raz",
                    "While he stands still, Raz turns to where you look once your head is the turn "
                    "deadzone off, so melee and lock-on go that way. Not while locked on or holding "
@@ -1095,13 +1206,26 @@ namespace psyvr
                        "his thumb straightens this much past its resting curl.");
             }
             ImGui::Separator();
+            ImGui::TextDisabled("Gestures work in every camera view (Raz does the move).");
+            toggle("Show VR hands", c.show_hands, L"body", L"show_hands",
+                   "In the other views (classic, god mode), Raz's gloved hands are drawn a second "
+                   "time at your controllers, so you can see your hands. First person in his body "
+                   "already shows them.");
+            slider("VR hands size", c.show_hands_scale, 0.2f, 1.0f, "%.2f x", L"body", L"show_hands_scale",
+                   "Their size in the other views (times Hand size).");
             toggle("Swat for melee", c.swat_melee, L"body", L"swat_melee",
-                   "In first person in his body: a quick inward swat of your right hand (toward "
-                   "your left) presses X, the melee attack.");
-            slider("Swat speed", c.swat_speed, 0.3f, 6.0f, "%.2f m/s", L"body", L"swat_speed",
-                   "How fast the hand must move inward to count. Lower = easier, more false hits.");
+                   "A quick inward swat of your right hand (toward your left) presses X, the "
+                   "melee attack.");
+            static const FloatPreset kSwat[] = { { "Low", 5.0f, 0, "5 m/s" }, { "Medium", 3.0f, 0, "3 m/s" },
+                                                 { "High", 2.0f, 0, "2 m/s" } };
+            preset_choice("Swat sensitivity", c.swat_speed, 0, kSwat, 3, L"body", L"swat_speed", nullptr,
+                          "How fast a swat must be to count. High = gentler swats count, with more "
+                          "false hits.");
             slider("Swat cone", c.swat_cone, 5.0f, 90.0f, "%.0f deg", L"body", L"swat_cone",
                    "How far from straight inward (level) the movement may point and still count.");
+            slider("Swat palm", c.swat_palm_cone, 10.0f, 180.0f, "%.0f deg", L"body", L"swat_palm_cone",
+                   "How far from inward your palm may face and still swat (180 = any way). Keeps "
+                   "pushes from counting as swats.");
             slider("Swat cooldown", c.swat_cooldown, 0.0f, 3.0f, "%.2f s", L"body", L"swat_cooldown",
                    "After a swat, none counts again for this long.");
             slider("Swat press", c.swat_press, 0.02f, 1.0f, "%.2f s", L"body", L"swat_press",
@@ -1109,12 +1233,41 @@ namespace psyvr
             toggle("Left swat", c.swat_left, L"body", L"swat_left",
                    "The same with your left hand swung toward your right: his left chop.");
             toggle("Push for melee", c.push_melee, L"body", L"push_melee",
-                   "Your right hand pushed forward: his two-hand push.");
-            slider("Push speed", c.push_speed, 0.3f, 6.0f, "%.2f m/s", L"body", L"push_speed",
-                   "How fast the hand must move forward (or down, for the ground pound).");
+                   "Both hands pushed forward together: his two-hand push.");
+            static const FloatPreset kPush[] = { { "Low", 5.0f, 0, "5 m/s" }, { "Medium", 3.0f, 0, "3 m/s" },
+                                                 { "High", 2.0f, 0, "2 m/s" } };
+            preset_choice("Push sensitivity", c.push_speed, 0, kPush, 3, L"body", L"push_speed", nullptr,
+                          "How fast both hands must push forward, or down (ground pound, levitation). "
+                          "High = gentler pushes count, with more false hits.");
             toggle("Push down for ground pound", c.pound_melee, L"body", L"pound_melee",
-                   "In the air (mid double jump), your right hand pushed down presses X: the "
+                   "In the air (mid double jump), both hands pushed down press X: the "
                    "ground pound. On the ground it does nothing. Needs Astralathe.");
+            toggle("Push down to levitate", c.levitate_push, L"body", L"levitate_push",
+                   "On the ground, both hands pushed down start Levitation (his ball), on a power "
+                   "button or not; push down again on the ball to get off, as with its button.");
+            toggle("Tap headset for Y", c.tap_interact, L"body", L"tap_interact",
+                   "Your left hand tapping the side or front of your headset presses Y (interact / "
+                   "talk), in any view.");
+            slider("Tap distance", c.tap_distance, 0.08f, 0.30f, "%.2f m", L"body", L"tap_distance",
+                   "How close the controller must come to the middle of your head. Larger = "
+                   "easier, but a hand near your face may count.");
+            toggle("Hold tap for clairvoyance", c.tap_clairvoyance, L"body", L"tap_clairvoyance",
+                   "Locked on to a target, keep your right hand at the headset to use clairvoyance "
+                   "on it (on a power button or not); the same hold ends it.");
+            slider("Hold time", c.tap_hold_seconds, 0.5f, 5.0f, "%.1f s", L"body", L"tap_hold_seconds",
+                   "How long the hand stays at the headset for clairvoyance.");
+            toggle("Arm out for fire", c.fire_outstretch, L"body", L"fire_outstretch",
+                   "Locked on to a target, hold your left arm out in front of you to use "
+                   "Firestarting on it (on a power button or not); keep it out, as you would hold "
+                   "the button, and pull it back to stop.");
+            toggle("Psi blast where you look", c.blast_with_head, L"body", L"blast_with_head",
+                   "With no target, a psi blast goes where your head looks instead of the way Raz "
+                   "last walked (first person in his body and god mode).");
+            static const FloatPreset kFire[] = { { "Near", 0.40f, 0, "0.40 m" }, { "Medium", 0.50f, 0, "0.50 m" },
+                                                 { "Far", 0.60f, 0, "0.60 m" } };
+            preset_choice("Fire arm reach", c.fire_reach, 0, kFire, 3, L"body", L"fire_reach", nullptr,
+                          "How far from your head the left hand must be held out. Near suits shorter "
+                          "arms; Far keeps a hand held near you from starting fire.");
             toggle("Raise hand to float", c.raise_float, L"body", L"raise_float",
                    "In the air, your right hand raised above your head holds the left trigger "
                    "(lock-on / float): Raz floats down while it stays up.");
@@ -1127,7 +1280,7 @@ namespace psyvr
                    "0 = the game's own timing (150-280 ms). Needs Astralathe.");
             const SwatDebug d = game_swat_debug();
             if (!d.active)
-                ImGui::TextDisabled("Melee gestures: not active (needs first person in his body and a tracked hand)");
+                ImGui::TextDisabled("Melee gestures: not active (needs gameplay in VR and a tracked hand)");
             else
             {
                 ImGui::Text("Right inward %5.2f m/s at %3.0f deg   peak %5.2f", d.inward_now, d.angle_now,
@@ -1138,19 +1291,20 @@ namespace psyvr
             ImGui::Text("Gestures: %u   last %c at %.2f m/s", d.count, d.last_step ? d.last_step : '-', d.last_speed);
             ImGui::Separator();
             toggle("Telekinesis aimed by hand", c.tk_hand_aim, L"body", L"tk_hand_aim",
-                   "In first person in his body: while Raz holds something with telekinesis, move "
-                   "your hand over the floor to aim the throw. The direction from your neck to "
+                   "While Raz holds something with telekinesis, move "
+                   "your hand over the floor to aim the throw (any view). The direction from your neck to "
                    "your hand (seen from above) is the direction round Raz; the further out, the "
                    "further the throw. Height does not count.");
             static const char* const kTkHands[] = { "left", "right" };
             choice("Aiming hand", c.tk_aim_hand, kTkHands, 2, L"body", L"tk_aim_hand",
                    "Which hand aims the throw.");
-            slider("Shortest throw at", c.tk_aim_near, 0.0f, 0.5f, "%.2f m", L"body", L"tk_aim_near",
-                   "The hand's distance from your neck (level) for the game's shortest throw; "
-                   "closer is the same.");
-            slider("Longest throw at", c.tk_aim_far, 0.1f, 1.0f, "%.2f m", L"body", L"tk_aim_far",
-                   "The hand's distance from your neck (level) for the game's longest throw; "
-                   "further is the same.");
+            static const FloatPreset kTk[] = { { "Near", 0.10f, 0.40f, "0.10 - 0.40 m" },
+                                               { "Medium", 0.15f, 0.55f, "0.15 - 0.55 m" },
+                                               { "Far", 0.20f, 0.70f, "0.20 - 0.70 m" } };
+            preset_choice("Telekinesis reach", c.tk_aim_near, c.tk_aim_far, kTk, 3, L"body", L"tk_aim_near",
+                          L"tk_aim_far",
+                          "How far from your neck your hand reaches for the shortest and the longest "
+                          "throw. Near suits shorter arms or less room.");
             slider("Aim smoothing", c.tk_aim_smooth, 0.0f, 0.5f, "%.2f s", L"body", L"tk_aim_smooth",
                    "How long the aim takes to glide to your hand. 0 = at once.");
             const TkAimDebug t = game_tk_aim_debug();
@@ -1158,7 +1312,7 @@ namespace psyvr
                 ImGui::Text("Telekinesis: hand %.2f m -> %.0f units, %.0f off", t.hand_m, t.want_dist, t.error);
             else
                 ImGui::TextDisabled("Telekinesis: claw state %d, %s", t.state,
-                                    t.holding ? "holding (hand aim needs first person in his body)" : "not holding");
+                                    t.holding ? "holding (hand aim off, or no camera)" : "not holding");
         }
 
         void god_section(const Config& c)
@@ -1275,6 +1429,20 @@ namespace psyvr
             choice("Screen flashes", c.hud_screen_flashes, kTintNames, 3, L"hud", L"screen_flashes",
                    "The game's full-screen colour flashes, such as the ground "
                    "pound's orange.");
+            static const char* const kPowerSlotNames[] = { "On the HUD screen", "Left hand", "Right hand" };
+            choice("Power slots", c.hud_power_slots, kPowerSlotNames, 3, L"hud", L"power_slots",
+                   "The button slots at the bottom right (your powers, their "
+                   "cool-downs and ammo). On a hand they sit on its back, like "
+                   "a watch. Experimental.");
+            if (c.hud_power_slots != 0)
+            {
+                toggle("Only when you look", c.hud_power_slots_glance, L"hud", L"power_slots_glance",
+                       "The power slots show only while the back of that hand "
+                       "faces you. Off = always.");
+                slider("Power slots size", c.hud_power_slots_width, 0.04f, 0.3f, "%.2f m",
+                       L"hud", L"power_slots_width",
+                       "Their width on the hand, in metres.");
+            }
         }
 
         void overlay_section(const Config& c)
@@ -1575,14 +1743,22 @@ namespace psyvr
             g_client_size = io.DisplaySize;     // the Win32 backend's: client pixels
             if (vr)
                 io.DisplaySize = ImVec2((float)kPanelSize, (float)kPanelSize);
+            const bool pointer_led = g_pointer_leads;
+            if (vr)
+                pointer_or_pad();
+            else
+                g_pointer_leads = g_a_click = false;
             feed_gamepad(io);
             if (vr)
                 feed_pointer(io);
             ImGui::NewFrame();
             // The focus ring on the first item from the start: by default
-            // ImGui shows it only after a directional press.
+            // ImGui shows it only after a directional press. Hidden while the
+            // pointer leads (A then clicks under the pointer, not there).
             if (g_just_opened)
                 ImGui::SetNavCursorVisible(true);
+            if (g_pointer_leads && !pointer_led)
+                ImGui::SetNavCursorVisible(false);
             build_ui(vr);
             g_just_opened = false;
             ImGui::Render();

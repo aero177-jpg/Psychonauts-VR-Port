@@ -30,7 +30,7 @@
 
 namespace psyvr
 {
-    const unsigned kLogicAbiVersion = 41;       // 41: Config raise_float. 40: Config body_turn_raz, BodyPoseOut turn. 39: Config pound_melee. 38: Config melee_strike_ms. 37: Config tk_aim_hand / near / far / smooth (no tk_aim_range / deadzone / invert_y / response). 36: GodFrameIn raz_up, GodSeatState grav, BodyPoseIn grav. 35: LogicHost loading_screen. 34: Config body_hide_wrists. 33: Config swat_left, push_*, melee_force_step, tk_aim_response. 32: BodyArmIn shoulder, BodyArmOut shoulder, Config body_thumb_up. 31: Config body_arms int, hand_scale, finger_curl, curl_test; BodyArmsIn mode / hand_scale, BodyArmOut fold. 30: Config body_follow_lean, tk_*. 29: Config first_person_body, GodSeatState body_*, LogicApi body_arms / body_pose, Config body_*
+    const unsigned kLogicAbiVersion = 52;       // 52: Config body_raz_height, body_raise_head. 51: Config hud_power_slots*, stereo plan 9 (power slots). 50: Config horizon_lock_gravity_levels replaces horizon_lock_gravity. 49: Config show_hands, show_hands_scale. 48: Config horizon_lock_gravity, GodFrameIn gravity. 47: Config fire_outstretch, fire_reach. 46: LogicHost sky_correction, Config sky_lock. 45: Config tap_clairvoyance, tap_hold_seconds. 44: Config tap_interact, tap_distance. 43: Config swat_palm_cone. 42: Config levitate_push. 41: Config raise_float. 40: Config body_turn_raz, BodyPoseOut turn. 39: Config pound_melee. 38: Config melee_strike_ms. 37: Config tk_aim_hand / near / far / smooth (no tk_aim_range / deadzone / invert_y / response). 36: GodFrameIn raz_up, GodSeatState grav, BodyPoseIn grav. 35: LogicHost loading_screen. 34: Config body_hide_wrists. 33: Config swat_left, push_*, melee_force_step, tk_aim_response. 32: BodyArmIn shoulder, BodyArmOut shoulder, Config body_thumb_up. 31: Config body_arms int, hand_scale, finger_curl, curl_test; BodyArmsIn mode / hand_scale, BodyArmOut fold. 30: Config body_follow_lean, tk_*. 29: Config first_person_body, GodSeatState body_*, LogicApi body_arms / body_pose, Config body_*
 
     // The shim -> the logic.
     struct LogicHost
@@ -54,6 +54,9 @@ namespace psyvr
         // game_psy.h: game_loading_screen (the calling thread is a loader
         // thread drawing a loading screen).
         bool (*loading_screen)();
+        // game_psy.h: game_sky_correction ([vr] sky_lock: a sky draw's
+        // rotation of game view space).
+        bool (*sky_correction)(Mat4* out);
     };
 
     // The logic -> the shim: stereo.h's functions, one each.

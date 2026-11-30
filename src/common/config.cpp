@@ -235,6 +235,9 @@ namespace psyvr
                                      Config::HorizonAuto);
         read_string(L"vr", L"horizon_lock_off_levels", c.horizon_lock_off_levels,
                     _countof(c.horizon_lock_off_levels));
+        read_string(L"vr", L"horizon_lock_gravity_levels", c.horizon_lock_gravity_levels,
+                    _countof(c.horizon_lock_gravity_levels));
+        c.sky_lock = read_bool(L"vr", L"sky_lock", c.sky_lock);
         // [theatre] mode. Before it, enabled = 1 was the theatre all the time
         // (now 2); enabled = 0 predates the cutscene theatre, so it keeps the
         // default. The key is written with the result.
@@ -265,6 +268,8 @@ namespace psyvr
         c.god_aim_with_head = read_bool(L"god", L"aim_with_head", c.god_aim_with_head);
         c.body_scale = read_float(L"body", L"world_scale", c.body_scale);
         c.body_eye_height = read_float(L"body", L"eye_height", c.body_eye_height);
+        c.body_raz_height = read_bool(L"body", L"raz_height", c.body_raz_height);
+        c.body_raise_head = read_bool(L"body", L"raise_head", c.body_raise_head);
         c.body_eye_forward = read_float(L"body", L"eye_forward", c.body_eye_forward);
         c.body_turn_deadzone = read_float(L"body", L"turn_deadzone", c.body_turn_deadzone);
         c.body_turn_seconds = read_float(L"body", L"turn_seconds", c.body_turn_seconds);
@@ -282,10 +287,21 @@ namespace psyvr
         c.push_speed = read_float(L"body", L"push_speed", c.push_speed);
         c.pound_melee = read_bool(L"body", L"pound_melee", c.pound_melee);
         c.raise_float = read_bool(L"body", L"raise_float", c.raise_float);
+        c.levitate_push = read_bool(L"body", L"levitate_push", c.levitate_push);
+        c.tap_interact = read_bool(L"body", L"tap_interact", c.tap_interact);
+        c.tap_distance = read_float(L"body", L"tap_distance", c.tap_distance);
+        c.tap_clairvoyance = read_bool(L"body", L"tap_clairvoyance", c.tap_clairvoyance);
+        c.tap_hold_seconds = read_float(L"body", L"tap_hold_seconds", c.tap_hold_seconds);
+        c.fire_outstretch = read_bool(L"body", L"fire_outstretch", c.fire_outstretch);
+        c.blast_with_head = read_bool(L"body", L"blast_with_head", c.blast_with_head);
+        c.show_hands = read_bool(L"body", L"show_hands", c.show_hands);
+        c.show_hands_scale = read_float(L"body", L"show_hands_scale", c.show_hands_scale);
+        c.fire_reach = read_float(L"body", L"fire_reach", c.fire_reach);
         c.melee_force_step = read_bool(L"body", L"melee_force_step", c.melee_force_step);
         c.melee_strike_ms = read_float(L"body", L"melee_strike_ms", c.melee_strike_ms);
         c.swat_speed = read_float(L"body", L"swat_speed", c.swat_speed);
         c.swat_cone = read_float(L"body", L"swat_cone", c.swat_cone);
+        c.swat_palm_cone = read_float(L"body", L"swat_palm_cone", c.swat_palm_cone);
         c.swat_cooldown = read_float(L"body", L"swat_cooldown", c.swat_cooldown);
         c.swat_press = read_float(L"body", L"swat_press", c.swat_press);
         c.tk_hand_aim = read_bool(L"body", L"tk_hand_aim", c.tk_hand_aim);
@@ -307,6 +323,9 @@ namespace psyvr
         c.hud_lock_reticle_scale = read_float(L"hud", L"lock_reticle_scale", c.hud_lock_reticle_scale);
         c.hud_screen_fades = read_int(L"hud", L"screen_fades", c.hud_screen_fades);
         c.hud_screen_flashes = read_int(L"hud", L"screen_flashes", c.hud_screen_flashes);
+        c.hud_power_slots = read_int(L"hud", L"power_slots", c.hud_power_slots);
+        c.hud_power_slots_width = read_float(L"hud", L"power_slots_width", c.hud_power_slots_width);
+        c.hud_power_slots_glance = read_bool(L"hud", L"power_slots_glance", c.hud_power_slots_glance);
         c.overlay_vr_distance = read_float(L"overlay", L"vr_distance", c.overlay_vr_distance);
         c.overlay_vr_width_degrees = read_float(L"overlay", L"vr_width_degrees", c.overlay_vr_width_degrees);
         c.overlay_vr_yaw_degrees = read_float(L"overlay", L"vr_yaw_degrees", c.overlay_vr_yaw_degrees);
@@ -370,18 +389,23 @@ namespace psyvr
         limit_float("[god] leash_height", c.god_leash_height, 0.0f, 2.0f, 0.1f);
         limit_float("[god] turn_speed", c.god_turn_speed, 0.0f, 360.0f, 90.0f);
         limit_float("[body] world_scale", c.body_scale, 0.5f, 3.0f, 1.5f);
-        limit_float("[body] eye_height", c.body_eye_height, 50.0f, 220.0f, 105.0f);
+        limit_float("[body] eye_height", c.body_eye_height, 50.0f, 220.0f, 150.0f);
         limit_float("[body] eye_forward", c.body_eye_forward, -20.0f, 50.0f, 24.0f);
-        limit_float("[body] turn_deadzone", c.body_turn_deadzone, 0.0f, 90.0f, 70.0f);
+        limit_float("[body] turn_deadzone", c.body_turn_deadzone, 0.0f, 90.0f, 46.0f);
         limit_float("[body] turn_seconds", c.body_turn_seconds, 0.0f, 2.0f, 0.15f);
         limit_int("[body] arms", c.body_arms, 0, 2);
         limit_float("[body] hand_scale", c.body_hand_scale, 0.4f, 2.0f, 1.0f);
         limit_float("[body] thumb_up", c.body_thumb_up, 0.0f, 1.0f, 0.5f);
         limit_float("[body] curl_test", c.body_curl_test, -1.0f, 1.0f, -1.0f);
-        limit_float("[body] push_speed", c.push_speed, 0.3f, 6.0f, 1.4f);
+        limit_float("[body] push_speed", c.push_speed, 0.3f, 6.0f, 3.0f);
         limit_float("[body] melee_strike_ms", c.melee_strike_ms, 0.0f, 300.0f, 80.0f);
-        limit_float("[body] swat_speed", c.swat_speed, 0.3f, 6.0f, 1.6f);
+        limit_float("[body] swat_speed", c.swat_speed, 0.3f, 6.0f, 3.0f);
         limit_float("[body] swat_cone", c.swat_cone, 5.0f, 90.0f, 50.0f);
+        limit_float("[body] swat_palm_cone", c.swat_palm_cone, 10.0f, 180.0f, 60.0f);
+        limit_float("[body] tap_distance", c.tap_distance, 0.08f, 0.30f, 0.17f);
+        limit_float("[body] tap_hold_seconds", c.tap_hold_seconds, 0.5f, 5.0f, 2.0f);
+        limit_float("[body] fire_reach", c.fire_reach, 0.30f, 0.80f, 0.50f);
+        limit_float("[body] show_hands_scale", c.show_hands_scale, 0.2f, 1.0f, 0.6f);
         limit_float("[body] swat_cooldown", c.swat_cooldown, 0.0f, 3.0f, 0.5f);
         limit_float("[body] swat_press", c.swat_press, 0.02f, 1.0f, 0.12f);
         limit_int("[body] tk_aim_hand", c.tk_aim_hand, 0, 1);
@@ -399,6 +423,8 @@ namespace psyvr
         limit_float("[hud] lock_reticle_scale", c.hud_lock_reticle_scale, 0.1f, 10.0f, 2.0f);
         limit_int("[hud] screen_fades", c.hud_screen_fades, 0, 2);
         limit_int("[hud] screen_flashes", c.hud_screen_flashes, 0, 2);
+        limit_int("[hud] power_slots", c.hud_power_slots, 0, 2);
+        limit_float("[hud] power_slots_width", c.hud_power_slots_width, 0.04f, 0.3f, 0.10f);
         limit_float("[hud] menu_distance", c.hud_menu_distance, 0.1f, 100.0f, 1.4f);
         limit_float("[hud] menu_width_degrees", c.hud_menu_width_degrees, 2.0f, 179.0f, 50.0f);
         // 0 means "the game's whole screen"; otherwise a real shape.
@@ -523,11 +549,11 @@ namespace psyvr
             const wchar_t* value[2];        // full body, hands only
         };
         const PresetKey kBodyPresetKeys[] = {
-            { L"world_scale",   { L"1.5", L"2.6" } },
-            { L"turn_deadzone", { L"70",  L"10" } },
-            { L"eye_height",    { L"105", L"175" } },
-            { L"hand_scale",    { L"1",   L"1.2" } },
-            { L"follow_lean",   { L"1",   L"0" } },
+            { L"world_scale",   { L"1.5", L"2.01" } },
+            { L"turn_deadzone", { L"46",  L"10" } },
+            { L"eye_height",    { L"150", L"176" } },
+            { L"hand_scale",    { L"1",   L"1.28" } },
+            { L"follow_lean",   { L"0",   L"0" } },
             { L"arms",          { L"0",   L"1" } },
         };
         const wchar_t* const kBodyPresetSection[2] = { L"body_full", L"body_hands" };
@@ -612,6 +638,7 @@ namespace psyvr
         LIVE_INT(release_cursor_unfocused)
         LIVE_INT(recenter_vk)
         LIVE_INT(horizon_lock)
+        LIVE_INT(sky_lock)
         LIVE_INT(theatre_mode)
         LIVE_INT(theatre_style)
         LIVE_FLOAT(theatre_depth)
@@ -630,6 +657,8 @@ namespace psyvr
         LIVE_INT(god_aim_with_head)
         LIVE_FLOAT(body_scale)
         LIVE_FLOAT(body_eye_height)
+        LIVE_INT(body_raz_height)
+        LIVE_INT(body_raise_head)
         LIVE_FLOAT(body_eye_forward)
         LIVE_FLOAT(body_turn_deadzone)
         LIVE_FLOAT(body_turn_seconds)
@@ -647,10 +676,21 @@ namespace psyvr
         LIVE_FLOAT(push_speed)
         LIVE_INT(pound_melee)
         LIVE_INT(raise_float)
+        LIVE_INT(levitate_push)
+        LIVE_INT(tap_interact)
+        LIVE_FLOAT(tap_distance)
+        LIVE_INT(tap_clairvoyance)
+        LIVE_FLOAT(tap_hold_seconds)
+        LIVE_INT(fire_outstretch)
+        LIVE_INT(blast_with_head)
+        LIVE_INT(show_hands)
+        LIVE_FLOAT(show_hands_scale)
+        LIVE_FLOAT(fire_reach)
         LIVE_INT(melee_force_step)
         LIVE_FLOAT(melee_strike_ms)
         LIVE_FLOAT(swat_speed)
         LIVE_FLOAT(swat_cone)
+        LIVE_FLOAT(swat_palm_cone)
         LIVE_FLOAT(swat_cooldown)
         LIVE_FLOAT(swat_press)
         LIVE_INT(tk_hand_aim)
@@ -663,6 +703,13 @@ namespace psyvr
             log("config: reload horizon_lock_off_levels %ls -> %ls", c.horizon_lock_off_levels,
                 n.horizon_lock_off_levels);
             wcscpy_s(c.horizon_lock_off_levels, n.horizon_lock_off_levels);
+            ++changed;
+        }
+        if (wcscmp(c.horizon_lock_gravity_levels, n.horizon_lock_gravity_levels) != 0)
+        {
+            log("config: reload horizon_lock_gravity_levels %ls -> %ls", c.horizon_lock_gravity_levels,
+                n.horizon_lock_gravity_levels);
+            wcscpy_s(c.horizon_lock_gravity_levels, n.horizon_lock_gravity_levels);
             ++changed;
         }
         LIVE_FLOAT(theatre_distance)
@@ -689,6 +736,9 @@ namespace psyvr
         LIVE_FLOAT(hud_lock_reticle_scale)
         LIVE_INT(hud_screen_fades)
         LIVE_INT(hud_screen_flashes)
+        LIVE_INT(hud_power_slots)
+        LIVE_FLOAT(hud_power_slots_width)
+        LIVE_INT(hud_power_slots_glance)
         LIVE_FLOAT(overlay_vr_distance)
         LIVE_FLOAT(overlay_vr_width_degrees)
         LIVE_FLOAT(overlay_vr_yaw_degrees)

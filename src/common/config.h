@@ -154,6 +154,18 @@ namespace psyvr
         // menu, SACU = Sasha's Shooting Gallery, MMI1 / MMI2 / MMDM = the Milkman
         // Conspiracy), separated by spaces or commas.
         wchar_t horizon_lock_off_levels[128] = L"STMU SACU MM";
+        // [vr] horizon_lock_gravity_levels (live, not in the sample ini):
+        // levels where "auto" keeps the lock, levelled against Raz's own
+        // gravity (his up, eased) instead of world up; the sky stays held
+        // (sky_lock) as with the lock off. Wins over horizon_lock_off_levels.
+        // The Milkman's roads play well with it; Sasha's cube and the start
+        // menu feel better with the lock off. Empty = none.
+        wchar_t horizon_lock_gravity_levels[128] = L"MM";
+        // [vr] sky_lock (live): where horizon lock is off (levels with their
+        // own gravity), the sky keeps its own heading: it turns as the view
+        // turns left / right, not with the camera's pitch, roll or gravity
+        // (game_psy.cpp, sky_frame).
+        bool sky_lock = true;
         // [theatre] (live): the game as in the flat game, on a screen in a dark
         // room, in stereo (psy_theatre.h). mode: 0 = off, 1 = cutscenes,
         // 2 = always (horizon lock and god mode then show the game's own camera).
@@ -209,11 +221,19 @@ namespace psyvr
         // head when you lean (body_follow_lean), so the head never leaves it;
         // only the drawing moves, not Raz.
         float body_scale = 1.5f;
-        float body_eye_height = 105.0f;
+        float body_eye_height = 150.0f;
+        // Your eyes in Raz's own head (107 up) instead of eye_height, with
+        // the world scale and hand size lowered by 107 / eye_height so you
+        // feel the same height: what sits at his head (psi blast, eye glow, the levitation
+        // ball) is where you are.
+        bool body_raz_height = false;
+        // Hands only at eye_height: Raz's hidden head raised to your eyes,
+        // so the psi blast starts there (its bone positions only).
+        bool body_raise_head = true;
         float body_eye_forward = 24.0f;
-        float body_turn_deadzone = 70.0f;   // degrees
+        float body_turn_deadzone = 46.0f;   // degrees
         float body_turn_seconds = 0.15f;
-        bool body_follow_lean = true;       // the body slides under the head as you lean (off: it stays at Raz's place)
+        bool body_follow_lean = false;      // the body slides under the head as you lean (off: it stays at Raz's place)
         // [body] turn_raz (live): standing still, Raz himself (his facing,
         // which melee and lock-on use) turns with the drawn body, so after
         // the deadzone he faces where you look. Off = only the drawing turns.
@@ -226,6 +246,8 @@ namespace psyvr
         bool body_finger_curl = true;       // fingers curl: index with the trigger, the rest with the grip
         float body_thumb_up = 0.5f;         // a thumb off the controller (Touch, Index) straightens this much past rest (0 .. 1)
         float body_curl_test = -1.0f;       // 0 .. 1 forces every finger's curl (tests); -1 = the controllers
+        bool show_hands = true;             // Raz's hands at the controllers in the other views (a second draw)
+        float show_hands_scale = 0.6f;      // their size there, times hand_scale (0.5 .. 3)
         bool body_hide_wrists = true;       // hands only: the wrist segment folded into the hand (just the gloves)
         // A swat: the right hand swung inward (toward the left) faster than
         // swat_speed (m/s), within swat_cone degrees of straight inward
@@ -233,19 +255,31 @@ namespace psyvr
         // swat_cooldown seconds. Only in the body view.
         bool swat_melee = true;
         bool swat_left = true;              // the left hand swung inward (toward the right): the combo's left chop
-        bool push_melee = true;             // the right hand pushed forward faster than push_speed: the combo's push
-        bool pound_melee = true;            // the right hand pushed down faster than push_speed: X, in the air only (a ground pound)
+        bool push_melee = true;             // both hands pushed forward faster than push_speed: the combo's push
+        bool pound_melee = true;            // both hands pushed down faster than push_speed: X, in the air only (a ground pound)
         // The right hand raised above the head holds the left trigger (the
         // game's LockOn/Float) while Raz is in the air: he floats down.
         bool raise_float = true;
-        float push_speed = 1.4f;
+        bool tap_interact = true;           // the left hand tapping the headset presses Y
+        float tap_distance = 0.17f;         // m from the head's centre to the palm (grip) that counts as a tap
+        bool tap_clairvoyance = true;       // the right hand held at the headset tap_hold_seconds toggles clairvoyance
+        float tap_hold_seconds = 2.0f;
+        bool fire_outstretch = true;        // the left arm held out, locked on: Firestarting, mounted or not
+        float fire_reach = 0.50f;           // m, level, from the head to the left hand that counts as held out
+        // A psi blast with no target goes where the head looks (in the views
+        // with a seat: first person in his body, god mode), not along Raz's
+        // last walking direction.
+        bool blast_with_head = true;
+        bool levitate_push = true;          // both hands pushed down on the ground: Levitation, mounted or not; again: off (a toggle)
+        float push_speed = 3.0f;
         bool melee_force_step = true;       // each gesture plays its own combo step (Lua hook, needs Astralathe)
         // A gesture's attack strikes this many ms after the gesture: its
         // wind-up plays faster (Lua hook, needs Astralathe). 0 = the game's
         // own timing (the strike 150-280 ms after the gesture).
         float melee_strike_ms = 80.0f;
-        float swat_speed = 1.6f;
+        float swat_speed = 3.0f;
         float swat_cone = 50.0f;
+        float swat_palm_cone = 60.0f;       // a swat counts with the palm within this many degrees of inward (180 = any)
         float swat_cooldown = 0.5f;
         float swat_press = 0.12f;
         // Telekinesis aimed by hand: while Raz holds an object with it (the
@@ -297,6 +331,17 @@ namespace psyvr
         // 1 = over the whole view, in both eyes; 2 = left out.
         int hud_screen_fades = 1;
         int hud_screen_flashes = 2;
+        // [hud] power_slots: where the game's power slots (the button slots
+        // at the bottom right, with their powers, cool-downs and ammo) are
+        // shown: 0 = on the HUD screen, as the game drew them; 1 = on the
+        // back of the left hand, 2 = of the right hand (stereo.cpp moves
+        // their draws to a texture of their own; hud.cpp puts it there).
+        // power_slots_width: the panel's width there, metres.
+        // power_slots_glance: shown only while the back of that hand faces
+        // you (like a watch); off = always.
+        int hud_power_slots = 0;
+        float hud_power_slots_width = 0.10f;
+        bool hud_power_slots_glance = true;
 
         // [overlay] The settings overlay (Insert) as a panel in the headset:
         // placed in the room in front of you when it opens (and at a

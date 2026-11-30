@@ -151,6 +151,22 @@ namespace psyvr
         // with its eye_forward), so the seat has no forward offset.
         const float kBodyCameraBack = 150.0f;
 
+        // [body] raz_height: the eyes in his head, the world scale lowered by
+        // the same ratio, so eye height over scale (how tall you feel) stays.
+        const float kRazEyeHeight = 107.0f;
+
+        float body_eye_height_now()
+        {
+            return config().body_raz_height ? kRazEyeHeight : config().body_eye_height;
+        }
+
+        float body_scale_now()
+        {
+            const float eye = config().body_eye_height;
+            return config().body_raz_height && eye > 1.0f ? config().body_scale * kRazEyeHeight / eye
+                                                          : config().body_scale;
+        }
+
         // Camera -> world for a level heading (hx, hz): columns X = Y x Z,
         // Y = up, Z = -forward (as level_rot).
         void heading_rot(float hx, float hz, float rot[3][3])
@@ -178,8 +194,9 @@ namespace psyvr
                 seat.body_heading[1] = 0.0f;
                 seat.body_heading[2] = fz;
                 seat.body_have = true;
-                log("god: body view: eyes %.0f up, world x%.2f smaller; heading %.2f %.2f",
-                    config().body_eye_height, config().body_scale, fx, fz);
+                log("god: body view: eyes %.0f up, world x%.2f smaller%s; heading %.2f %.2f",
+                    body_eye_height_now(), body_scale_now(), config().body_raz_height ? " (Raz's height)" : "",
+                    fx, fz);
             }
             // The right stick turns (right = to the right), smoothly.
             const float step = in.dt_ms > 0.0f && in.dt_ms < 100.0f ? in.dt_ms * 0.001f : 0.0f;
@@ -201,9 +218,9 @@ namespace psyvr
             }
             heading_rot(seat.body_heading[0], seat.body_heading[2], out.rot);
             out.pos[0] = in.raz[0];
-            out.pos[1] = in.raz[1] + config().body_eye_height;
+            out.pos[1] = in.raz[1] + body_eye_height_now();
             out.pos[2] = in.raz[2];
-            out.scale = config().body_scale;
+            out.scale = body_scale_now();
             seat.have = false;
         }
 
@@ -227,7 +244,57 @@ namespace psyvr
         // `level`: the level seat or first person under horizon lock, which
         // always aim (else the stick's pitch, hidden by the lock, would
         // still steer the culling).
-        void camera_writes(const GodFrameIn& in, GodFrameOut& out, bool level)
+        void m3_mul(const float a[3][3], const float b[3][3], float o[3][3]);
+        void m3_tmul(const float a[3][3], const float b[3][3], float o[3][3]);
+        void m3_vec(const float a[3][3], const float v[3], float o[3]);
+        void m3_tvec(const float a[3][3], const float v[3], float o[3]);
+
+        // Unit quaternion x, y, z, w of a rotation (columns), as
+        // god_quat_to_rot reads it.
+        void rot_to_quat(const float r[3][3], float q[4])
+        {
+            const float tr = r[0][0] + r[1][1] + r[2][2];
+            if (tr > 0.0f)
+            {
+                const float s = sqrtf(tr + 1.0f) * 2.0f;
+                q[3] = 0.25f * s;
+                q[0] = (r[2][1] - r[1][2]) / s;
+                q[1] = (r[0][2] - r[2][0]) / s;
+                q[2] = (r[1][0] - r[0][1]) / s;
+            }
+            else if (r[0][0] > r[1][1] && r[0][0] > r[2][2])
+            {
+                const float s = sqrtf(1.0f + r[0][0] - r[1][1] - r[2][2]) * 2.0f;
+                q[3] = (r[2][1] - r[1][2]) / s;
+                q[0] = 0.25f * s;
+                q[1] = (r[0][1] + r[1][0]) / s;
+                q[2] = (r[0][2] + r[2][0]) / s;
+            }
+            else if (r[1][1] > r[2][2])
+            {
+                const float s = sqrtf(1.0f + r[1][1] - r[0][0] - r[2][2]) * 2.0f;
+                q[3] = (r[0][2] - r[2][0]) / s;
+                q[0] = (r[0][1] + r[1][0]) / s;
+                q[1] = 0.25f * s;
+                q[2] = (r[1][2] + r[2][1]) / s;
+            }
+            else
+            {
+                const float s = sqrtf(1.0f + r[2][2] - r[0][0] - r[1][1]) * 2.0f;
+                q[3] = (r[1][0] - r[0][1]) / s;
+                q[0] = (r[0][2] + r[2][0]) / s;
+                q[1] = (r[1][2] + r[2][1]) / s;
+                q[2] = 0.25f * s;
+            }
+        }
+
+        // `grav`: the seats' frame (update_gravity). The camera is aimed in
+        // it, its up on Raz's up, and turned back to the world: the game
+        // turns the left stick into a walk direction from this camera, and
+        // one built with world up (rolled against Raz's gravity, its pitch
+        // capped against world vertical) walked him sideways or in circles
+        // on walls (user, headset, 2026-11-30).
+        void camera_writes(const GodFrameIn& in, GodFrameOut& out, bool level, const float grav[3][3])
         {
             if (!level && !config().god_steer_camera)
                 return;
@@ -271,10 +338,16 @@ namespace psyvr
                     cull_fov = god_cull_fov_lua(in.fov_up, in.fov_down, in.fov_side, kCullMargin, aspect);
             }
             // 89 deg pitch at most; 1000 units of reach.
-            float aim_target[3], aim_quat[4];
-            god_head_aim(out.pos, out.rot, fwd, up, hp, config().world_scale * out.scale, 1.5533f, 1000.0f, at,
+            float aim_target[3], aim_quat[4], lpos[3], lrot[3][3], at_l[3], rl[3][3], rw[3][3];
+            m3_tvec(grav, out.pos, lpos);
+            m3_tmul(grav, out.rot, lrot);
+            god_head_aim(lpos, lrot, fwd, up, hp, config().world_scale * out.scale, 1.5533f, 1000.0f, at_l,
                          aim_target);
-            god_look_quat(at, aim_target, aim_quat);
+            god_look_quat(at_l, aim_target, aim_quat);
+            god_quat_to_rot(aim_quat, rl);
+            m3_mul(grav, rl, rw);
+            rot_to_quat(rw, aim_quat);
+            m3_vec(grav, at_l, at);
             add_write(out, 0x08, at, 12);
             add_write(out, 0x20, aim_quat, 16);
             float fov = 0.0f;
@@ -414,7 +487,7 @@ namespace psyvr
         bool update_gravity(const GodFrameIn& in, GodSeatState& seat, float d[3][3])
         {
             float t[3] = { 0.0f, 1.0f, 0.0f };
-            if (!in.lock && in.raz_up_ok)
+            if (in.gravity && in.raz_up_ok)
             {
                 float u[3] = { in.raz_up[0], in.raz_up[1], in.raz_up[2] };
                 if (normalize3(u))
@@ -540,7 +613,7 @@ namespace psyvr
             body_seat(in, seat, out);
             out.seat = true;
             seat_to_world(seat, out);
-            camera_writes(world_in, out, true);
+            camera_writes(world_in, out, true, seat.grav);
             // The game camera this far behind the eyes (level heading): with
             // it inside Raz the game does not draw him at all (nor his
             // shadow; a cull on the camera's position, not traced yet).
@@ -559,15 +632,17 @@ namespace psyvr
         }
         else if (in.view == kGodViewPlain)
         {
-            // The game camera itself: from the world input, so no frame.
-            plain_view(world_in, seat, out);
+            // The game camera itself (levelled in the seats' frame under
+            // horizon lock; without it the frame cancels out).
+            plain_view(in, seat, out);
+            seat_to_world(seat, out);
             // First person under horizon lock: the levelled camera becomes a
             // seat and the game camera is aimed along the head, so the
             // culling follows the eyes, not the stick's hidden pitch.
             if (in.first_person && in.lock)
             {
                 out.seat = true;
-                camera_writes(world_in, out, true);
+                camera_writes(world_in, out, true, seat.grav);
             }
         }
         else if (level)
@@ -575,7 +650,7 @@ namespace psyvr
             level_seat(in, seat, out);
             out.seat = true;
             seat_to_world(seat, out);
-            camera_writes(world_in, out, true);
+            camera_writes(world_in, out, true, seat.grav);
         }
         else
         {
@@ -592,7 +667,7 @@ namespace psyvr
                     in.raz[2], out.pos[0], out.pos[1], out.pos[2], out.scale);
             out.seat = true;
             seat_to_world(seat, out);
-            camera_writes(world_in, out, false);
+            camera_writes(world_in, out, false, seat.grav);
         }
         // After the writes: the game culls for the view being glided to.
         glide(in, seat, out);

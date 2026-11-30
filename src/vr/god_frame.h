@@ -74,6 +74,9 @@ namespace psyvr
         // when horizon lock does not apply (GodSeatState::grav).
         bool raz_up_ok;
         float raz_up[3];
+        // The seats' up follows Raz (horizon lock off, or levelled against
+        // his gravity: [vr] horizon_lock_gravity_levels); else world up.
+        bool gravity;
     };
 
     struct GodWrite

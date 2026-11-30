@@ -99,6 +99,8 @@ namespace psyvr
                 IDirect3DDevice9* real = static_cast<ProxyDevice*>(_device)->_device;
                 hud_theatre_screen(real, back);
                 hud_composite(real, back, false);
+                // [hud] power_slots: on the back of a hand.
+                hud_power_composite(real, back);
                 // The game's Brightness (a gamma ramp the eyes never get from
                 // DXVK), over the world, the theatre and the HUD alike.
                 brightness_apply(real, back);

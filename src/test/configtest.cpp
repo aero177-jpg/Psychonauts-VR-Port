@@ -279,18 +279,18 @@ int main()
     write_ini("[body]\r\n[controls]\r\nfirst_person_body=0\r\n");
     load_config();
     CHECK(config_body_preset(config().body_arms) == BodyPresetFull);
-    CHECK(config().body_scale == 1.5f && config().body_turn_deadzone == 70.0f);
+    CHECK(config().body_scale == 1.5f && config().body_turn_deadzone == 46.0f);
     config_save_setting(L"body", L"eye_height", L"111");
     config_select_body_preset(BodyPresetHands);
     config_reload_live();
     CHECK(config().controls.first_person_body);
     CHECK(config().body_arms == 1 && !config().body_follow_lean);
-    CHECK(config().body_scale == 2.6f && config().body_turn_deadzone == 10.0f);
-    CHECK(config().body_eye_height == 175.0f && config().body_hand_scale == 1.2f);
+    CHECK(config().body_scale == 2.01f && config().body_turn_deadzone == 10.0f);
+    CHECK(config().body_eye_height == 176.0f && config().body_hand_scale == 1.28f);
     config_save_setting(L"body", L"eye_height", L"200");
     config_select_body_preset(BodyPresetFull);
     config_reload_live();
-    CHECK(config().body_arms == 0 && config().body_follow_lean);
+    CHECK(config().body_arms == 0 && !config().body_follow_lean);
     CHECK(config().body_eye_height == 111.0f);
     config_save_setting(L"body", L"arms", L"2");                  // IK arms stay with Full body
     config_select_body_preset(BodyPresetHands);
@@ -301,7 +301,7 @@ int main()
     CHECK(config().body_eye_height == 200.0f);
     config_reset_body_preset();
     config_reload_live();
-    CHECK(config().body_arms == 1 && config().body_eye_height == 175.0f);
+    CHECK(config().body_arms == 1 && config().body_eye_height == 176.0f);
     config_select_body_preset(BodyPresetFull);
     config_reload_live();
     CHECK(config().body_arms == 2);
@@ -309,7 +309,7 @@ int main()
     // [body] follow_lean and the telekinesis hand aim: defaults, clamp, live
     write_ini("[body]\r\n");
     load_config();
-    CHECK(config().body_follow_lean);
+    CHECK(!config().body_follow_lean);
     CHECK(config().body_turn_raz);
     CHECK(config().tk_hand_aim);
     CHECK(config().tk_aim_hand == 1);
@@ -327,9 +327,9 @@ int main()
     load_config();
     CHECK(config().tk_aim_near == 0.4f);
     CHECK(config().tk_aim_far > 0.44f && config().tk_aim_far < 0.46f);
-    write_ini("[body]\r\nfollow_lean=0\r\nturn_raz=0\r\ntk_hand_aim=0\r\ntk_aim_near=0.15\r\ntk_aim_far=0.4\r\ntk_aim_hand=0\r\n");
+    write_ini("[body]\r\nfollow_lean=1\r\nturn_raz=0\r\ntk_hand_aim=0\r\ntk_aim_near=0.15\r\ntk_aim_far=0.4\r\ntk_aim_hand=0\r\n");
     CHECK(config_reload_live());
-    CHECK(!config().body_follow_lean);
+    CHECK(config().body_follow_lean);
     CHECK(!config().body_turn_raz);
     CHECK(!config().tk_hand_aim);
     CHECK(config().tk_aim_far == 0.4f);
@@ -364,6 +364,22 @@ int main()
     CHECK(config_reload_live());
     CHECK(config().hud_screen_fades == 0);
     CHECK(config().hud_screen_flashes == 1);
+
+    // [hud] power_slots: defaults, clamps, live
+    write_ini("[hud]\r\n");
+    load_config();
+    CHECK(config().hud_power_slots == 0);
+    CHECK(config().hud_power_slots_width == 0.10f);
+    CHECK(config().hud_power_slots_glance);
+    write_ini("[hud]\r\npower_slots=5\r\npower_slots_width=2\r\n");
+    load_config();
+    CHECK(config().hud_power_slots == 2);
+    CHECK(config().hud_power_slots_width == 0.3f);
+    write_ini("[hud]\r\npower_slots=1\r\npower_slots_width=0.08\r\npower_slots_glance=0\r\n");
+    CHECK(config_reload_live());
+    CHECK(config().hud_power_slots == 1);
+    CHECK(config().hud_power_slots_width == 0.08f);
+    CHECK(!config().hud_power_slots_glance);
 
     // [overlay] the settings panel in the headset: defaults, clamps, live
     write_ini("[overlay]\r\n");

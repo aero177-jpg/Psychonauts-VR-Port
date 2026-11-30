@@ -64,6 +64,11 @@ namespace psyvr
         return g_host->loading_screen();
     }
 
+    bool game_sky_correction(Mat4* out)
+    {
+        return g_host->sky_correction(out);
+    }
+
     Mat4 vr_eye_projection(int eye, float near_z, float far_z)
     {
         Mat4 m = Mat4::identity();
