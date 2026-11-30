@@ -453,4 +453,81 @@ namespace psyvr
     {
         return near_z > 0.0f && view_depth > 0.0f && view_depth <= near_z * 1.02f;
     }
+
+    float hand_rim_term(const float n[3], const float to_eye[3])
+    {
+        const float nl = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        const float vl = sqrtf(to_eye[0] * to_eye[0] + to_eye[1] * to_eye[1] +
+                               to_eye[2] * to_eye[2]);
+        if (!(nl > 1e-12f) || !(vl > 1e-12f))
+            return 0.0f;
+        float d = fabsf(n[0] * to_eye[0] + n[1] * to_eye[1] + n[2] * to_eye[2]) / (nl * vl);
+        if (d > 1.0f)
+            d = 1.0f;
+        const float r = 1.0f - d;
+        return r * r;
+    }
+
+    uint32_t hand_ghost_colour(float rim, float opacity)
+    {
+        if (!(rim > 0.0f)) rim = 0.0f;
+        if (rim > 1.0f) rim = 1.0f;
+        if (!(opacity > 0.0f)) opacity = 0.0f;
+        if (opacity > 1.0f) opacity = 1.0f;
+        float light_a = opacity * 2.5f;
+        if (light_a > 1.0f) light_a = 1.0f;
+        const float dark[3] = { 0x40, 0x44, 0x48 };
+        const float light[3] = { 0xDD, 0xE6, 0xF0 };
+        uint32_t out = 0;
+        const float a = opacity + (light_a - opacity) * rim;
+        out |= (uint32_t)(a * 255.0f + 0.5f) << 24;
+        for (int k = 0; k < 3; ++k)
+        {
+            const float v = dark[k] + (light[k] - dark[k]) * rim;
+            out |= (uint32_t)(v + 0.5f) << (16 - 8 * k);
+        }
+        return out;
+    }
+
+    void hand_hull_offset(const float p[3], const float n[3], float distance, float out[3])
+    {
+        for (int k = 0; k < 3; ++k)
+            out[k] = p[k] + n[k] * distance;
+    }
+
+    float hand_mesh_signed_volume(const float* v, int vertex_count,
+                                  const uint16_t* idx, int index_count)
+    {
+        if (!v || !idx || vertex_count <= 0)
+            return 0.0f;
+        double c[3] = { 0, 0, 0 };
+        for (int i = 0; i < vertex_count; ++i)
+            for (int k = 0; k < 3; ++k)
+                c[k] += v[6 * i + k];
+        for (int k = 0; k < 3; ++k)
+            c[k] /= vertex_count;
+        double vol = 0.0;
+        for (int t = 0; t + 2 < index_count; t += 3)
+        {
+            if (idx[t] >= vertex_count || idx[t + 1] >= vertex_count || idx[t + 2] >= vertex_count)
+                continue;
+            double a[3], b[3], d[3];
+            for (int k = 0; k < 3; ++k)
+            {
+                a[k] = v[6 * idx[t] + k] - c[k];
+                b[k] = v[6 * idx[t + 1] + k] - c[k];
+                d[k] = v[6 * idx[t + 2] + k] - c[k];
+            }
+            vol += a[0] * (b[1] * d[2] - b[2] * d[1]) - a[1] * (b[0] * d[2] - b[2] * d[0]) +
+                   a[2] * (b[0] * d[1] - b[1] * d[0]);
+        }
+        return (float)(vol / 6.0);
+    }
+
+    float mat3_determinant(const Mat4& m)
+    {
+        return m.m[0][0] * (m.m[1][1] * m.m[2][2] - m.m[1][2] * m.m[2][1]) -
+               m.m[0][1] * (m.m[1][0] * m.m[2][2] - m.m[1][2] * m.m[2][0]) +
+               m.m[0][2] * (m.m[1][0] * m.m[2][1] - m.m[1][1] * m.m[2][0]);
+    }
 }

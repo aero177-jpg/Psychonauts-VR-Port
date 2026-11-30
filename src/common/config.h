@@ -245,8 +245,12 @@ namespace psyvr
         float body_hand_scale = 1.28f;      // the hands' size, about the wrist (0.4 .. 2)
         bool body_finger_curl = true;       // fingers curl: index with the trigger, the rest with the grip
         float body_thumb_up = 0.5f;         // a thumb off the controller (Touch, Index) straightens this much past rest (0 .. 1)
-        bool show_hands = true;             // Raz's hands at the controllers in the other views (a second draw)
-        float show_hands_scale = 0.48f;     // their size there, times hand_scale (0.2 .. 1)
+        // Hands at the controllers in the other views (classic, god mode):
+        // 0 none, 1 Raz's gloves (a second draw of his hands), 2 ghost hands
+        // (the mod's own translucent hand model, vr_hands.cpp).
+        int show_hands = 1;
+        float show_hands_scale = 0.48f;     // Raz's gloves' size there, times hand_scale (0.2 .. 1)
+        float ghost_hands_opacity = 0.25f;  // ghost hands: how solid (0.05 .. 1)
         bool body_hide_wrists = true;       // hands only: the wrist segment folded into the hand (just the gloves)
         // A swat: the right hand swung inward (toward the left) faster than
         // swat_speed (m/s), within swat_cone degrees of straight inward
@@ -264,6 +268,7 @@ namespace psyvr
         bool tap_clairvoyance = true;       // the right hand held at the headset tap_hold_seconds toggles clairvoyance
         float tap_hold_seconds = 0.5f;
         bool fire_outstretch = true;        // the left arm held out, locked on: Firestarting, mounted or not
+        bool shield_spread = true;          // both hands swept apart faster than push_speed: Shield, held while they stay apart
         float fire_reach = 0.50f;           // m, level, from the head to the left hand that counts as held out
         // A psi blast with no target goes where the head looks (in the views
         // with a seat: first person in his body, god mode, and under horizon

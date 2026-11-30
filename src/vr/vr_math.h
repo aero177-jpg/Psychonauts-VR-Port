@@ -95,4 +95,23 @@ namespace psyvr
     // effect, the camcorder overlay; the Underworld mod's AUDIT 18.7), not a world point. False
     // for a NaN, a depth <= 0 or a near plane <= 0.
     bool is_camera_attached(float view_depth, float near_z);
+
+    // --- Ghost hand look (vr_hands.cpp; from the Underworld mod) ------------
+    // Rim term pow(1 - |n.v|, 2): 0 facing the viewer, 1 at the silhouette.
+    // n is a surface normal, to_eye the vector from the surface to the eye
+    // (neither need be unit; a zero vector gives 0).
+    float hand_rim_term(const float n[3], const float to_eye[3]);
+    // ARGB: dark grey 0x404448 at `opacity` blended toward light 0xDDE6F0 at
+    // min(1, opacity * 2.5) by `rim` (0..1), alpha blended the same way.
+    uint32_t hand_ghost_colour(float rim, float opacity);
+    // p moved `distance` along the unit-length normal n.
+    void hand_hull_offset(const float p[3], const float n[3], float distance, float out[3]);
+    // Signed volume (sum of a.(b x c) / 6, about the centroid) of a triangle
+    // list over vertices of 6 floats (position then normal). Positive when
+    // the triangles are wound so the formula's normal (b-a)x(c-a) points
+    // out of the mesh. Multiplying by det3(view) gives it in view space.
+    float hand_mesh_signed_volume(const float* xyz_normal, int vertex_count,
+                                  const uint16_t* indices, int index_count);
+    // Determinant of the upper-left 3x3.
+    float mat3_determinant(const Mat4& m);
 }

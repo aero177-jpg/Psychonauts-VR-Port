@@ -133,6 +133,7 @@ extern "C" bool psyvr_logic_create(const psyvr::LogicHost* host, psyvr::LogicApi
     api->active = stereo_active;
     api->new_frame = stereo_new_frame;
     api->last_frame_had_scene = stereo_last_frame_had_scene;
+    api->main_projection = stereo_main_projection;
     api->note_constants = stereo_note_constants;
     api->note_render_target = stereo_note_render_target;
     api->note_viewport = note_viewport;

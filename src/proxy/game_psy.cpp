@@ -121,6 +121,8 @@ namespace psyvr
         void clairvoyance_frame();  // the held tap's clairvoyance: its follow-up log, at the end
         int control_handler_id_seh();
         void fire_frame();      // the left arm held out: Firestarting, at the end
+        void shield_frame();    // the hands swept apart: Shield, held while apart, at the end
+        bool shield_gesture(unsigned n, float speed);   // the sweep seen (swat_frame): try to raise it
         bool gestures_allowed();    // gameplay in VR: not a menu, the theatre or the settings panel
         bool raz_locked_on_seh();
         bool lev_gesture(unsigned n, float speed);  // the push down on the ground, at the end
@@ -2296,6 +2298,7 @@ namespace psyvr
         tap_frame();
         clairvoyance_frame();
         fire_frame();
+        shield_frame();
         tk_aim_frame();
         zoom_frame();
         hold_settings_frame();
@@ -3218,7 +3221,7 @@ namespace psyvr
             const Config& cfg = config();
             g_ghost.ready = false;
             g_ghost.stamp = stamp;      // tried for this frame, whatever comes of it
-            if (!cfg.show_hands || !g_ghost.allowed || !g_item_draw || !gestures_allowed())
+            if (cfg.show_hands != 1 || !g_ghost.allowed || !g_item_draw || !gestures_allowed())
                 return;
             static BodyArmsIn in;
             static BodyArmsOut out;
@@ -3391,6 +3394,15 @@ namespace psyvr
         }
     }
 
+    bool game_ghost_hands_wanted()
+    {
+        // As Raz's gloves: not the body view (his update clears `allowed`),
+        // not the theatre or the start menu. The settings panel leaves them
+        // shown, so their opacity can be set while looking at them.
+        return config().show_hands == 2 && g_ghost.allowed && vr_ready() && !game_theatre_showing() &&
+               !in_start_menu();
+    }
+
     namespace
     {
         bool peek_seh(uintptr_t addr, unsigned* out, unsigned count)
@@ -3554,7 +3566,8 @@ namespace psyvr
             last_t = now;
             Mat4 hand[2], head;
             bool tracked[2] = {};
-            const bool on = (c.swat_melee || c.swat_left || c.push_melee || c.pound_melee || c.levitate_push) &&
+            const bool on = (c.swat_melee || c.swat_left || c.push_melee || c.pound_melee || c.levitate_push ||
+                             c.shield_spread) &&
                             gestures_allowed() &&
                             vr_head_in_room_metres(&head);
             for (int s = 0; s < 2; ++s)
@@ -3581,15 +3594,18 @@ namespace psyvr
             fx /= fl;
             fz /= fl;
             float r_in = 0, r_ang = 90, l_in = 0, l_ang = 90, rp = 0, rp_ang = 90, lp = 0, lp_ang = 90;
+            float r_out = 0, r_out_ang = 90, l_out = 0, l_out_ang = 90;
             if (hands[1].have)
             {
                 along_level(hands[1].vel, -fz, fx, &r_in, &r_ang);     // right hand toward the left
                 along_level(hands[1].vel, fx, fz, &rp, &rp_ang);
+                along_level(hands[1].vel, fz, -fx, &r_out, &r_out_ang); // right hand out to the right
             }
             if (hands[0].have)
             {
                 along_level(hands[0].vel, fz, -fx, &l_in, &l_ang);     // left hand toward the right
                 along_level(hands[0].vel, fx, fz, &lp, &lp_ang);
+                along_level(hands[0].vel, -fz, fx, &l_out, &l_out_ang); // left hand out to the left
             }
             // A swat counts only with the palm turned inward (within
             // swat_palm_cone of the swat's direction), so a push or a push
@@ -3681,6 +3697,20 @@ namespace psyvr
             const ULONGLONG t = GetTickCount64();
             if (t < ready_at || tms < jump_until)
                 return;
+            // The shield: both hands swept apart, out to the sides, judged
+            // as a push is (their average past push_speed, the slower past
+            // half of it, within swat_cone of straight out). Not a melee
+            // step; shield_frame holds it.
+            const float spread = both ? 0.5f * (r_out + l_out) : 0.0f;
+            if (c.shield_spread && both && spread > c.push_speed && fminf(r_out, l_out) > 0.5f * c.push_speed &&
+                fmaxf(r_out_ang, l_out_ang) <= c.swat_cone)
+            {
+                const unsigned sn = ++g_melee_count;
+                ready_at = t + (ULONGLONG)(c.swat_cooldown * 1000.0f);
+                log("body: #%u hands swept apart %.2f m/s (left %.2f, right %.2f)", sn, spread, l_out, r_out);
+                shield_gesture(sn, spread);
+                return;
+            }
             char step = 0;
             float speed = 0.0f;
             const char* what = "";
@@ -4172,6 +4202,110 @@ namespace psyvr
             }
         }
 
+        // --- How the fire feels: a rumble that grows with the heat, a big buzz
+        // when it catches. The heat is the scripts' (common.lpf, the target's
+        // onFireBurn): target.heat grows each burning frame by GetFrameSecs x
+        // rankPowerManager.PKHeatRate; at target.firestartResistance
+        // onFirestartingTargetReady either ignites it (bOnFire, fire FX) or
+        // detonates it (fsExplode); the FirestartingHelper's thermometer
+        // shows the same ratio. Each frame of the hold the mod has Lua put
+        // heat / resistance (+ 1, so 0 = unknown) in PSYVR_HEAT and bOnFire in
+        // PSYVR_LIT, and reads them back (lua_getglobal 0x6AF8C0,
+        // lua_tonumber 0x6AF380: a float, lua_settop 0x6AEF40).
+        const char* const kFireHeatLua =
+            "local p = Global and Global.player "
+            "local t = p and p.firestartingTarget "
+            "PSYVR_HEAT = 0 PSYVR_LIT = 0 "
+            "if type(t) == \"table\" then "
+            "local r = t.firestartResistance "
+            "if t.bOnFire then PSYVR_LIT = 1 end "
+            "if type(r) == \"number\" and r > 0 then PSYVR_HEAT = 1 + (tonumber(t.heat) or 0) / r end "
+            "end";
+
+        // A Lua global as a number (0 for nil or not a number).
+        bool lua_get_number_seh(const char* name, float* out)
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                void* L = game ? *reinterpret_cast<void* const*>(game + 0x9A3C) : nullptr;
+                if (!L)
+                    return false;
+                reinterpret_cast<void(__cdecl*)(void*, const char*)>(0x6AF8C0)(L, name);   // lua_getglobal
+                *out = reinterpret_cast<float(__cdecl*)(void*, int)>(0x6AF380)(L, -1);    // lua_tonumber
+                reinterpret_cast<void(__cdecl*)(void*, int)>(0x6AEF40)(L, -2);            // lua_settop: pop
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        struct FireFeel
+        {
+            bool known = false;     // the target's heat could be read
+            float progress = 0.0f;  // heat / resistance, the highest this hold
+            bool caught = false;    // the big buzz was given
+            ULONGLONG last_log = 0;
+        };
+        FireFeel g_fire_feel;
+
+        // Vibration at `amplitude` (0..1) times [controls] rumble, capped at 1.
+        void fire_haptic(int hand, float seconds, float frequency, float amplitude)
+        {
+            float a = amplitude * config().controls.rumble;
+            if (a > 1.0f)
+                a = 1.0f;
+            if (a > 0.0f && vr_ready())
+                xr_input_haptic(hand, seconds, frequency, a);
+        }
+
+        void fire_catch_buzz(const char* why)
+        {
+            if (g_fire_feel.caught)
+                return;
+            g_fire_feel.caught = true;
+            fire_haptic(0, 0.4f, 0.0f, 1.0f);
+            fire_haptic(1, 0.3f, 0.0f, 0.6f);
+            log("fire: %s (heat %.0f%%): big buzz", why, 100.0f * g_fire_feel.progress);
+        }
+
+        // Each frame of the hold (frame boundary: Lua may run).
+        void fire_feel_frame(ULONGLONG t, ULONGLONG since)
+        {
+            if (g_fire_feel.caught)
+                return;
+            float heat = 0.0f, lit = 0.0f;
+            const bool read = lua_do_string_seh(kFireHeatLua) && lua_get_number_seh("PSYVR_HEAT", &heat) &&
+                              lua_get_number_seh("PSYVR_LIT", &lit);
+            if (read && heat > 0.0f)
+            {
+                g_fire_feel.known = true;
+                if (heat - 1.0f > g_fire_feel.progress)
+                    g_fire_feel.progress = heat - 1.0f;
+            }
+            if (read && (lit > 0.5f || (g_fire_feel.known && g_fire_feel.progress >= 1.0f)))
+            {
+                fire_catch_buzz(lit > 0.5f ? "it caught fire" : "fully heated");
+                return;
+            }
+            // The low rumble: faint at first, stronger as it heats. With no
+            // heat to read (a target the scripts do not heat), it builds
+            // over 3 s and stays there.
+            float k = g_fire_feel.known ? g_fire_feel.progress : (float)(t - since) / 3000.0f;
+            if (k > 1.0f)
+                k = 1.0f;
+            if (k < 0.0f)
+                k = 0.0f;
+            fire_haptic(0, 0.06f, 60.0f, 0.08f + 0.42f * k * k);
+            if (t - g_fire_feel.last_log > 500)
+            {
+                g_fire_feel.last_log = t;
+                log("fire: heating, %s %.0f%%", g_fire_feel.known ? "heat" : "no heat to read, time", 100.0f * k);
+            }
+        }
+
         // The left hand held out ([body] fire_outstretch): more than fire_reach
         // from the head (level), within 60 degrees of straight ahead, from
         // 0.55 m below to 0.25 m above head height, nearly still (under
@@ -4196,9 +4330,12 @@ namespace psyvr
             last_t = now;
             const ULONGLONG t = GetTickCount64();
             auto release = [&](const char* why) {
-                fire_hold_byte_seh(false);
+                // Only while holding: the shield (shield_frame) holds the same byte.
                 if (g_fire_holding)
-                    log("fire: let go (%s), %.1f s, power state %d", why, (t - g_fire_since) / 1000.0, fire_state_seh());
+                    fire_hold_byte_seh(false);
+                if (g_fire_holding)
+                    log("fire: let go (%s), %.1f s, power state %d, heat %s %.0f%%", why, (t - g_fire_since) / 1000.0,
+                        fire_state_seh(), g_fire_feel.known ? "read" : "not read", 100.0f * g_fire_feel.progress);
                 g_fire_holding = false;
             };
             Mat4 head, hand, other;
@@ -4240,9 +4377,19 @@ namespace psyvr
                 if (reach < c.fire_reach - 0.08f)
                     release("arm back");
                 else if (t - g_fire_since > 1000 && st != 4)
+                {
+                    // Ended by the game: the last read before an explosion
+                    // may come just short of full, so nearly full counts.
+                    if (!g_fire_feel.known || g_fire_feel.progress >= 0.9f)
+                        fire_catch_buzz(g_fire_feel.known ? "the game ended the burn, nearly fully heated"
+                                                          : "the game ended the burn (no heat read)");
                     release("the game ended it: ignited, or the target was lost");
+                }
                 else
+                {
                     fire_hold_byte_seh(true);
+                    fire_feel_frame(t, g_fire_since);
+                }
                 return;
             }
             if (reach < c.fire_reach - 0.08f)
@@ -4288,9 +4435,139 @@ namespace psyvr
             }
             g_fire_holding = true;
             g_fire_since = t;
+            g_fire_feel = FireFeel{};
             log("fire: left arm out (%.2f m, %+.2f m up) -> Firestarting, holding while the arm stays out", reach, dy);
             if (vr_ready())
                 xr_input_haptic(0, 0.03f, 0.0f, 0.3f);
+        }
+
+        // --- The Psi Shield without a button: the hands swept apart ----------
+        // Shield is power 6, a hold like Firestarting (docs/findings.md
+        // 2026-11-30). The slot press (FUN_004C4B10, case 6) asks
+        // FUN_004C1F30(6, "PsiShieldDuration", "PsiShieldDuration",
+        // "lastShieldActivation", &left) and refuses when `left` is at most
+        // *(float*)0x7021D8 (used up); no target. The bubble handler's update
+        // then starts it with FUN_004C2130 (B + 0x27C = 6, B + 0x240 = 4,
+        // "ShieldActivate", Shield_Loop.jan). In state 4 the same held-byte
+        // read as fire keeps it up: FUN_004C2300 is true while the time since
+        // lastShieldActivation is under PsiShieldDuration; at the end or on
+        // release FUN_004C2380 sends "ShieldDeactivate". So the mod starts
+        // it as fire does (input code 10, byte game + 0x82AE) and holds the
+        // byte while the hands stay apart.
+        bool g_shield_holding = false;
+        ULONGLONG g_shield_since = 0;
+        // The hands closer than this (m, level) drop it.
+        const float kShieldDropWidth = 0.55f;
+        // The sweep is seen early in its motion (the hands still close), so
+        // the width counts only after this long.
+        const ULONGLONG kShieldGraceMs = 600;
+
+        const char* shield_start_seh()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                if (!game)
+                    return "no game";
+                char* b = *reinterpret_cast<char* const*>(game + 0x823C);
+                char* h = *reinterpret_cast<char* const*>(game + 0x8238);
+                if (!b || !h)
+                    return "no control handlers";
+                if (!*reinterpret_cast<const unsigned char*>(0x77F240 + 6))
+                    return "not learned";
+                if (*reinterpret_cast<const unsigned char*>(0x787920 + 6))
+                    return "turned off here";
+                const int state = *reinterpret_cast<const int*>(b + 0x240);
+                if (state != 0 && state != 3)
+                    return "the power wheel is busy";
+                // How much shield is left (FUN_004C1F30, thiscall, ret 0x14).
+                typedef char(__fastcall * PFN_Left)(char*, void*, int, const char*, const char*, const char*, float*);
+                float left = 1.0f;
+                reinterpret_cast<PFN_Left>(0x4C1F30)(b, nullptr, 6, "PsiShieldDuration", "PsiShieldDuration",
+                                                     "lastShieldActivation", &left);
+                if (left <= *reinterpret_cast<const float*>(0x7021D8))
+                    return "used up (recharging)";
+                *reinterpret_cast<int*>(b + 0x278) = 6;
+                *reinterpret_cast<unsigned char*>(b + 0x276) = 0;
+                *reinterpret_cast<int*>(b + 0x280) = 10;
+                *reinterpret_cast<unsigned char*>(game + 0x82AE) = 0xFF;
+                typedef char(__fastcall * PFN_Enter)(char*, void*, int, int);
+                if (!reinterpret_cast<PFN_Enter>(0x4E80E0)(h, nullptr, 0, 1))
+                {
+                    *reinterpret_cast<int*>(b + 0x278) = -1;
+                    *reinterpret_cast<unsigned char*>(game + 0x82AE) = 0;
+                    return "the game refused the power now";
+                }
+                return nullptr;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return "exception";
+            }
+        }
+
+        // The hands' level distance apart, or -1 without both.
+        float shield_hands_apart()
+        {
+            Mat4 l, r;
+            if (!vr_hand_in_room_metres(0, &l) || !vr_hand_in_room_metres(1, &r))
+                return -1.0f;
+            const float dx = l.m[3][0] - r.m[3][0], dz = l.m[3][2] - r.m[3][2];
+            return sqrtf(dx * dx + dz * dz);
+        }
+
+        bool shield_gesture(unsigned n, float speed)
+        {
+            if (!config().shield_spread || g_shield_holding || g_fire_holding)
+                return false;
+            const int id = control_handler_id_seh();
+            const char* why = id != 0 ? "Raz is busy (not his normal controls)" : shield_start_seh();
+            if (why)
+            {
+                log("shield: #%u sweep %.2f m/s, not raised: %s", n, speed, why);
+                return false;
+            }
+            g_shield_holding = true;
+            g_shield_since = GetTickCount64();
+            log("shield: #%u sweep %.2f m/s -> Psi Shield, held while the hands stay apart (%.2f m)", n, speed,
+                shield_hands_apart());
+            if (vr_ready())
+            {
+                xr_input_haptic(0, 0.06f, 0.0f, 0.5f);
+                xr_input_haptic(1, 0.06f, 0.0f, 0.5f);
+            }
+            return true;
+        }
+
+        void shield_frame()
+        {
+            if (!g_shield_holding)
+                return;
+            const ULONGLONG t = GetTickCount64();
+            const float apart = shield_hands_apart();
+            const int st = fire_state_seh();
+            const char* why = nullptr;
+            if (!config().shield_spread || !gestures_allowed())
+                why = "turned off, or not gameplay";
+            else if (apart < 0.0f)
+                why = "a hand not tracked";
+            else if (apart < kShieldDropWidth && t - g_shield_since > kShieldGraceMs)
+                why = "hands together";
+            else if (t - g_shield_since > 500 && st != 4)
+                why = "the game ended it: the shield ran out";
+            if (!why)
+            {
+                fire_hold_byte_seh(true);
+                return;
+            }
+            fire_hold_byte_seh(false);
+            g_shield_holding = false;
+            log("shield: dropped (%s), %.1f s, power state %d", why, (t - g_shield_since) / 1000.0, st);
+            if (vr_ready())
+            {
+                xr_input_haptic(0, 0.03f, 0.0f, 0.3f);
+                xr_input_haptic(1, 0.03f, 0.0f, 0.3f);
+            }
         }
 
         // --- Levitation without a button ([body] levitate_push) -------------

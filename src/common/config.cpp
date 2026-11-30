@@ -298,8 +298,10 @@ namespace psyvr
         c.tap_clairvoyance = read_bool(L"body", L"tap_clairvoyance", c.tap_clairvoyance);
         c.tap_hold_seconds = read_float(L"body", L"tap_hold_seconds", c.tap_hold_seconds);
         c.fire_outstretch = read_bool(L"body", L"fire_outstretch", c.fire_outstretch);
+        c.shield_spread = read_bool(L"body", L"shield_spread", c.shield_spread);
         c.blast_with_head = read_bool(L"body", L"blast_with_head", c.blast_with_head);
-        c.show_hands = read_bool(L"body", L"show_hands", c.show_hands);
+        c.show_hands = read_int(L"body", L"show_hands", c.show_hands);
+        c.ghost_hands_opacity = read_float(L"body", L"ghost_hands_opacity", c.ghost_hands_opacity);
         c.show_hands_scale = read_float(L"body", L"show_hands_scale", c.show_hands_scale);
         c.fire_reach = read_float(L"body", L"fire_reach", c.fire_reach);
         c.melee_force_step = read_bool(L"body", L"melee_force_step", c.melee_force_step);
@@ -408,6 +410,8 @@ namespace psyvr
         limit_float("[body] tap_hold_seconds", c.tap_hold_seconds, 0.5f, 5.0f, 0.5f);
         limit_float("[body] fire_reach", c.fire_reach, 0.30f, 0.80f, 0.50f);
         limit_float("[body] show_hands_scale", c.show_hands_scale, 0.2f, 1.0f, 0.48f);
+        limit_int("[body] show_hands", c.show_hands, 0, 2);
+        limit_float("[body] ghost_hands_opacity", c.ghost_hands_opacity, 0.05f, 1.0f, 0.25f);
         limit_float("[body] swat_cooldown", c.swat_cooldown, 0.0f, 3.0f, 0.5f);
         limit_float("[body] swat_press", c.swat_press, 0.02f, 1.0f, 0.12f);
         limit_int("[body] tk_aim_hand", c.tk_aim_hand, 0, 1);
@@ -677,9 +681,11 @@ namespace psyvr
         LIVE_INT(tap_clairvoyance)
         LIVE_FLOAT(tap_hold_seconds)
         LIVE_INT(fire_outstretch)
+        LIVE_INT(shield_spread)
         LIVE_INT(blast_with_head)
         LIVE_INT(show_hands)
         LIVE_FLOAT(show_hands_scale)
+        LIVE_FLOAT(ghost_hands_opacity)
         LIVE_FLOAT(fire_reach)
         LIVE_INT(melee_force_step)
         LIVE_FLOAT(melee_strike_ms)

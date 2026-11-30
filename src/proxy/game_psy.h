@@ -68,6 +68,9 @@ namespace psyvr
     // script camera (type *(int*)camera == 1, kCAMERA_SCRIPT); rail (3) and
     // sphere (5) cameras are gameplay. Any thread.
     bool game_theatre_showing();
+    // [body] show_hands = 2: the ghost hands (vr_hands.h) are drawn this
+    // frame (a view other than first person in Raz's body, gameplay).
+    bool game_ghost_hands_wanted();
     // How many times it has opened; a change places the window again.
     unsigned game_theatre_open_count();
     // While it shows: the eyes the stereo draws with (psy_theatre.h). False

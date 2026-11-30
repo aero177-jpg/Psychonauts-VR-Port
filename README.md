@@ -20,7 +20,8 @@ own original optimisations.
 
 **In your hands**
 - Gestures for Raz's attacks and powers ([below](#gestures)); each can be switched off.
-- Raz's gloves at your controllers in classic and god mode too.
+- Raz's gloves at your controllers in classic and god mode too, or translucent ghost hands
+  whose fingers follow your controller (Settings, Gestures: Hands in other views).
 - Telekinesis throws aimed with your hand; psi blasts aimed with your head.
 - Your power slots on the back of your right hand: look at it like a watch (or keep them on the HUD).
 
@@ -55,6 +56,7 @@ them, whether or not they are on a button.
 | Tap the side of your headset with your left hand | Talk / interact (Y) |
 | Locked on, hold your right hand at your headset for half a second | Clairvoyance (again to stop) |
 | Locked on, hold your left arm out in front of you | Firestarting, while your arm is out |
+| Sweep both hands apart, out to your sides | Psi Shield, while your hands stay apart |
 | Holding something with telekinesis, move your right hand | Aims the throw: further out = further |
 | Fire a psi blast with no target | It goes where you look |
 

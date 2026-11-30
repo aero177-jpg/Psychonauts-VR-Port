@@ -421,6 +421,8 @@ namespace
     }
 #include "dpad_gesture_tests.inc"
 #include "god_seat_tests.inc"
+#include "hand_model_tests.inc"
+#include "finger_input_tests.inc"
 
 namespace
 {
@@ -519,6 +521,9 @@ int main()
     test_pad_script();
     test_dpad_gesture();
     test_god_seat();
+    test_hand_model();
+    test_hand_look();
+    test_finger_input();
     test_invert();
     test_pose_mirror();
     test_recentre();

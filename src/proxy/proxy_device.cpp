@@ -9,6 +9,7 @@
 #include "../vr/vr_session.h"
 #include "../vr/vr_submit.h"
 #include "../vr/hud.h"
+#include "../vr/vr_hands.h"
 #include "vr_present_size.h"
 #include "trace.h"
 #include "game_psy.h"
@@ -658,6 +659,7 @@ namespace psyvr
 
         vr_submit_release_targets();
         hud_release();
+        vr_hands_release();
         brightness_release();
         overlay_before_reset();
         stereo_fade_release();

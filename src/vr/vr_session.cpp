@@ -430,6 +430,28 @@ namespace psyvr
         return true;
     }
 
+    bool vr_hand_to_eye(int hand, int eye, Mat4* out, float* units_per_metre)
+    {
+        Mat34 p;
+        if (!out || hand < 0 || hand > 1 || eye < 0 || eye > 1 || !g_eyes_valid ||
+            !hand_pose_in_origin(hand, &p))
+            return false;
+        Mat4 head;
+        if (!vr_head_to_game_view(&head))
+            return false;
+        // grip -> room -> head -> eye, all at the scale the frame's draws
+        // used (the seat's, set by vr_eye_to_game_view). The seat, the
+        // horizon lock and the forward offset come after the head in
+        // vr_eye_to_game_view, so they cancel out here.
+        Mat4 head_inv, eye_inv;
+        if (!invert(head, &head_inv) || !invert(to_game(g_eyes[eye].eye_to_head), &eye_inv))
+            return false;
+        *out = to_game(p) * head_inv * eye_inv;
+        if (units_per_metre)
+            *units_per_metre = config().world_scale * g_scale_factor;
+        return true;
+    }
+
     bool vr_eye_fov_extent(float* up, float* down, float* side)
     {
         if (!g_eyes_valid)

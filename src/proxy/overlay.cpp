@@ -1217,6 +1217,9 @@ namespace psyvr
                         "to stop.");
                 gesture("Arm out for fire", c.fire_outstretch, L"fire_outstretch",
                         "Locked on, hold your left arm out for Firestarting; pull it back to stop.");
+                gesture("Spread hands for shield", c.shield_spread, L"shield_spread",
+                        "Sweep both hands apart, out to your sides, for the Psi Shield; keep them "
+                        "apart to hold it, bring them together to drop it.");
                 gesture("Aim blast with head", c.blast_with_head, L"blast_with_head",
                         "A psi blast with no target goes where you look (not in the classic view "
                         "with horizon lock off).");
@@ -1253,11 +1256,16 @@ namespace psyvr
                    "Which hand aims the throw.");
 
             ImGui::SeparatorText("Your hands");
-            toggle("Show hands in other views", c.show_hands, L"body", L"show_hands",
-                   "Shows Raz's gloves at your controllers in classic and god mode.");
-            if (c.show_hands)
+            static const char* const kShowHands[] = { "None", "Raz's gloves", "Ghost hands" };
+            choice("Hands in other views", c.show_hands, kShowHands, 3, L"body", L"show_hands",
+                   "What shows at your controllers in classic and god mode: Raz's gloves, or "
+                   "translucent hands of your real size whose fingers follow the controller.");
+            if (c.show_hands == 1)
                 slider("Glove size", c.show_hands_scale, 0.2f, 1.0f, "%.2f x", L"body",
                        L"show_hands_scale", "Their size in classic and god mode.");
+            if (c.show_hands == 2)
+                slider("Ghost opacity", c.ghost_hands_opacity, 0.05f, 1.0f, "%.2f", L"body",
+                       L"ghost_hands_opacity", "How solid the ghost hands are.");
 
             if (!g_adv)
                 return;

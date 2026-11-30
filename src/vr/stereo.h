@@ -27,6 +27,10 @@ namespace psyvr
     // After stereo_new_frame: whether the frame just finished drew any 3D
     // (menus and loading screens draw only 2D, and nothing clears the eyes).
     bool stereo_last_frame_had_scene();
+    // The game's projection depth terms (near z, q = m[2][2], q32 = m[3][2])
+    // from the last clean camera draw, so things the mod draws into the scene
+    // (vr_hands.cpp) meet the game's depth buffer. False before one.
+    bool stereo_main_projection(float out[3]);
 
     // State the device wrapper forwards here as the game sets it.
     void stereo_note_constants(UINT start, const float* data, UINT count);

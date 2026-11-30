@@ -5,6 +5,7 @@
 #include "control.h"
 #include "../vr/vr_submit.h"
 #include "../vr/brightness.h"
+#include "../vr/vr_hands.h"
 #include "../vr/hud.h"
 #include "../vr/menu_pointer.h"
 #include "../vr/perf_log.h"
@@ -97,6 +98,9 @@ namespace psyvr
             if (SUCCEEDED(_chain->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &back)) && back)
             {
                 IDirect3DDevice9* real = static_cast<ProxyDevice*>(_device)->_device;
+                // [body] show_hands = 2: the ghost hands, into the scene
+                // still in the back buffer, under the HUD.
+                vr_hands_draw(real, back);
                 hud_theatre_screen(real, back);
                 hud_composite(real, back);
                 // [hud] power_slots: on the back of a hand.

@@ -85,6 +85,7 @@ copy /y "!ROOT!dxvk-psyvr\subprojects\dxbc-spirv\LICENSE"      "!DEST!\Licences\
 copy /y "!ROOT!dxvk-psyvr\subprojects\libdisplay-info\LICENSE" "!DEST!\Licences\libdisplay-info-LICENSE.txt" >nul
 copy /y "!ROOT!third_party\openxr\LICENSE"      "!DEST!\Licences\OpenXR-SDK-LICENSE.txt" >nul
 copy /y "!ROOT!third_party\imgui\LICENSE.txt"   "!DEST!\Licences\DearImGui-LICENSE.txt" >nul
+copy /y "!ROOT!third_party\webxr-hands\LICENSE.md" "!DEST!\Licences\WebXR-hands-LICENSE.txt" >nul
 
 rem Astralathe (GPL-3.0-or-later): its unmodified release files, its licence
 rem and where its source is (the source archive also goes on the GitHub release).

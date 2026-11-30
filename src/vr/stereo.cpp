@@ -526,6 +526,16 @@ namespace psyvr
         return g_last_frame_scene;
     }
 
+    bool stereo_main_projection(float out[3])
+    {
+        if (!g_have_scales || !out)
+            return false;
+        out[0] = g_proj.near_z;
+        out[1] = g_proj.q;
+        out[2] = g_proj.q32;
+        return true;
+    }
+
     void stereo_note_constants(UINT start, const float* data, UINT count)
     {
         if (!data)

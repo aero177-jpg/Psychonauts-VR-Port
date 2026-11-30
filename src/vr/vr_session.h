@@ -104,6 +104,14 @@ namespace psyvr
     // offset from the head, and the head pose unless the engine has it.
     bool vr_eye_to_game_view(int eye, Mat4* out);
 
+    // A controller's grip space -> an eye's space, row-vector (grip axes as
+    // game_from_xr_pose gives them: x right, y up, z forward; translation in
+    // game units at the current scale), for things drawn at the hands with
+    // the eye's projection. *units_per_metre (optional): the game units a
+    // real metre is now (world_scale x the seat's scale). False while
+    // untracked.
+    bool vr_hand_to_eye(int hand, int eye, Mat4* out, float* units_per_metre);
+
     // The eye's position relative to the head, metres, left-handed
     // (x right, y up, z forward). False before the first frame.
     bool vr_eye_offset_metres(int eye, float out[3]);

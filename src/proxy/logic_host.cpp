@@ -398,6 +398,12 @@ namespace psyvr
         return g_loaded ? g_api.last_frame_had_scene() : true;
     }
 
+    bool stereo_main_projection(float out[3])
+    {
+        Shared lock;
+        return g_loaded && g_api.main_projection(out);
+    }
+
     void stereo_note_constants(UINT start, const float* data, UINT count)
     {
         if (data && start < 256)
