@@ -25,8 +25,9 @@ The Khronos Vulkan headers, for the proxy's build. Apache-2.0.
 
 The ghost hands' mesh and skeleton come from the WebXR Input Profiles
 "generic-hand" assets (`left.glb`, `right.glb`; immersive-web/webxr-input-
-profiles), copyright W3C, under the W3C Software and Document License (see
-`third_party/webxr-hands/LICENSE.md`). `tools/gen_hand_mesh.py` converts them
+profiles, `packages/assets`), Copyright (c) 2019 Amazon, under the MIT License
+(the full text is in `third_party/webxr-hands/LICENSE.md`, and in the release
+zip as `Licences/WebXR-hands-LICENSE.txt`). `tools/gen_hand_mesh.py` converts them
 offline into `src/vr/hand_mesh_data.h`, which is built into `d3d9.dll`. The
 hand code (`src/vr/hand_model.*`, `finger_input.*`) comes from the Tomb Raider:
 Underworld VR mod.

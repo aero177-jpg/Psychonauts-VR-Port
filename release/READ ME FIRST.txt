@@ -15,8 +15,13 @@ NEW IN 0.2.0
  * First person in Raz's body: Hands only (the default) or Full body.
  * Hand gestures for his attacks and powers (see GESTURES), telekinesis
    aimed by hand, psi blasts aimed by looking.
+ * Classic and god mode show hands at your controllers: Raz's gloves, or
+   ghost hands (settings overlay: Gestures tab > Hands in other views).
+ * Firestarting with your arm held out: the controller rumbles as the
+   target heats up, and both buzz when it catches.
  * Your power slots on the back of your right hand.
  * A controller pointer for the game's menus; the game's Brightness works.
+ * Astralathe is now included (see below), and the installer has a window.
  * The settings overlay is in tabs; Level select is on its System tab.
  * New defaults: first person is Hands only, and the HUD is closer and
    wider.

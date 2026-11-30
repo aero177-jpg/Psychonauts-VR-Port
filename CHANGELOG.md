@@ -2,23 +2,34 @@
 
 ## 0.2.0
 
+Changes since 0.1.0. (0.1.1 was never released on its own; its changes are here.)
+
+### Install
+- **Astralathe 2.1.1 is now included**, and the mod needs it: without its fixes, videos fill your
+  view, screen effects sit in the wrong place and menus are stretched. The installer adds it unless
+  you have it already.
+- The installer has a window: it finds your game and checks the set-up before installing.
+- **Non-Steam copies** are supported if their game code matches; the installer accepts a pasted path.
+
 ### New
 - **First person in Raz's body**, in the right stick click view cycle: *Hands only* (the default) or
   *Full body*, with optional experimental IK arms. Raz turns to face where you look, and his
   fingers and thumb move with yours.
 - **Hand gestures** in all three views: swats and a two-hand push for melee, a push down for the
   ground pound or Levitation, a raised hand to float, a tap on the headset to talk, a hand held at
-  the headset for clairvoyance, an arm held out for Firestarting. Sensitivity and reach settings,
-  and each gesture can be switched off.
+  the headset for clairvoyance, an arm held out for Firestarting, both hands swept apart for the
+  Psi Shield. Sensitivity and reach settings, and each gesture can be switched off.
+- **Firestarting you can feel** with the arm-out gesture: the left controller rumbles harder as the
+  target heats up, then both buzz when it catches.
 - **Telekinesis aimed with your hand**, and psi blasts with no target go where you look.
-- **Your gloves in classic and god mode.**
+- **Hands in classic and god mode:** Raz's gloves at your controllers, or translucent **ghost hands**
+  of your real size whose fingers follow the controller (Gestures tab, *Hands in other views*).
 - **Power slots on the back of your hand** (right hand by default).
 - **A controller pointer** for the game's menus and the settings overlay.
 - **The game's Brightness setting** now works in the headset.
 - **Level select:** jump to any world from your loaded save, keeping its progress, and add all
   powers or the global items. Back up your saves first: a save made afterwards keeps the changes
   for good. The game stops autosaving until you restart.
-- **Non-Steam copies** are supported if their game code matches; the installer accepts a pasted path.
 
 ### Settings overlay
 - Rebuilt in tabs (View, First person, Gestures, God mode, HUD, Controls, System), with a
@@ -46,8 +57,3 @@ If you keep your `psyvr.ini`, your old values stay and new settings get the new 
   camera shake) on.
 - Camera shake, resolution scale and MSAA can now be changed in the settings overlay.
 - The release zip now includes the licences of all the libraries built into the mod.
-- Installer layout fixes.
-
-## 0.1.1
-
-First public release with Astralathe bundled and the installer window.

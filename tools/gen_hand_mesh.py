@@ -167,7 +167,7 @@ HEADER = """#pragma once
 // right.glb.  Do not edit by hand; rerun:  python -I tools\\gen_hand_mesh.py
 //
 // Hand model: WebXR Input Profiles "generic-hand" (immersive-web/webxr-input-
-// profiles), (c) W3C, distributed under the W3C Software and Document License
+// profiles, packages/assets), Copyright (c) 2019 Amazon, MIT License
 // (third_party/webxr-hands/LICENSE.md, THIRD_PARTY_NOTICES.md).
 //
 // Coordinate convention (both hands): the glb's own space, right-handed
@@ -186,7 +186,7 @@ HEADER = """#pragma once
 // metacarpal, proximal, intermediate, distal, tip.  (The glb stores them in a
 // different order, hung flat off the Armature; the generator re-orders them and
 // builds the parent chain.)  Matrices are row-vector, row-major (v' = v * M,
-// translation in row 3), the same as truvr::Mat4.  Rest locals are relative
+// translation in row 3), the same as psyvr::Mat4.  Rest locals are relative
 // to the parent joint, 7 floats each: quaternion xyzw (glTF column-vector
 // rotation) then translation.  Inverse bind matrices are the glb's, as stored.
 #include <cstdint>
@@ -196,7 +196,7 @@ HEADER = """#pragma once
 #pragma warning(disable : 4305)   // double literal to float: values are exact enough
 #endif
 
-namespace truvr
+namespace psyvr
 {
 namespace hand_mesh_data
 {
@@ -238,7 +238,7 @@ def main():
         emit_array(out, 'uint16_t', 'k%sIndices' % nm, [[i] for i in h['idx']], lambda r: str(r[0]))
         emit_array(out, 'float', 'k%sRestLocal' % nm, h['loc'], lambda r: fl(list(r[0]) + list(r[1])))
         emit_array(out, 'float', 'k%sInverseBind' % nm, h['ibm'], lambda r: fl(r))
-    out.append('\n} // namespace hand_mesh_data\n} // namespace truvr\n\n'
+    out.append('\n} // namespace hand_mesh_data\n} // namespace psyvr\n\n'
                '#ifdef _MSC_VER\n#pragma warning(pop)\n#endif\n')
     with open(OUT, 'w', newline='\n') as f:
         f.write(''.join(out))

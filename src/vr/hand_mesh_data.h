@@ -3,7 +3,7 @@
 // right.glb.  Do not edit by hand; rerun:  python -I tools\gen_hand_mesh.py
 //
 // Hand model: WebXR Input Profiles "generic-hand" (immersive-web/webxr-input-
-// profiles), (c) W3C, distributed under the W3C Software and Document License
+// profiles, packages/assets), Copyright (c) 2019 Amazon, MIT License
 // (third_party/webxr-hands/LICENSE.md, THIRD_PARTY_NOTICES.md).
 //
 // Coordinate convention (both hands): the glb's own space, right-handed
