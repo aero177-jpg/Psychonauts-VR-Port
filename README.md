@@ -20,8 +20,8 @@ own original optimisations.
 
 **In your hands**
 - Gestures for Raz's attacks and powers ([below](#gestures)); each can be switched off.
-- Raz's gloves at your controllers in classic and god mode too, or translucent ghost hands
-  whose fingers follow your controller (Settings, Gestures: Hands in other views).
+- Raz's gloves at your controllers in classic and god mode too, or an optional translucent hand
+  model whose fingers follow your controller (Settings, Gestures: Hands in other views).
 - Telekinesis throws aimed with your hand; psi blasts aimed with your head.
 - Your power slots on the back of your right hand: look at it like a watch (or keep them on the HUD).
 

@@ -23,7 +23,7 @@ The Khronos Vulkan headers, for the proxy's build. Apache-2.0.
 
 ## The VR hand model (`third_party/webxr-hands/`)
 
-The ghost hands' mesh and skeleton come from the WebXR Input Profiles
+The optional hand model's mesh and skeleton come from the WebXR Input Profiles
 "generic-hand" assets (`left.glb`, `right.glb`; immersive-web/webxr-input-
 profiles, `packages/assets`), Copyright (c) 2019 Amazon, under the MIT License
 (the full text is in `third_party/webxr-hands/LICENSE.md`, and in the release

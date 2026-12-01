@@ -16,9 +16,8 @@ NEW IN 0.2.0
  * Hand gestures for his attacks and powers (see GESTURES), telekinesis
    aimed by hand, psi blasts aimed by looking.
  * Classic and god mode show hands at your controllers: Raz's gloves, or
-   ghost hands (settings overlay: Gestures tab > Hands in other views).
- * Firestarting with your arm held out: the controller rumbles as the
-   target heats up, and both buzz when it catches.
+   an optional hand model (settings overlay: Gestures tab > Hands in
+   other views).
  * Your power slots on the back of your right hand.
  * A controller pointer for the game's menus; the game's Brightness works.
  * Astralathe is now included (see below), and the installer has a window.

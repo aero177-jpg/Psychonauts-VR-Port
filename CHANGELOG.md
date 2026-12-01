@@ -19,11 +19,13 @@ Changes since 0.1.0. (0.1.1 was never released on its own; its changes are here.
   ground pound or Levitation, a raised hand to float, a tap on the headset to talk, a hand held at
   the headset for clairvoyance, an arm held out for Firestarting, both hands swept apart for the
   Psi Shield. Sensitivity and reach settings, and each gesture can be switched off.
-- **Firestarting you can feel** with the arm-out gesture: the left controller rumbles harder as the
-  target heats up, then both buzz when it catches.
+- **Gestures are bonus power slots.** Levitation, Clairvoyance, Firestarting and the Psi Shield
+  each have a fixed gesture that works without the power being on a button, so you can have most
+  powers ready at once instead of only the three on buttons (once you have them, from the story
+  or the *All powers* cheat).
 - **Telekinesis aimed with your hand**, and psi blasts with no target go where you look.
-- **Hands in classic and god mode:** Raz's gloves at your controllers, or translucent **ghost hands**
-  of your real size whose fingers follow the controller (Gestures tab, *Hands in other views*).
+- **Hands in classic and god mode:** Raz's gloves at your controllers, or an optional translucent
+  hand model whose fingers follow the controller (Gestures tab, *Hands in other views*).
 - **Power slots on the back of your hand** (right hand by default).
 - **A controller pointer** for the game's menus and the settings overlay.
 - **The game's Brightness setting** now works in the headset.
