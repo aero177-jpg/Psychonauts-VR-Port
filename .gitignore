@@ -23,6 +23,7 @@ __pycache__/
 CLAUDE.md
 .claude/
 tools/vanilla.ps1
+tools/sim_input.ps1
 local/
 
 # Astralathe release zip (downloaded and checked by package.bat)
