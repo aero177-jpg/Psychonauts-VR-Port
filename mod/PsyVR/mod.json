@@ -3,5 +3,5 @@
   "name": "PsyVR",
   "description": "The Psychonauts VR mod's scripts (camera settings and gesture attacks). The VR mod (d3d9.dll) writes them at startup from psyvr.ini.",
   "author": "psyvr",
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

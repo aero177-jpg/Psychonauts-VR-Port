@@ -4,7 +4,7 @@ A VR mod for Psychonauts (2005), Steam and non-Steam copies: stereo rendering wi
 first person in Raz's body, hand gestures for his moves and powers, your VR controllers as the game's
 pad, and the HUD and menus on a floating screen.
 
-**Version:** 0.2.0 ([what's new](CHANGELOG.md)). Tested with the Steam copy and the itch.io copy. If
+**Version:** 0.3.0 ([what's new](CHANGELOG.md)). Tested with the Steam copy and the itch.io copy. If
 something looks wrong, check that the settings overlay's System tab is on *Quality* (the default),
 or it may simply be this old game's own original optimisations.
 
@@ -15,7 +15,8 @@ or it may simply be this old game's own original optimisations.
 - **God mode:** a tabletop view, Raz a few centimetres tall, seen from a seat above and behind him.
 - **First person, in Raz's body:** *Hands only* (his gloves at your controllers; the default) or
   *Full body* (you see him below you, his arms reaching for your controllers). He turns to face where
-  you look.
+  you look, strafes instead of turning round when you walk, and locks on to (or talks to) what you
+  look at.
 
 **In your hands**
 - Gestures for Raz's attacks and powers ([below](#gestures)); each can be switched off.
@@ -66,7 +67,8 @@ god mode.
 ## Quick start
 
 You need Psychonauts for Windows (from Steam or elsewhere), a Vulkan-capable GPU, and a headset
-with a 32-bit OpenXR runtime.
+with a 32-bit OpenXR runtime (Virtual Desktop's is found automatically; for SteamVR, including
+Steam Link, set SteamVR as the OpenXR runtime in its settings).
 
 1. Download the zip from [Releases](../../releases) (not the source code) and extract all of it.
 2. Run `Install.bat`. A window looks for the game. **Non-Steam copy not found?** Paste the path to
@@ -139,11 +141,13 @@ Psychonauts is heavily CPU-dependent: on an older processor it may not keep up w
 whatever the graphics settings. The System tab has *Resolution scale*, *MSAA* and a **Quality** /
 **Performance** choice:
 
-- **Quality** (the default) shows everything: full shapes and sharp textures far away, and props
-  that never fade out.
-- **Performance** uses the game's own draw distances, hides tiny far things, fades more cheaply and
+- **Quality** (the default) gives the most detailed image: every mesh at its full level of detail
+  however far away, sharp textures and lighting in the distance, no detail culling, and props that
+  never fade out.
+- **Performance** uses the game's own draw distances, culls tiny far things, fades more cheaply and
   skips the full-screen effects, which loses the glow and the telekinesis hand and makes far props
-  pop in. The gain is small where the CPU is the limit.
+  pop in. It only helps an older CPU that is holding the frame rate well below the headset's;
+  otherwise don't use it.
 
 Each of those settings is also there on its own with advanced settings on. Resolution scale and MSAA
 mostly save graphics-card time.

@@ -10,22 +10,26 @@ overlay's System tab is on Quality (the default); it may also be the game's
 own original optimisations.
 
 
-NEW IN 0.2.0
+NEW IN 0.3.0
 ------------
- * First person in Raz's body: Hands only (the default) or Full body.
- * Hand gestures for his attacks and powers (see GESTURES), telekinesis
-   aimed by hand, psi blasts aimed by looking.
- * Classic and god mode show hands at your controllers: Raz's gloves, or
-   an optional hand model (settings overlay: Gestures tab > Hands in
-   other views).
- * Your power slots on the back of your right hand.
- * A controller pointer for the game's menus; the game's Brightness works.
- * Astralathe is now included (see below), and the installer has a window.
- * The settings overlay is in tabs; Level select is on its System tab.
- * New defaults: first person is Hands only, and the HUD is closer and
-   wider.
+ * First person: lock-on and talking go to what you look at; walking no
+   longer turns Raz round (he strafes); melee swings aim where your hands
+   went; psi blasts start at your eyes.
+ * Raz's height is on by default (your eyes in his head), and Full body
+   has IK arms by default.
+ * Quality / Performance on the settings overlay's System tab. Quality (the
+   default) is the most detailed image: full-detail meshes at any distance,
+   no detail culling, small props never fade out. Performance only helps an
+   older CPU that cannot keep the headset's frame rate; otherwise keep
+   Quality.
+ * Videos play at the headset's frame rate; vsync is off while VR runs.
+ * SteamVR works, also over Steam Link. Both stick clicks are a second
+   pause button (hold them for the settings overlay); see CONTROLS.
+ * Swats and pushes are less touchy.
+ * The installer installs HD texture packs from their download and can
+   skip the logo video at start.
  * Updating resets your VR settings unless you untick that box (see INSTALL).
-
+ * Full list: CHANGELOG.md on the project page.
 
 WHAT YOU NEED
 -------------
@@ -342,9 +346,10 @@ TROUBLESHOOTING
    older processor it may not keep up with the headset whatever the settings.
    On the System tab of the settings overlay, try Resolution scale and MSAA
    first: they help the graphics card. Performance (instead of Quality) uses
-   the game's own draw distances and skips the full-screen effects (no glow
-   or telekinesis hand, far props pop in); it gains little where the CPU is
-   the limit.
+   the game's own draw distances, culls far detail and skips the full-screen
+   effects (no glow or telekinesis hand, far props pop in). Use it only if an
+   older CPU holds the frame rate well below the headset's; otherwise keep
+   Quality, which forces full detail for a sharper image.
  * Things vanish at the edges of your view: raise [vr] cull_fov_degrees.
  * Windows may block the mod. It replaces a system DLL name, which looks like
    what malware does. If your antivirus objects, exclude the game folder.

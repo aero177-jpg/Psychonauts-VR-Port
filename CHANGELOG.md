@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.3.0
+
+Changes since 0.2.0.
+
+### First person
+- **Lock-on and talking follow your eyes.** In Raz's body, what you lock on to, and who glows blue
+  to talk to, is what you look at, not what his body faces. Holding lock-on and looking at another
+  target moves the lock there (*Lock on follows gaze*, advanced).
+- **Walking no longer spins Raz round.** He strafes and steps back as if lock-on were held, so he
+  keeps facing where you look.
+- **Melee swings go where your hands went:** a swat or push picks the target in the swing's
+  direction and turns Raz to it.
+- **Psi blasts start at your eyes**, not beside them.
+- **Raz's height is on by default** (both presets): your eyes are in Raz's own head and the world
+  is scaled to match, so you feel as tall as before but blasts and eye effects line up.
+- **Full body has IK arms by default** (his arms reach for your controllers); no longer
+  experimental. Untick *IK arms* for the game's own arm animation.
+- The glow at Raz's eyes while he is invisible is hidden in this view (it sat in your face).
+
+### Graphics
+- **Quality / Performance** on the System tab. *Quality* (the default) gives the most detailed
+  image: every mesh at its full level of detail however far away, sharp textures and lighting in
+  the distance, no detail culling, and plants, lanterns and other small props that never fade out.
+  *Performance* goes back to the game's own draw distances, culls and fades far things and skips
+  the full-screen effects (no glow or telekinesis hand). It only helps an older CPU that cannot
+  keep the headset's frame rate; otherwise keep *Quality*.
+- **Videos play at the headset's frame rate** instead of dropping it to the video's 30 fps.
+- **Vsync is off while VR runs**, so the monitor's refresh rate no longer holds the game back
+  (`[graphics] vsync = -1` now means this; the game's own VSync setting still applies without VR).
+- **No more flicker where things meet the ground** (rocks in sand, shore waves), mostly seen in
+  first person.
+- **Clairvoyance:** the picture of Raz you see through other eyes is half the size (it looked huge
+  in the headset; `[vr] clairvoyance_raz_scale`).
+- Applying the game's own graphics settings no longer leaves the HUD and menus stretched until a
+  restart.
+
+### Controls and gestures
+- **SteamVR works**, including over Steam Link: set SteamVR as the OpenXR runtime.
+- **Both stick clicks are a second pause button**; hold them for the settings overlay. This is for
+  SteamVR over Steam Link, which keeps the left menu button for itself. Turn off *Both sticks:
+  pause and settings* (Controls tab) and they recentre the view as before.
+- **Swats and pushes are less touchy:** they no longer fire before the swing reaches the set speed,
+  and the sensitivity steps are higher (swat Low / Medium / High 5.5 / 4.2 / 3.2 m/s, default
+  Medium). Gesture speeds are steady on runtimes with uneven frames.
+- In first person, Raz's hands no longer lag or jitter behind the view while he moves.
+
+### Installer
+- **HD texture packs:** drop the pack's `.7z` or folder on the installer's *HD texture packs* box
+  and it puts it in place and turns it on (no `mod.json` needed). Installed packs are listed and
+  can be switched off and on.
+- **Skip the logo video when the game starts:** a new tick box; untick it or uninstall to get the
+  video back.
+
+### Settings overlay
+- First person tab: *Raz's height* at the top; while it is on, the eye height shows Raz's own and
+  the world scale shows the one in use. The two world scales say which view they are for.
+- The Gestures tab is grouped: Attacks, Movement, Talk and powers, Aiming.
+- Moved under advanced settings: *Horizon lock sky*, *Camera shake*, *First person in view
+  switch*, *Raz turns with your head*.
+- The controller guide calls the left trigger *Lock on*.
+
+Updating with the installer resets your settings to the new defaults unless you untick *Reset VR
+settings*.
+
 ## 0.2.0
 
 Changes since 0.1.0. (0.1.1 was never released on its own; its changes are here.)
