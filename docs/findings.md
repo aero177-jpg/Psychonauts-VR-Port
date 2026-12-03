@@ -2,6 +2,38 @@
 
 Newest first. See docs/shaders.md for the shader register layout.
 
+## 2026-12-03 — First person: swings kept the old facing after a head turn
+
+**Symptom (a player, then the user, 0.3.0 over Steam Link; Hands only and Full body).** Turned
+round physically, a swat still went the way Raz faced before. psyvr.log showed
+`Raz turns with the head` as normal, and every `melee #n aim -0 deg from the head`.
+
+**Cause.** Raz's mesh instance (Raz + 0xA8, through + 0x08) keeps its own rotation at + 0xB0,
+three 16-byte rows. When the game turns him (walking), it copies his body matrix's rotation rows
+(body + 0x10) there exactly. `raz_turn_seh` wrote only the body rows, so + 0xB0 kept the last
+walked facing: the same matrix the unaimed psi blast reads (2026-11-30 entry). Before 0.3.0,
+walking turned him and resynced it; the first-person strafe (2026-12-02) stopped that, so it
+never caught up in the body view.
+
+**Fix.** `raz_turn_seh` also copies the three rotation rows to the mesh's + 0xB0 (shim).
+
+**Simulator (`-Level BVES`, body view, `Psy-Head`, `Psy-Cmd "peek mesh+B0 3"`).** Before: Raz's
+yaw 46.6 -> -71.5 with the head, + 0xB0 still at 46.6, also after a melee and a strafe walk;
+with `turn_raz 0` a walk set it equal to the body rows. After: + 0xB0 equals the body rows at
+each head yaw (0, 120, -90), and stays through a melee and a strafe walk. Full body (deadzone 46):
+the body drawn under the view, feet forward. Smoke passes.
+
+**Which swing reads it (simulator, X presses, Raz's position traced every 100 ms).** A combo's
+first swing from standing lunges about 185 units along the body rows, even with + 0xB0 poked to
+another facing. The follow-up swings of a combo do not: with Raz's body rows turned 90 degrees
+200 ms into a four-press combo (`turn_raz 0`, so the mod did not turn them back), the rest of
+the combo lunged off his new facing (-35 facing, lunges at -42 .. -56); with the body and
++ 0xB0 rows written together, it lunged along the new facing (54.7, lunges at 54 .. 57). So
+repeated slaps kept the first swing's way while the head turned. Turning the head during an X
+combo, Raz's facing itself also holds through the combo: `raz_turn_allowed_seh` skips a Raz who
+moves faster than 30 units/s, and the lunges are faster. A slap's own aim
+(`melee_aim_hold_frame`) is not gated by that and turns him at each trigger.
+
 ## 2026-12-02 — First person: Raz strafes instead of turning round
 
 **Symptom (user, headset).** In first person in Raz's body, walking back turned Raz round under
@@ -783,7 +815,7 @@ Also seen: `Run-Smoke` on `gpc` fails "disparity sign" (band shifts -61, 32, 3, 
 **The psi blast's aim, and head aim for a blast with no target (2026-11-30; Ghidra, then simulator only for the hook install).**
 - **The blast object** is game + 0x81A4 (made in FUN_00509EF0 by FUN_005F2B30; it holds the ammo, "stats.psiBlastAmmo"). Firing: FUN_004C2F40 (power 7) -> FUN_004C30C0 (from the bone "HeadJA_1") -> FUN_005F3520 (range "PsiBlastRange" into the shot's + 0x144) -> FUN_005F3FB0.
 - **Where a shot goes** (FUN_005F3FB0): with Raz's target (+ 0x80) set, at the target; otherwise from the start point along the blast object's + 0x10 .. + 0x18 (world, unit) times the range.
-- **That vector** is written by FUN_005F2DC0 (thiscall on the blast object, one argument: a point or 0). With a point: toward it. With 0, which the power-7 path passes (call at 0x4C2F1E): from a matrix in Raz's animation instance (*(this + 0xA8) + 0xB0, through FUN_00692890). That matrix turns only when he walks, not when the mod turns his facing (body_turn_raz writes his body matrix), so in VR an unaimed blast went the way Raz last walked until a step reoriented it.
+- **That vector** is written by FUN_005F2DC0 (thiscall on the blast object, one argument: a point or 0). With a point: toward it. With 0, which the power-7 path passes (call at 0x4C2F1E): from a matrix in Raz's animation instance (*(this + 0xA8) + 0xB0, through FUN_00692890). That matrix turns only when he walks, not when the mod turns his facing (body_turn_raz writes his body matrix), so in VR an unaimed blast went the way Raz last walked until a step reoriented it. (Since 2026-12-03 the mod's own turn copies his rotation there too: see that day's entry.)
 - **The mod** (`[body] blast_with_head`, default 1, live; overlay "Psi blast where you look"): FUN_005F2DC0 is detoured (prologue 55 8B EC 81 EC F8 00 00 00). After the game's own write, with no point, a seat (body view, god mode) and gestures allowed, + 0x10 is replaced by the head's forward through the seat (pitch included). psyvr.log: `blast: aim with the head ... (the game's ...)`, the first 20 times. Simulator: the hook installs; firing was not tried (the test level gave no blast). Not done: the classic view (no seat; the room -> world mapping there is unverified).
 
 **The power widget's draws (2026-11-30; simulator, `gpc`).** For moving the always-on power slots (bottom right: the three button slots and their power icons) off the HUD screen, e.g. onto the back of a hand. Draw logs of one gameplay frame: with nothing else on the HUD the whole 2D is the widget, 4 draws (5 with one power icon), all `DrawPrimitive` triangle lists from the same sprite flush (caller 0x6837F5, stack 0x683320 <- 0x47D8D1 <- 0x51639D; generic, shared by all HUD sprites, so it does not tell the widget apart), vertex stride 24 (x, y, z, colour, u, v), textures 128 x 128 (slot backing; the power icon a 4-triangle draw from another 128 x 128), 64 x 64 (top slot's button) and 32 x 32 (the R / L letters). 2D transform c10 = (2 / 877.7, -2 / 480), c11.x = -0.729: the 2D screen spans x -119 .. 759 units with Astralathe's widescreen layout (the 640 x 480 layout in its middle). The widget's full vertex boxes (later runs): slot backing (128 x 128) x 566 .. 720, y 304 .. 458; top slot's button (64 x 64) x 675 .. 719, y 318 .. 364; the R / L letters (32 x 32) x 667 .. 711, y 358 .. 404 and x 657 .. 701, y 398 .. 444; a power's icon is one draw of 4 quads from another 128 x 128 (first vertex 584.6, 392.4), drawn right after the backing from the same dynamic buffer. Partly in the right margin (Astralathe's HudHook2 moves some HUD parts out to the edges by AddSprite caller). `Psy-Lua` with `EnablePower` / `MapPowerToButton` for three powers gave only one icon (the constants for the other buttons may differ).

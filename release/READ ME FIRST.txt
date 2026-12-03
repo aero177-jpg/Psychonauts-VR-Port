@@ -10,6 +10,11 @@ overlay's System tab is on Quality (the default); it may also be the game's
 own original optimisations.
 
 
+NEW IN 0.3.1
+------------
+ * First person: melee swings follow Raz when you turn round; before, repeated
+   swats kept going the way the first one went.
+
 NEW IN 0.3.0
 ------------
  * First person: lock-on and talking go to what you look at; walking no

@@ -3293,6 +3293,18 @@ namespace psyvr
                         r[j] = m[i * 4 + 0] * rot.m[0][j] + m[i * 4 + 1] * rot.m[1][j] + m[i * 4 + 2] * rot.m[2][j];
                     memcpy(m + i * 4, r, sizeof(r));
                 }
+                // His mesh instance's rotation (+ 0xB0, three 16-byte rows),
+                // which the game copies from these rows only when it turns
+                // him itself (walking). Melee and the unaimed blast go by it,
+                // so without the copy they kept the way he last walked
+                // (docs/findings.md, 2026-12-03).
+                const uintptr_t mesh = raz_mesh_seh(nullptr);
+                if (mesh)
+                {
+                    float* a = reinterpret_cast<float*>(mesh + 0xB0);
+                    for (int i = 0; i < 3; ++i)
+                        memcpy(a + i * 4, m + i * 4, 3 * sizeof(float));
+                }
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {

@@ -4,7 +4,7 @@ A VR mod for Psychonauts (2005), Steam and non-Steam copies: stereo rendering wi
 first person in Raz's body, hand gestures for his moves and powers, your VR controllers as the game's
 pad, and the HUD and menus on a floating screen.
 
-**Version:** 0.3.0 ([what's new](CHANGELOG.md)). Tested with the Steam copy and the itch.io copy. If
+**Version:** 0.3.1 ([what's new](CHANGELOG.md)). Tested with the Steam copy and the itch.io copy. If
 something looks wrong, check that the settings overlay's System tab is on *Quality* (the default),
 or it may simply be this old game's own original optimisations.
 

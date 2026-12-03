@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+Changes since 0.3.0.
+
+### First person
+- **Melee swings follow Raz when you turn.** After turning round (with your body or the right
+  stick), repeated swats and X presses kept going the way the first swing went. Every swing now
+  goes where Raz faces, which turns with your head.
+
 ## 0.3.0
 
 Changes since 0.2.0.
