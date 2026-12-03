@@ -318,6 +318,31 @@ namespace
             for (int c = 0; c < 4; ++c)
                 same = same && fabsf(back.m[r][c] - wvp.m[r][c]) < 1e-2f * (1.0f + fabsf(wvp.m[r][c]));
         CHECK(same);
+        // The inverse-free view matrix: x / sx, y / sy, w as z, an exact 1.
+        {
+            const Mat4 a = psy_view_from_wvp(regs, got.sx, got.sy);
+            const Mat4 b = world * view;
+            bool ok = true;
+            for (int r = 0; r < 4; ++r)
+                for (int c = 0; c < 4; ++c)
+                    ok = ok && fabsf(a.m[r][c] - b.m[r][c]) < 1e-3f * (1.0f + fabsf(b.m[r][c]));
+            CHECK(ok);
+            CHECK(a.m[0][3] == 0.0f && a.m[1][3] == 0.0f && a.m[2][3] == 0.0f && a.m[3][3] == 1.0f);
+        }
+        // Shared depth terms: a close estimate takes the kept one, another
+        // projection gets its own slot.
+        {
+            float kept[2][2];
+            unsigned used = 0;
+            PsyProjection d1; d1.q = 0.99f; d1.q32 = -9.9f;
+            psy_share_depth_terms(&d1, kept, 2, &used);
+            PsyProjection d2; d2.q = 0.99f; d2.q32 = -9.9004f;
+            psy_share_depth_terms(&d2, kept, 2, &used);
+            CHECK(used == 1 && d2.q32 == -9.9f && near(d2.near_z, 10.0f));
+            PsyProjection d3; d3.q = 1.0f; d3.q32 = -0.1f;      // a sky's near 0.1
+            psy_share_depth_terms(&d3, kept, 2, &used);
+            CHECK(used == 2 && d3.q32 == -0.1f);
+        }
         // Non-uniform world scale: not clean, depth terms still right.
         world.m[0][0] *= 2.0f; world.m[0][2] *= 2.0f;
         psy_regs_from_wvp(world * view * proj, regs);

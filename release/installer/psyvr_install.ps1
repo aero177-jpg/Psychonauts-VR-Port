@@ -17,7 +17,14 @@
 #   -Force             install even though Psychonauts.exe is a different build (code unlike the Steam one)
 #   -SteamRoot <path>  use this Steam folder instead of the registry (tests)
 #   -Source <dir>      the folder with the files to install (default: ..\Game files)
-#   -AutoRun           (internal) the window runs its action at once: the elevated restart
+#   -TexturePack <path> install an HD texture pack (its .zip / .7z / .rar, or its folder) into
+#                      ModResource and turn it on, instead of installing the mod (needs Astralathe,
+#                      so the mod installed first). With -Unpack also the one-time unpack.
+#                      In the window: the texture pack box (drop, paste or choose).
+#   -PackSwitch "<folder>,0|1"  turn an installed texture pack (its folder in ModResource) off (0)
+#                      or on (1) in Astralathe's mod list; its files stay. In the window: the
+#                      installed packs list.
+#   -AutoRun          (internal) the window runs its action at once: the elevated restart
 #
 # Psychonauts.exe, psyvr.ini, psyvr.log and saves (profiles\) are never
 # modified or deleted (a settings reset only renames psyvr.ini). DisplaySettings.ini is changed by the mod itself at its
@@ -38,6 +45,8 @@ param(
     [switch]$Force,
     [string]$SteamRoot = '',
     [string]$Source = '',
+    [string]$TexturePack = '',
+    [string]$PackSwitch = '',
     [switch]$AutoRun
 )
 
@@ -421,6 +430,22 @@ function Get-Checks([string]$GameDir, [bool]$WantUnpack, [bool]$ResetSettings) {
     } else {
         $c += @{ Level = 'warn'; Text = 'This package has no Astralathe folder and Astralathe is not installed: videos, screen effects and menus will look wrong.' }
     }
+    foreach ($p in @(Get-PackStates $GameDir)) {
+        if (-not $p.On) {
+            $c += @{ Level = 'info'; Text = ('Texture pack "' + $p.Name + '" is installed but turned off (tick it in the texture pack list below to turn it on).') }
+        } else {
+            $c += @{ Level = 'ok'; Text = ('Texture pack installed and on: ' + $p.Name + '.') }
+        }
+    }
+    # A pack put in ModData (Astralathe's own data folder) is never loaded.
+    $md = Join-Path $GameDir 'ModData'
+    if (Test-Path -LiteralPath $md -PathType Container) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $md -Directory -Force)) {
+            if (Test-Path -LiteralPath (Join-Path $d.FullName 'textures') -PathType Container) {
+                $c += @{ Level = 'warn'; Text = ('Texture pack "' + $d.Name + '" is in ModData, where Astralathe does not load mods: drop that folder on the texture pack box below to move it.') }
+            }
+        }
+    }
     if ($WantUnpack -and (Get-UnpackState $GameDir) -ne 'unpacked') {
         $free = Get-FreeMB $GameDir
         if ($free -ge 0 -and $free -lt ($UnpackMB + 100)) {
@@ -550,6 +575,392 @@ function Invoke-Unpack([string]$GameDir) {
     if ($state -eq 'none') { New-Item -ItemType Directory -Force -Path $na | Out-Null }
     Say '  Not unpacked (you can do it later: run the installer again).'
     return $false
+}
+
+# ------------------------------------------------------------ texture packs
+# An HD texture pack is an Astralathe mod: a folder in ModResource with a
+# textures folder inside, laid out like the game's own (native_assets\textures).
+# Built around Shibanauts HD Mod, the one pack tested: its download (a .7z) is
+# one folder, "Shibanauts HD Mod", holding textures\ and no mod.json. Astralathe
+# 2.1.1 loads a folder without mod.json as a "legacy" mod (its ID is the folder
+# name) and turns on any mod not yet in astralathe_mods.txt (ModFS.cpp,
+# LoadAllModData / InitLoadOrder), so no mod.json is written; the folder's line
+# in astralathe_mods.txt is set to 1 so a pack turned off earlier is on again.
+$PackUrl = 'https://www.nexusmods.com/psychonauts/mods/21'
+$PackStaging = 'psyvr-texturepack-tmp'
+$PackExts = @('.zip', '.7z', '.rar')
+
+function Format-Size([double]$Bytes) {
+    if ($Bytes -ge 1GB) { return ('{0:N1} GB' -f ($Bytes / 1GB)) }
+    return ('{0:N0} MB' -f [math]::Ceiling($Bytes / 1MB))
+}
+
+function Get-SevenZip {
+    foreach ($k in @('HKLM:\SOFTWARE\7-Zip', 'HKCU:\SOFTWARE\7-Zip', 'HKLM:\SOFTWARE\WOW6432Node\7-Zip')) {
+        try {
+            $p = [string](Get-ItemProperty -Path $k -Name 'Path' -ErrorAction Stop).Path
+            if ($p -and (Test-Path -LiteralPath (Join-Path $p '7z.exe') -PathType Leaf)) { return (Join-Path $p '7z.exe') }
+        } catch { }
+    }
+    foreach ($d in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if ($d -and (Test-Path -LiteralPath (Join-Path $d '7-Zip\7z.exe') -PathType Leaf)) { return (Join-Path $d '7-Zip\7z.exe') }
+    }
+    return ''
+}
+
+# An archive's entries -> @{ Tool ('tar' or the path to 7z.exe); Entries
+# (@{ Path ('/'-separated); Size; Dir }); Error }. Windows' own tar (bsdtar)
+# reads zip everywhere and 7z / rar on Windows 11; 7-Zip, if installed, is the
+# fallback.
+function Get-ArchiveEntries([string]$Path) {
+    $tar = Join-Path $env:WINDIR 'System32\tar.exe'
+    if (Test-Path -LiteralPath $tar -PathType Leaf) {
+        $out = @(& $tar -tvf $Path 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $out.Count) {
+            $list = New-Object System.Collections.ArrayList
+            foreach ($l in $out) {
+                # mode links uid gid size month day time-or-year name
+                if ($l -match '^(\S+)\s+\S+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+ (.+)$') {
+                    [void]$list.Add(@{ Path = $Matches[3]; Size = [int64]$Matches[2]; Dir = ($Matches[1].StartsWith('d') -or $Matches[3].EndsWith('/')) })
+                }
+            }
+            if ($list.Count) { return @{ Tool = 'tar'; Entries = $list; Error = '' } }
+        }
+    }
+    $sz = Get-SevenZip
+    if ($sz) {
+        $out = @(& $sz l -ba -slt $Path 2>$null)
+        if ($LASTEXITCODE -eq 0) {
+            $list = New-Object System.Collections.ArrayList
+            $cur = $null
+            foreach ($l in $out) {
+                if ($l -match '^Path = (.+)$') { $cur = @{ Path = $Matches[1].Replace('\', '/'); Size = [int64]0; Dir = $false }; [void]$list.Add($cur) }
+                elseif ($cur -and $l -match '^Size = (\d+)$') { $cur.Size = [int64]$Matches[1] }
+                elseif ($cur -and $l -match '^Folder = \+') { $cur.Dir = $true }
+                elseif ($cur -and $l -match '^Attributes = D') { $cur.Dir = $true }
+            }
+            if ($list.Count) { return @{ Tool = $sz; Entries = $list; Error = '' } }
+        }
+    }
+    return @{ Tool = ''; Entries = @(); Error = ('Windows could not open "' + (Split-Path -Leaf $Path) + '" (a 7z or rar needs Windows 11 or 7-Zip). ' +
+        'Extract it yourself (right-click it, Extract All, or 7-Zip) and drop the extracted folder instead.') }
+}
+
+# What a dropped file or folder holds, worked out before anything is changed:
+# @{ Error; Kind ('folder', 'archive'); Source; Tool; Prefix (the pack's folder
+# inside, '/'-separated, '' when textures is at the top); Name (the folder it
+# gets in ModResource); Textures (.dds count); Files; Bytes; ModJsonId }.
+# The pack's folder is the one holding a folder named "textures" (any case)
+# with .dds files in it, at the top or at most two folders down; exactly one
+# such folder must exist.
+function Get-PackInfo([string]$Text) {
+    $p = ([string]$Text).Trim().Trim('"').Trim()
+    $r = @{ Error = ''; Kind = ''; Source = ''; Tool = ''; Prefix = ''; Name = ''; Textures = 0; Files = 0; Bytes = [int64]0; ModJsonId = '' }
+    if (-not $p) { $r.Error = 'Drop the texture pack (its .zip / .7z, or its extracted folder), or paste its path.'; return $r }
+    try { $p = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($p)).TrimEnd('\') }
+    catch { $r.Error = ('"' + $p + '" is not a valid path.'); return $r }
+    $entries = New-Object System.Collections.ArrayList
+    if (Test-Path -LiteralPath $p -PathType Container) {
+        $r.Kind = 'folder'
+        $root = New-Object IO.DirectoryInfo($p)
+        foreach ($f in $root.EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) {
+            [void]$entries.Add(@{ Path = $f.FullName.Substring($p.Length + 1).Replace('\', '/'); Size = $f.Length; Dir = $false })
+        }
+    } elseif (Test-Path -LiteralPath $p -PathType Leaf) {
+        $ext = [IO.Path]::GetExtension($p).ToLowerInvariant()
+        if ($PackExts -notcontains $ext) {
+            $r.Error = ('"' + (Split-Path -Leaf $p) + '" is not a .zip, .7z or .rar. Drop the pack''s download, or the folder it extracts to.')
+            return $r
+        }
+        $r.Kind = 'archive'
+        $a = Get-ArchiveEntries $p
+        if ($a.Error) { $r.Error = $a.Error; return $r }
+        $r.Tool = $a.Tool
+        $entries = $a.Entries
+    } else { $r.Error = ('"' + $p + '" does not exist.'); return $r }
+    $r.Source = $p
+
+    $found = @{}
+    foreach ($e in $entries) {
+        $segs = @(($e.Path.TrimStart('.', '/') -split '/') | Where-Object { $_ -ne '' })
+        if ($segs -contains '..') { $r.Error = 'The archive has paths that point outside it; it is not installed.'; return $r }
+        if (-not $e.Dir) { $r.Files++; $r.Bytes += $e.Size }
+        for ($i = 0; $i -lt [Math]::Min($segs.Count - 1, 3); $i++) {
+            if ($segs[$i] -ieq 'textures') {
+                $pre = $(if ($i) { $segs[0..($i - 1)] -join '/' } else { '' })
+                if (-not $found.ContainsKey($pre)) { $found[$pre] = 0 }
+                if (-not $e.Dir -and $segs[-1] -like '*.dds') { $found[$pre]++ }
+                break
+            }
+        }
+        if (-not $e.Dir -and $segs.Count -le 3 -and $segs[-1] -ieq 'mod.json') { $r.ModJsonId = 'check' }
+    }
+    $packs = @($found.Keys | Where-Object { $found[$_] -gt 0 })
+    $what = $(if ($r.Kind -eq 'folder') { 'This folder' } else { 'This archive' })
+    if (-not $packs.Count) {
+        $r.Error = ($what + ' has no texture pack in it: no "textures" folder with .dds files was found ' +
+            '(at the top or up to two folders down). For Shibanauts HD Mod, drop its downloaded .7z, or the "Shibanauts HD Mod" folder it extracts to.')
+        return $r
+    }
+    if ($packs.Count -gt 1) {
+        $r.Error = ($what + ' holds more than one texture pack (' + (($packs | ForEach-Object { if ($_) { $_ } else { '(top)' } }) -join ', ') +
+            '). Drop one pack''s folder at a time.')
+        return $r
+    }
+    $r.Prefix = $packs[0]
+    $r.Textures = $found[$r.Prefix]
+
+    # Its folder name in ModResource: the pack's own folder; for a folder or an
+    # archive with textures at the top, the dropped folder's name, or the
+    # archive's name up to " - " (download sites add a version and date there).
+    if ($r.Prefix) { $name = ($r.Prefix -split '/')[-1] }
+    elseif ($r.Kind -eq 'folder') { $name = Split-Path -Leaf $p }
+    else {
+        $name = [IO.Path]::GetFileNameWithoutExtension($p)
+        if ($name -match '^(.+?)\s+-\s') { $name = $Matches[1] }
+    }
+    foreach ($ch in ([IO.Path]::GetInvalidFileNameChars() + [char]',')) { $name = $name.Replace([string]$ch, ' ') }
+    $name = ($name -replace '\s+', ' ').Trim().TrimEnd('.')
+    if (-not $name -or $name -ieq 'PsyVR' -or $name -ieq 'textures') { $name = 'Texture pack' }
+    $r.Name = $name
+
+    if ($r.ModJsonId) {
+        $r.ModJsonId = ''
+        $mj = ''
+        if ($r.Kind -eq 'folder') {
+            $mjPath = Join-Path (Join-Path $p ($r.Prefix.Replace('/', '\'))) 'mod.json'
+            if (Test-Path -LiteralPath $mjPath -PathType Leaf) { $mj = [IO.File]::ReadAllText($mjPath) }
+        }
+        if ($mj -match '"id"\s*:\s*"([^"]+)"') { $r.ModJsonId = $Matches[1] }
+    }
+    return $r
+}
+
+# Folders in ModResource (not ours) that hold a texture pack.
+function Get-TexturePacks([string]$GameDir) {
+    $mr = Join-Path $GameDir 'ModResource'
+    if (-not (Test-Path -LiteralPath $mr -PathType Container)) { return @() }
+    return @(Get-ChildItem -LiteralPath $mr -Directory -Force | Where-Object {
+        $_.Name -ne 'PsyVR' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'textures') -PathType Container) })
+}
+
+function Get-ModJsonId([string]$Dir) {
+    $mj = Join-Path $Dir 'mod.json'
+    if (-not (Test-Path -LiteralPath $mj -PathType Leaf)) { return '' }
+    try { if ([IO.File]::ReadAllText($mj) -match '"id"\s*:\s*"([^"]+)"') { return $Matches[1] } } catch { }
+    return ''
+}
+
+# An earlier copy of the same pack, replaced by the new one: the same folder
+# name, the same mod.json id, or (Shibanauts HD Mod, installed by hand under
+# other names such as ShibanautsHD) both names starting with "shibanauts".
+function Get-SamePacks([string]$GameDir, $Info) {
+    $norm = { param($s) ($s -replace '[^A-Za-z0-9]', '').ToLowerInvariant() }
+    $newN = & $norm $Info.Name
+    $out = @()
+    foreach ($d in @(Get-TexturePacks $GameDir) + @(Get-Item -LiteralPath (Join-Path $GameDir ('ModResource\' + $Info.Name)) -ErrorAction SilentlyContinue)) {
+        if (-not $d) { continue }
+        if ($out | Where-Object { $_.FullName -eq $d.FullName }) { continue }
+        $oldN = & $norm $d.Name
+        $id = Get-ModJsonId $d.FullName
+        if ($d.Name -ieq $Info.Name -or ($Info.ModJsonId -and $id -eq $Info.ModJsonId) -or
+            ($newN.StartsWith('shibanauts') -and $oldN.StartsWith('shibanauts'))) { $out += $d }
+    }
+    return $out
+}
+
+function Get-DirBytes([string]$Dir) {
+    $n = [int64]0
+    try { foreach ($f in (New-Object IO.DirectoryInfo($Dir)).EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) { $n += $f.Length } } catch { }
+    return $n
+}
+
+# The plan for a pack, shown before it is done: @{ Error; Info; Replace
+# (folders removed); Target; Move (the source is in the game folder: moved,
+# not copied) }.
+function Get-PackPlan([string]$GameDir, [string]$Text) {
+    $plan = @{ Error = ''; Info = $null; Replace = @(); Target = ''; Move = $false }
+    if (-not (Test-AstraInstalled $GameDir)) { $plan.Error = 'Astralathe is not installed in this game folder: install the VR mod first (it brings Astralathe).'; return $plan }
+    $mr = Join-Path $GameDir 'ModResource'
+    try { $given = [IO.Path]::GetFullPath(([string]$Text).Trim().Trim('"').Trim()).TrimEnd('\') } catch { $given = '' }
+    if ($given -and ($given -ieq $GameDir.TrimEnd('\') -or $given -ieq $mr -or $given -ieq (Join-Path $GameDir 'ModData') -or
+        ($given + '\').StartsWith(($GameDir.TrimEnd('\') + '\native_assets\'), 'OrdinalIgnoreCase') -or
+        ($given + '\').StartsWith(($mr + '\PsyVR\'), 'OrdinalIgnoreCase'))) {
+        $plan.Error = 'That folder is part of the game or the VR mod, not a texture pack. Drop the pack''s own folder (the one that holds "textures").'
+        return $plan
+    }
+    $info = Get-PackInfo $Text
+    $plan.Info = $info
+    if ($info.Error) { $plan.Error = $info.Error; return $plan }
+    $plan.Target = Join-Path $mr $info.Name
+    $src = $info.Source
+    $gd = $GameDir.TrimEnd('\') + '\'
+    if ($info.Kind -eq 'folder') {
+        $packDir = $(if ($info.Prefix) { Join-Path $src $info.Prefix.Replace('/', '\') } else { $src })
+        if ($packDir -ieq $plan.Target) { return $plan }  # already in place: only turned on
+        $plan.Move = ($src + '\').StartsWith($gd, 'OrdinalIgnoreCase')
+    }
+    # Never remove the folder being installed from.
+    $plan.Replace = @(Get-SamePacks $GameDir $info | Where-Object { -not (($src + '\').StartsWith(($_.FullName + '\'), 'OrdinalIgnoreCase')) })
+    if (-not $plan.Move) {
+        $free = Get-FreeMB $GameDir
+        $freed = [int64]0
+        foreach ($d in $plan.Replace) { $freed += Get-DirBytes $d.FullName }
+        $needMB = [math]::Ceiling(($info.Bytes - $freed) / 1MB) + 500
+        if ($free -ge 0 -and $free -lt $needMB) {
+            $plan.Error = ('Not enough free space on the game''s drive: the pack needs about ' + (Format-Size $info.Bytes) +
+                ', and ' + (Format-Size ($free * 1MB)) + ' is free.')
+        }
+    }
+    return $plan
+}
+
+function Get-PackPlanText($Plan) {
+    $i = $Plan.Info
+    $t = ('Texture pack: ' + $i.Name + ' (' + $i.Textures + ' textures, ' + (Format-Size $i.Bytes) + ')') + "`r`n"
+    $t += ('From: ' + $i.Source) + "`r`n"
+    $t += ('Into: ' + $Plan.Target)
+    if ($Plan.Move) { $t += "`r`n(moved there: it is already in the game folder)" }
+    foreach ($d in $Plan.Replace) { $t += "`r`n" + ('Replaces: ' + $d.FullName) }
+    return $t
+}
+
+# Runs a hidden process (keeps the window responsive); every 10 seconds says
+# how many files are in $CountDir so far.
+function Wait-Tool([string]$Exe, [string]$ArgLine, [string]$CountDir, [int]$Total) {
+    $p = Start-Process -FilePath $Exe -ArgumentList $ArgLine -WindowStyle Hidden -PassThru
+    $null = $p.Handle
+    $next = (Get-Date).AddSeconds(10)
+    while (-not $p.HasExited) {
+        if ($script:LogBox) { [System.Windows.Forms.Application]::DoEvents() }
+        Start-Sleep -Milliseconds 200
+        if ($CountDir -and (Get-Date) -gt $next) {
+            $n = 0
+            try { $n = @([IO.Directory]::EnumerateFiles($CountDir, '*', [IO.SearchOption]::AllDirectories)).Count } catch { }
+            Say ('    ' + $n + ' of ' + $Total + ' files...')
+            $next = (Get-Date).AddSeconds(10)
+        }
+    }
+    $p.WaitForExit()
+    return $p.ExitCode
+}
+
+# astralathe_mods.txt ("<folder>,1|0" per line, the load order): the pack's
+# folder on (added at the end if missing), lines of removed folders dropped.
+function Set-AstraModOn([string]$GameDir, [string]$Folder, [string[]]$Removed) {
+    $f = Join-Path $GameDir 'astralathe_mods.txt'
+    $lines = @()
+    if (Test-Path -LiteralPath $f -PathType Leaf) { $lines = @([IO.File]::ReadAllLines($f) | Where-Object { $_ -ne '' }) }
+    $out = @(); $done = $false
+    foreach ($l in $lines) {
+        $n = ($l -split ',', 2)[0]
+        if ($n -ceq $Folder) { if (-not $done) { $out += ($Folder + ',1'); $done = $true }; continue }
+        if ($Removed -ccontains $n) { continue }
+        $out += $l
+    }
+    if (-not $done) { $out += ($Folder + ',1') }
+    [IO.File]::WriteAllText($f, (($out -join "`r`n") + "`r`n"))
+}
+
+# The installed packs and whether Astralathe loads them: a folder missing
+# from astralathe_mods.txt is on (Astralathe adds new mods turned on).
+function Get-PackStates([string]$GameDir) {
+    $f = Join-Path $GameDir 'astralathe_mods.txt'
+    $lines = @()
+    if (Test-Path -LiteralPath $f -PathType Leaf) { $lines = @([IO.File]::ReadAllLines($f)) }
+    $out = @()
+    foreach ($d in @(Get-TexturePacks $GameDir)) {
+        $out += [pscustomobject]@{ Name = $d.Name; On = -not ($lines -ccontains ($d.Name + ',0')) }
+    }
+    return $out
+}
+
+# Turns one installed pack on or off in astralathe_mods.txt, keeping the load
+# order; the pack's files are not touched. Astralathe reads the list at the
+# game's start, so the game must be closed.
+function Set-PackState([string]$GameDir, [string]$Folder, [bool]$On) {
+    if (-not (Get-TexturePacks $GameDir | Where-Object { $_.Name -ceq $Folder })) {
+        Say ('No texture pack "' + $Folder + '" in ModResource.'); return $false
+    }
+    $f = Join-Path $GameDir 'astralathe_mods.txt'
+    $lines = @()
+    if (Test-Path -LiteralPath $f -PathType Leaf) { $lines = @([IO.File]::ReadAllLines($f) | Where-Object { $_ -ne '' }) }
+    $want = $Folder + $(if ($On) { ',1' } else { ',0' })
+    $out = @(); $done = $false
+    foreach ($l in $lines) {
+        if (($l -split ',', 2)[0] -ceq $Folder) { if (-not $done) { $out += $want; $done = $true }; continue }
+        $out += $l
+    }
+    if (-not $done) { $out += $want }
+    [IO.File]::WriteAllText($f, (($out -join "`r`n") + "`r`n"))
+    Say ('Texture pack "' + $Folder + '" turned ' + $(if ($On) { 'on' } else { 'off (its files are kept)' }) + ' (astralathe_mods.txt: ' + $want + ').')
+    return $true
+}
+
+# -PackSwitch "<folder>,0|1" (pack folder names never hold a comma).
+function Split-PackSwitch([string]$Text) {
+    if ($Text -match '^(.+),([01])$') { return [pscustomobject]@{ Name = $Matches[1]; On = $Matches[2] -eq '1' } }
+    return $null
+}
+
+function Install-TexturePack([string]$GameDir, [string]$Text, [bool]$DoUnpack) {
+    $plan = Get-PackPlan $GameDir $Text
+    if ($plan.Error) { Say ('Texture pack not installed: ' + $plan.Error); return $false }
+    $info = $plan.Info
+    Say 'Installing a texture pack.'
+    foreach ($l in ((Get-PackPlanText $plan) -split "`r`n")) { Say ('  ' + $l) }
+    $mr = Join-Path $GameDir 'ModResource'
+    if (-not (Test-Path -LiteralPath $mr)) { New-Item -ItemType Directory -Force -Path $mr | Out-Null }
+    $packDir = ''
+    if ($info.Kind -eq 'folder') { $packDir = $(if ($info.Prefix) { Join-Path $info.Source $info.Prefix.Replace('/', '\') } else { $info.Source }) }
+    $inPlace = $packDir -and ($packDir -ieq $plan.Target)
+
+    $removed = @()
+    foreach ($d in $plan.Replace) {
+        if ($inPlace -and $d.FullName -ieq $plan.Target) { continue }
+        Say ('  removing the earlier copy: ' + $d.FullName)
+        Remove-Item -LiteralPath $d.FullName -Recurse -Force
+        $removed += $d.Name
+    }
+
+    if ($inPlace) {
+        Say '  It is already in ModResource.'
+    } elseif ($info.Kind -eq 'folder' -and $plan.Move) {
+        Move-Item -LiteralPath $packDir -Destination $plan.Target
+        Say '  moved.'
+    } elseif ($info.Kind -eq 'folder') {
+        Say ('  copying ' + $info.Files + ' files...')
+        $code = Wait-Tool (Join-Path $env:WINDIR 'System32\robocopy.exe') ('"' + $packDir + '" "' + $plan.Target + '" /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP') $plan.Target $info.Files
+        if ($code -ge 8) { throw ('Copying the pack failed (robocopy code ' + $code + '). ' + $plan.Target + ' may be incomplete: install the pack again.') }
+    } else {
+        $stage = Join-Path $GameDir $PackStaging
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $stage | Out-Null
+        Say ('  extracting ' + $info.Files + ' files (' + (Format-Size $info.Bytes) + '; a large pack takes several minutes)...')
+        try {
+            if ($info.Tool -eq 'tar') {
+                $code = Wait-Tool (Join-Path $env:WINDIR 'System32\tar.exe') ('-xf "' + $info.Source + '" -C "' + $stage + '"') $stage $info.Files
+            } else {
+                $code = Wait-Tool $info.Tool ('x -y -bd "-o' + $stage + '" "' + $info.Source + '"') $stage $info.Files
+            }
+            if ($code -ne 0) { throw ('Extracting the pack failed (exit code ' + $code + '); nothing was installed. Is the download complete?') }
+            $from = $(if ($info.Prefix) { Join-Path $stage $info.Prefix.Replace('/', '\') } else { $stage })
+            if ($info.Prefix) { Move-Item -LiteralPath $from -Destination $plan.Target }
+            else { Move-Item -LiteralPath $stage -Destination $plan.Target }
+        } finally {
+            if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    Set-AstraModOn $GameDir $info.Name $removed
+    Say ('  turned on in Astralathe''s mod list (astralathe_mods.txt: ' + $info.Name + ',1)')
+    $n = @(Get-ChildItem -LiteralPath (Join-Path $plan.Target 'textures') -Recurse -File -Filter '*.dds' -Force).Count
+    Say ('  Installed: ' + $n + ' textures in ' + $plan.Target)
+    if ((Get-UnpackState $GameDir) -ne 'unpacked') {
+        if ($DoUnpack) { [void](Invoke-Unpack $GameDir) }
+        else { Say '  The game''s files are not unpacked yet, which texture packs need: click "Unpack for texture packs".' }
+    }
+    Say '  At the next start astralathe.log should list the pack ("Mod ... enabled!").'
+    return $true
 }
 
 # ----------------------------------------------------------------- install
@@ -775,11 +1186,13 @@ function Invoke-Uninstall([string]$GameDir) {
 }
 
 # ------------------------------------------------------------- elevation
-function Restart-Elevated([string]$GameDir, [string]$Action, [bool]$WithUnpack, [bool]$ResetSettings) {
+function Restart-Elevated([string]$GameDir, [string]$Action, [bool]$WithUnpack, [bool]$ResetSettings, [string]$Pack = '') {
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $PSCommandPath + '"'),
                  '-Game', ('"' + $GameDir + '"'))
     if ($Action -eq 'uninstall') { $argList += '-Uninstall' }
     if ($Action -eq 'unpack') { $argList += '-UnpackOnly' }
+    if ($Action -eq 'texture') { $argList += @('-TexturePack', ('"' + $Pack + '"')) }
+    if ($Action -eq 'packswitch') { $argList += @('-PackSwitch', ('"' + $Pack + '"')) }
     if ($WithUnpack) { $argList += '-Unpack' }
     if (-not $ResetSettings) { $argList += '-KeepSettings' }
     if ($Force) { $argList += '-Force' }
@@ -828,12 +1241,20 @@ function Invoke-TextMode {
     if (-not (Test-Writable $gameDir)) {
         if ($NoPrompt -or (Test-Admin)) { Stop-With ('The game folder is not writable: ' + $gameDir) }
         Write-Host 'The game folder needs administrator rights; asking Windows for them...'
-        $action = if ($Uninstall) { 'uninstall' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
-        try { exit (Restart-Elevated $gameDir $action $Unpack.IsPresent (-not $KeepSettings)) }
+        $action = if ($Uninstall) { 'uninstall' } elseif ($TexturePack) { 'texture' } elseif ($PackSwitch) { 'packswitch' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
+        try { exit (Restart-Elevated $gameDir $action $Unpack.IsPresent (-not $KeepSettings) $(if ($PackSwitch) { $PackSwitch } else { $TexturePack })) }
         catch { Stop-With 'The game folder is not writable. Right-click Install.bat and choose "Run as administrator".' }
     }
     try {
         if ($Uninstall) { Invoke-Uninstall $gameDir }
+        elseif ($TexturePack) {
+            if (-not (Install-TexturePack $gameDir $TexturePack $Unpack.IsPresent)) { Wait-Enter; exit 1 }
+        }
+        elseif ($PackSwitch) {
+            $sw = Split-PackSwitch $PackSwitch
+            if (-not $sw) { Stop-With '-PackSwitch takes "<folder>,0" or "<folder>,1".' }
+            if (-not (Set-PackState $gameDir $sw.Name $sw.On)) { Wait-Enter; exit 1 }
+        }
         elseif ($UnpackOnly) {
             if (-not (Test-AstraInstalled $gameDir)) { Stop-With 'Astralathe is not installed; install the mod first.' }
             [void](Invoke-Unpack $gameDir)
@@ -879,15 +1300,15 @@ function Show-InstallerWindow {
     $form.Text = 'Psychonauts VR ' + $Version
     $form.Font = $font
     $form.StartPosition = 'CenterScreen'
-    $form.ClientSize = New-Object System.Drawing.Size(720, 600)
-    $form.MinimumSize = New-Object System.Drawing.Size(620, 520)
+    $form.ClientSize = New-Object System.Drawing.Size(760, 790)
+    $form.MinimumSize = New-Object System.Drawing.Size(660, 660)
 
     $layout = New-Object System.Windows.Forms.TableLayoutPanel
     $layout.Dock = 'Fill'
     $layout.Padding = New-Object System.Windows.Forms.Padding(12)
     $layout.ColumnCount = 1
     $layout.RowCount = 11
-    # title, game label, game row, paste label, paste row, checks, texture-pack box, settings box, buttons, log label, log
+    # title, game label, game row, paste label, paste row, checks, texture-pack group, settings box, buttons, log label, log
     foreach ($s in @('AutoSize', 'AutoSize', 'AutoSize', 'AutoSize', 'AutoSize', 'Percent', 'AutoSize', 'AutoSize', 'AutoSize', 'AutoSize', 'Percent')) {
         if ($s -eq 'Percent') { [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 50))) }
         else { [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize'))) }
@@ -956,13 +1377,88 @@ function Show-InstallerWindow {
     [void]$checks.Columns.Add('', 640)
     $layout.Controls.Add($checks, 0, 5)
 
+    # HD texture packs: where to get the tested one, the drop area, a path box
+    # with File / Folder choosers, and the one-time unpack.
+    $packGroup = New-Object System.Windows.Forms.GroupBox
+    $packGroup.Text = 'HD texture packs (optional)'
+    $packGroup.Dock = 'Fill'
+    $packGroup.AutoSize = $true
+    $packGroup.Margin = New-Object System.Windows.Forms.Padding(3, 8, 3, 4)
+    $packLayout = New-Object System.Windows.Forms.TableLayoutPanel
+    $packLayout.Dock = 'Fill'
+    $packLayout.AutoSize = $true
+    $packLayout.ColumnCount = 1
+    $packLayout.RowCount = 6
+    $packGroup.Controls.Add($packLayout)
+
+    $packLink = New-Object System.Windows.Forms.LinkLabel
+    $packLink.Text = 'Tested with Shibanauts HD Mod by ShibaINK: download it from Nexus Mods, then drop the .7z (or its folder) below.'
+    $packLink.LinkArea = New-Object System.Windows.Forms.LinkArea(12, 17)
+    $packLink.AutoSize = $true
+    $packLink.Margin = New-Object System.Windows.Forms.Padding(3, 2, 3, 4)
+    $packLayout.Controls.Add($packLink, 0, 0)
+
+    $dropZone = New-Object System.Windows.Forms.Label
+    $dropZone.Text = 'Drop the texture pack here: its .zip / .7z download, or the folder it extracts to'
+    $dropZone.TextAlign = 'MiddleCenter'
+    $dropZone.BorderStyle = 'FixedSingle'
+    $dropZone.BackColor = [System.Drawing.SystemColors]::ControlLightLight
+    $dropZone.ForeColor = [System.Drawing.SystemColors]::GrayText
+    $dropZone.Dock = 'Fill'
+    $dropZone.Height = 44
+    $dropZone.AllowDrop = $true
+    $dropZoneText = $dropZone.Text
+    $packLayout.Controls.Add($dropZone, 0, 1)
+
+    $packRow = New-Object System.Windows.Forms.TableLayoutPanel
+    $packRow.ColumnCount = 4
+    $packRow.RowCount = 1
+    $packRow.Dock = 'Fill'
+    $packRow.AutoSize = $true
+    [void]$packRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
+    foreach ($i in 1..3) { [void]$packRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize'))) }
+    $packBox = New-Object System.Windows.Forms.TextBox
+    $packBox.Dock = 'Fill'
+    $packBox.AllowDrop = $true
+    $packBox.Text = $TexturePack
+    $packFile = New-Object System.Windows.Forms.Button
+    $packFile.Text = 'File...'
+    $packFile.AutoSize = $true
+    $packFolder = New-Object System.Windows.Forms.Button
+    $packFolder.Text = 'Folder...'
+    $packFolder.AutoSize = $true
+    $packBtn = New-Object System.Windows.Forms.Button
+    $packBtn.Text = 'Install pack'
+    $packBtn.AutoSize = $true
+    $packRow.Controls.Add($packBox, 0, 0)
+    $packRow.Controls.Add($packFile, 1, 0)
+    $packRow.Controls.Add($packFolder, 2, 0)
+    $packRow.Controls.Add($packBtn, 3, 0)
+    $packLayout.Controls.Add($packRow, 0, 2)
+
     $unpackBox = New-Object System.Windows.Forms.CheckBox
-    $unpackBox.Text = ('Also prepare for HD texture packs (about ' + $UnpackMB + ' MB, 2 minutes; not needed for VR, can be done later)')
+    $unpackBox.Text = ('Prepare the game for texture packs (one-time unpack, about ' + $UnpackMB + ' MB, 2 minutes; with Install or Install pack)')
     $unpackBox.AutoSize = $true
     $unpackBox.Checked = $Unpack.IsPresent
     $unpackText = $unpackBox.Text
-    $unpackBox.Margin = New-Object System.Windows.Forms.Padding(3, 8, 3, 4)
-    $layout.Controls.Add($unpackBox, 0, 6)
+    $unpackBox.Margin = New-Object System.Windows.Forms.Padding(3, 6, 3, 2)
+    $packLayout.Controls.Add($unpackBox, 0, 3)
+
+    # The packs already installed, each on or off in Astralathe's mod list;
+    # shown only when there is one.
+    $packListLabel = New-Object System.Windows.Forms.Label
+    $packListLabel.Text = 'Installed texture packs (untick one to turn it off; its files stay, tick it to turn it back on):'
+    $packListLabel.AutoSize = $true
+    $packListLabel.Margin = New-Object System.Windows.Forms.Padding(3, 8, 3, 2)
+    $packListLabel.Visible = $false
+    $packLayout.Controls.Add($packListLabel, 0, 4)
+    $packList = New-Object System.Windows.Forms.CheckedListBox
+    $packList.CheckOnClick = $true
+    $packList.IntegralHeight = $false
+    $packList.Dock = 'Fill'
+    $packList.Visible = $false
+    $packLayout.Controls.Add($packList, 0, 5)
+    $layout.Controls.Add($packGroup, 0, 6)
 
     # Only when a psyvr.ini is there (an update or a reinstall).
     $resetBox = New-Object System.Windows.Forms.CheckBox
@@ -1012,7 +1508,8 @@ function Show-InstallerWindow {
 
     # Confirmed: the elevated restart's first action was already confirmed
     # in the window that started it.
-    $state = @{ Blocked = $true; Busy = $false; Confirmed = $AutoRun.IsPresent }
+    # Filling: the pack list is being refilled (its ItemCheck is not a click).
+    $state = @{ Blocked = $true; Busy = $false; Confirmed = $AutoRun.IsPresent; Filling = $false; PackSwitch = $PackSwitch }
 
     $currentGame = {
         if ($combo.SelectedItem) { return [string]$combo.SelectedItem }
@@ -1027,8 +1524,9 @@ function Show-InstallerWindow {
             [void]$item.SubItems.Add('Psychonauts was not found on this PC. Click Browse and choose its folder.')
             $item.ForeColor = [System.Drawing.Color]::Firebrick
             [void]$checks.Items.Add($item)
-            $installBtn.Enabled = $false; $uninstallBtn.Enabled = $false; $unpackBtn.Enabled = $false
+            $installBtn.Enabled = $false; $uninstallBtn.Enabled = $false; $unpackBtn.Enabled = $false; $packBtn.Enabled = $false
             $resetBox.Visible = $false
+            $packList.Visible = $false; $packListLabel.Visible = $false
             return
         }
         $resetBox.Visible = Test-Path -LiteralPath (Join-Path $g 'psyvr.ini') -PathType Leaf
@@ -1053,8 +1551,23 @@ function Show-InstallerWindow {
         $unpackBtn.Visible = $installed -and (Test-AstraInstalled $g) -and $unpackState -ne 'unpacked'
         $unpackBtn.Enabled = -not (Test-Running)
         $unpackBox.Enabled = $unpackState -ne 'unpacked'
-        if ($unpackState -eq 'unpacked') { $unpackBox.Checked = $false; $unpackBox.Text = 'HD texture packs: the game''s files are already unpacked.' }
+        if ($unpackState -eq 'unpacked') { $unpackBox.Checked = $false; $unpackBox.Text = 'The game''s files are already unpacked for texture packs.' }
         else { $unpackBox.Text = $unpackText }
+        $astra = Test-AstraInstalled $g
+        $packBtn.Enabled = $astra -and -not (Test-Running)
+        $dropZone.Text = $(if ($astra) { $dropZoneText } else { 'Install the VR mod first (it brings Astralathe, which loads texture packs); then drop the pack here.' })
+        $packs = @(Get-PackStates $g)
+        $state.Filling = $true
+        try {
+            $packList.Items.Clear()
+            foreach ($p in $packs) { [void]$packList.Items.Add($p.Name, [bool]$p.On) }
+        } finally { $state.Filling = $false }
+        $packList.Height = [Math]::Min(4, [Math]::Max(1, $packs.Count)) * $packList.ItemHeight + 6
+        $packList.Visible = $packs.Count -gt 0
+        $packListLabel.Visible = $packs.Count -gt 0
+        $packList.Enabled = -not (Test-Running)
+        $packListLabel.Text = $(if (Test-Running) { 'Installed texture packs (close the game to turn one on or off):' }
+                                else { 'Installed texture packs (untick one to turn it off; its files stay, tick it to turn it back on):' })
         $checks.Columns[1].Width = [Math]::Max(200, $checks.ClientSize.Width - 34)
     }
 
@@ -1088,29 +1601,57 @@ function Show-InstallerWindow {
                 "`r`n`r`nYour saves and settings (psyvr.ini) are kept."), 'Psychonauts VR', 'YesNo', 'Question')
             if ($r -ne 'Yes') { return }
         }
+        if ($Action -eq 'texture') {
+            $form.Cursor = 'WaitCursor'
+            try { $plan = Get-PackPlan $g $packBox.Text } finally { $form.Cursor = 'Default' }
+            if ($plan.Error) {
+                Say ('Texture pack: ' + $plan.Error)
+                [void][System.Windows.Forms.MessageBox]::Show($form, $plan.Error, 'Psychonauts VR', 'OK', 'Warning')
+                return
+            }
+            $packBox.Text = $plan.Info.Source
+            if (-not $confirmed) {
+                $msg = (Get-PackPlanText $plan) + "`r`n`r`nIt is turned on in Astralathe's mod list."
+                if ((Get-UnpackState $g) -ne 'unpacked') {
+                    $msg += $(if ($unpackBox.Checked) { ' The game''s files are unpacked for it afterwards (a console asks "Proceed?": press 1).' }
+                              else { ' The game''s files are not unpacked yet: tick "Prepare the game for texture packs" to do that too.' })
+                }
+                $r = [System.Windows.Forms.MessageBox]::Show($form, ($msg + "`r`n`r`nInstall it?"), 'Psychonauts VR', 'YesNo', 'Question')
+                if ($r -ne 'Yes') { return }
+            }
+        }
         if (-not (Test-Writable $g)) {
             if (Test-Admin) { Say ('The game folder is not writable: ' + $g); return }
             Say 'The game folder needs administrator rights; asking Windows for them...'
             try {
-                $code = Restart-Elevated $g $Action $unpackBox.Checked $resetBox.Checked
+                $code = Restart-Elevated $g $Action $unpackBox.Checked $resetBox.Checked $(if ($Action -eq 'packswitch') { $state.PackSwitch } else { $packBox.Text })
                 Say $(if ($code -eq 0) { 'Done (in the administrator window).' } else { 'The administrator run reported a problem (exit code ' + $code + ').' })
             } catch { Say 'Administrator rights were not given; nothing was changed.' }
             & $refresh
             return
         }
         $state.Busy = $true
-        foreach ($b in @($installBtn, $uninstallBtn, $unpackBtn, $browse, $combo, $pasteBox, $pasteUse, $resetBox)) { $b.Enabled = $false }
+        $lockable = @($installBtn, $uninstallBtn, $unpackBtn, $browse, $combo, $pasteBox, $pasteUse, $resetBox,
+                      $packBox, $packFile, $packFolder, $packBtn, $unpackBox, $packList)
+        foreach ($b in $lockable) { $b.Enabled = $false }
+        $dropZone.AllowDrop = $false
         $form.Cursor = 'WaitCursor'
         try {
             if ($Action -eq 'install') { Invoke-Install $g $unpackBox.Checked $resetBox.Checked }
             elseif ($Action -eq 'uninstall') { Invoke-Uninstall $g }
+            elseif ($Action -eq 'texture') { if (Install-TexturePack $g $packBox.Text $unpackBox.Checked) { $packBox.Text = '' } }
+            elseif ($Action -eq 'packswitch') {
+                $sw = Split-PackSwitch $state.PackSwitch
+                if ($sw) { [void](Set-PackState $g $sw.Name $sw.On) }
+            }
             else { [void](Invoke-Unpack $g) }
         } catch {
             Say ('ERROR: ' + $_.Exception.Message)
         } finally {
             $form.Cursor = 'Default'
             $state.Busy = $false
-            $browse.Enabled = $true; $combo.Enabled = $true; $pasteBox.Enabled = $true; $pasteUse.Enabled = $true; $resetBox.Enabled = $true
+            foreach ($b in @($browse, $combo, $pasteBox, $pasteUse, $resetBox, $packBox, $packFile, $packFolder, $packList)) { $b.Enabled = $true }
+            $dropZone.AllowDrop = $true
             Say ''
             & $refresh
         }
@@ -1141,6 +1682,54 @@ function Show-InstallerWindow {
             return
         }
         & $addGame $dlg.SelectedPath
+    })
+    # Texture pack: dropping (on the drop area or the path box) or choosing a
+    # file / folder fills the path and asks to install at once.
+    $dragEnter = {
+        param($s, $e)
+        if (-not $state.Busy -and $e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { $e.Effect = 'Copy' }
+        else { $e.Effect = 'None' }
+    }
+    $dragDrop = {
+        param($s, $e)
+        $items = @($e.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop))
+        if ($items.Count -ne 1) {
+            [void][System.Windows.Forms.MessageBox]::Show($form, 'Drop one item: the pack''s .zip / .7z, or its folder.', 'Psychonauts VR')
+            return
+        }
+        $packBox.Text = [string]$items[0]
+        # Let the drag finish in Explorer before the question appears.
+        $form.BeginInvoke([Action]{ & $run 'texture' }) | Out-Null
+    }
+    foreach ($ctl in @($dropZone, $packBox)) { $ctl.Add_DragEnter($dragEnter); $ctl.Add_DragDrop($dragDrop) }
+    $packFile.Add_Click({
+        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+        $dlg.Title = 'Choose the texture pack''s download'
+        $dlg.Filter = 'Texture pack archives (*.zip;*.7z;*.rar)|*.zip;*.7z;*.rar|All files (*.*)|*.*'
+        if ($dlg.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $packBox.Text = $dlg.FileName
+        & $run 'texture'
+    })
+    $packFolder.Add_Click({
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = 'Choose the extracted texture pack folder (for Shibanauts HD Mod: the folder that holds "textures")'
+        if ($dlg.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $packBox.Text = $dlg.SelectedPath
+        & $run 'texture'
+    })
+    $packBtn.Add_Click({ & $run 'texture' })
+    $packBox.Add_KeyDown({
+        param($s, $e)
+        if ($e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; & $run 'texture' }
+    })
+    $packLink.Add_LinkClicked({ Start-Process $PackUrl })
+    # ItemCheck comes before the box changes: the switch runs once it has,
+    # and the refresh afterwards shows what the file really says.
+    $packList.Add_ItemCheck({
+        param($s, $e)
+        if ($state.Filling -or $state.Busy) { return }
+        $state.PackSwitch = [string]$packList.Items[$e.Index] + $(if ($e.NewValue -eq 'Checked') { ',1' } else { ',0' })
+        $form.BeginInvoke([Action]{ & $run 'packswitch' }) | Out-Null
     })
     $combo.Add_SelectedIndexChanged({ & $refresh })
     $unpackBox.Add_CheckedChanged({ if (-not $state.Busy) { & $refresh } })
@@ -1173,7 +1762,7 @@ function Show-InstallerWindow {
         if ($Uninstall) { $form.AcceptButton = $uninstallBtn; $uninstallBtn.Focus() }
         else { $form.AcceptButton = $installBtn; $installBtn.Focus() }
         if ($AutoRun) {
-            $action = if ($Uninstall) { 'uninstall' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
+            $action = if ($Uninstall) { 'uninstall' } elseif ($TexturePack) { 'texture' } elseif ($PackSwitch) { 'packswitch' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
             & $run $action
         }
     })

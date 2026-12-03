@@ -1,5 +1,6 @@
 #include "proxy_d3d9.h"
 #include "msaa_cap.h"
+#include "vsync.h"
 #include "proxy_device.h"
 #include "window.h"
 #include "game_psy.h"
@@ -98,7 +99,7 @@ namespace psyvr
                     pp->BackBufferWidth, pp->BackBufferHeight,
                     pp->Windowed ? "windowed" : "fullscreen", (int)pp->MultiSampleType,
                     pp->PresentationInterval);
-            log("graphics: msaa cap %d, vsync %d (-1 = game), frame cap %d (0 = unlocked)",
+            log("graphics: msaa cap %d, vsync %d (-1 = auto: off in VR, the game's own when flat), frame cap %d (0 = unlocked)",
                 c.msaa, c.vsync, c.max_frame_rate);
             log("view: cull fov %.0f deg, "
                 "world scale %g, recenter key vk 0x%02X",
@@ -186,13 +187,9 @@ namespace psyvr
             D3DPRESENT_PARAMETERS* pp = pPresentationParameters;
             log_present_parameters("game asked", pp);
 
-            if (config().vsync >= 0)
-            {
-                pp->PresentationInterval = config().vsync ? D3DPRESENT_INTERVAL_ONE
-                                                          : D3DPRESENT_INTERVAL_IMMEDIATE;
-                log("  present interval forced to %s by [graphics] vsync",
-                    config().vsync ? "ONE" : "IMMEDIATE");
-            }
+            if (const char* forced = vsync_apply(pp, vr_ready()))
+                log("  present interval forced to %s by [graphics] vsync = %d%s", forced, config().vsync,
+                    config().vsync < 0 ? " (auto: off in VR)" : "");
 
             if (msaa_clamp(&pp->MultiSampleType, &pp->MultiSampleQuality))
                 log("  multisample capped by [graphics] msaa = %d: type %d, quality %lu",

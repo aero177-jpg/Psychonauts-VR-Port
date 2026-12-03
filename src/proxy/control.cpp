@@ -141,7 +141,7 @@ namespace psyvr
             if (verb == "ping" || verb == "trace" || verb == "shot" || verb == "drawlog" || verb == "set" ||
                 verb == "overlay" || verb == "head" || verb == "hand" || verb == "pointer")
                 return KindFrame;
-            if (verb == "status" || verb == "peek" || verb == "melee" || verb == "levitate" || verb == "lua")
+            if (verb == "status" || verb == "peek" || verb == "poke" || verb == "melee" || verb == "levitate" || verb == "lua")
                 return KindGame;
             return KindNone;
         }
@@ -519,6 +519,8 @@ namespace psyvr
             }
             else if (verb == "peek" && t.size() == 3)
                 *reply = game_peek(t[1].c_str(), (unsigned)strtoul(t[2].c_str(), nullptr, 10));
+            else if (verb == "poke" && t.size() == 3)
+                *reply = game_poke(t[1].c_str(), t[2].c_str());
             else if (verb == "melee")
                 *reply = game_melee_command(t.size() == 2 ? t[1].c_str() : nullptr);
             else if (verb == "levitate")

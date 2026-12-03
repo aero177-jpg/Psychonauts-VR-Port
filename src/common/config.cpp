@@ -235,6 +235,9 @@ namespace psyvr
         c.world_scale = read_float(L"vr", L"world_scale", c.world_scale);
         c.cull_fov_degrees = read_float(L"vr", L"cull_fov_degrees", c.cull_fov_degrees);
         c.detail_culling = read_bool(L"vr", L"detail_culling", c.detail_culling);
+        c.lod_distance = read_float(L"vr", L"lod_distance", c.lod_distance);
+        c.prop_distance = read_float(L"vr", L"prop_distance", c.prop_distance);
+        c.full_detail = read_bool(L"vr", L"full_detail", c.full_detail);
         c.loading_screens = read_int(L"vr", L"loading_screens", c.loading_screens);
         limit_int("[vr] loading_screens", c.loading_screens, 0, 2);
         c.horizon_lock = read_choice(L"vr", L"horizon_lock", kHorizonLockNames, 3,
@@ -244,6 +247,7 @@ namespace psyvr
         read_string(L"vr", L"horizon_lock_gravity_levels", c.horizon_lock_gravity_levels,
                     _countof(c.horizon_lock_gravity_levels));
         c.sky_lock = read_bool(L"vr", L"sky_lock", c.sky_lock);
+        c.clairvoyance_raz_scale = read_float(L"vr", L"clairvoyance_raz_scale", c.clairvoyance_raz_scale);
         // [theatre] mode. Before it, enabled = 1 was the theatre all the time
         // (now 2); enabled = 0 predates the cutscene theatre, so it keeps the
         // default. The key is written with the result.
@@ -276,6 +280,7 @@ namespace psyvr
         c.body_eye_height = read_float(L"body", L"eye_height", c.body_eye_height);
         c.body_raz_height = read_bool(L"body", L"raz_height", c.body_raz_height);
         c.body_raise_head = read_bool(L"body", L"raise_head", c.body_raise_head);
+        c.body_hide_eye_glow = read_bool(L"body", L"hide_eye_glow", c.body_hide_eye_glow);
         c.body_eye_forward = read_float(L"body", L"eye_forward", c.body_eye_forward);
         c.body_turn_deadzone = read_float(L"body", L"turn_deadzone", c.body_turn_deadzone);
         c.body_turn_seconds = read_float(L"body", L"turn_seconds", c.body_turn_seconds);
@@ -300,6 +305,9 @@ namespace psyvr
         c.fire_outstretch = read_bool(L"body", L"fire_outstretch", c.fire_outstretch);
         c.shield_spread = read_bool(L"body", L"shield_spread", c.shield_spread);
         c.blast_with_head = read_bool(L"body", L"blast_with_head", c.blast_with_head);
+        c.target_with_head = read_bool(L"body", L"target_with_head", c.target_with_head);
+        c.target_cone = read_float(L"body", L"target_cone", c.target_cone);
+        c.lock_follows_gaze = read_bool(L"body", L"lock_follows_gaze", c.lock_follows_gaze);
         c.show_hands = read_int(L"body", L"show_hands", c.show_hands);
         c.ghost_hands_opacity = read_float(L"body", L"ghost_hands_opacity", c.ghost_hands_opacity);
         c.show_hands_scale = read_float(L"body", L"show_hands_scale", c.show_hands_scale);
@@ -357,12 +365,14 @@ namespace psyvr
         m.rumble = read_float(L"controls", L"rumble", m.rumble);
         m.god_toggle_hold = read_float(L"controls", L"god_toggle_hold", m.god_toggle_hold);
         m.first_person_in_cycle = read_bool(L"controls", L"first_person_in_cycle", m.first_person_in_cycle);
+        m.sticks_menu = read_bool(L"controls", L"sticks_menu", m.sticks_menu);
         m.first_person_body = read_bool(L"controls", L"first_person_body", m.first_person_body);
         m.view_transition_seconds = read_float(L"controls", L"view_transition_seconds", m.view_transition_seconds);
 
         c.debug_hang_exit = read_float(L"debug", L"hang_exit_seconds", c.debug_hang_exit);
         c.debug_skip_fullscreen = read_bool(L"debug", L"skip_fullscreen_passes", c.debug_skip_fullscreen);
         c.debug_hot_reload = read_bool(L"debug", L"hot_reload", c.debug_hot_reload);
+        c.debug_show_targets = read_bool(L"debug", L"show_targets", c.debug_show_targets);
         c.debug_control_pipe = read_bool(L"debug", L"control_pipe", c.debug_control_pipe);
         c.debug_astralathe_console = read_bool(L"debug", L"show_astralathe_console", c.debug_astralathe_console);
         c.debug_autosave = read_bool(L"debug", L"autosave", c.debug_autosave);
@@ -378,6 +388,8 @@ namespace psyvr
             limit_int("[graphics] video_memory_mb", c.video_memory_mb, 256, 4096);
         limit_float("[vr] resolution_scale", c.resolution_scale, 0.1f, 3.0f, 1.0f);
         limit_float("[vr] world_scale", c.world_scale, 1.0f, 100000.0f, 100.0f);
+        limit_float("[body] target_cone", c.target_cone, 0.0f, 45.0f, 15.0f);
+        limit_float("[vr] clairvoyance_raz_scale", c.clairvoyance_raz_scale, 0.1f, 1.0f, 0.5f);
         limit_int("[theatre] mode", c.theatre_mode, 0, 2);
         limit_int("[theatre] style", c.theatre_style, 0, 1);
         limit_float("[theatre] depth", c.theatre_depth, 0.0f, 3.0f, 1.0f);
@@ -403,7 +415,7 @@ namespace psyvr
         limit_float("[body] thumb_up", c.body_thumb_up, 0.0f, 1.0f, 0.5f);
         limit_float("[body] push_speed", c.push_speed, 0.3f, 6.0f, 3.5f);
         limit_float("[body] melee_strike_ms", c.melee_strike_ms, 0.0f, 300.0f, 80.0f);
-        limit_float("[body] swat_speed", c.swat_speed, 0.3f, 6.0f, 2.4f);
+        limit_float("[body] swat_speed", c.swat_speed, 0.3f, 6.0f, 4.2f);
         limit_float("[body] swat_cone", c.swat_cone, 5.0f, 90.0f, 50.0f);
         limit_float("[body] swat_palm_cone", c.swat_palm_cone, 10.0f, 180.0f, 60.0f);
         limit_float("[body] tap_distance", c.tap_distance, 0.08f, 0.30f, 0.20f);
@@ -423,6 +435,10 @@ namespace psyvr
         // 0 means "leave the game's own"; otherwise a real field of view.
         if (c.cull_fov_degrees != 0.0f)
             limit_float("[vr] cull_fov_degrees", c.cull_fov_degrees, 10.0f, 179.0f, 99.0f);
+        if (c.lod_distance != 0.0f)
+            limit_float("[vr] lod_distance", c.lod_distance, 1.0f, 50.0f, 0.0f);
+        if (c.prop_distance != 0.0f)
+            limit_float("[vr] prop_distance", c.prop_distance, 1.0f, 20.0f, 0.0f);
         limit_float("[hud] distance", c.hud_distance, 0.1f, 100.0f, 1.23f);
         limit_float("[hud] width_degrees", c.hud_width_degrees, 2.0f, 179.0f, 81.0f);
         limit_float("[hud] lock_reticle_height", c.hud_lock_reticle_height, -2.0f, 5.0f, 0.6f);
@@ -553,7 +569,8 @@ namespace psyvr
             { L"eye_height",    { L"150", L"176" } },
             { L"hand_scale",    { L"1",   L"1.28" } },
             { L"follow_lean",   { L"0",   L"0" } },
-            { L"arms",          { L"0",   L"1" } },
+            { L"arms",          { L"2",   L"1" } },
+            { L"raz_height",    { L"1",   L"1" } },
         };
         const wchar_t* const kBodyPresetSection[2] = { L"body_full", L"body_hands" };
 
@@ -604,6 +621,38 @@ namespace psyvr
     }
 
 
+    GraphicsPreset config_graphics_preset(const Config& c)
+    {
+        if (c.lod_distance == 0.0f && c.prop_distance == 0.0f && c.full_detail &&
+            !c.detail_culling && !c.fast_fades && !c.debug_skip_fullscreen)
+            return GraphicsQuality;
+        if (c.lod_distance == 1.0f && c.prop_distance == 1.0f && !c.full_detail &&
+            c.detail_culling && c.fast_fades && c.debug_skip_fullscreen)
+            return GraphicsPerformance;
+        return GraphicsCustom;
+    }
+
+    void config_select_graphics_preset(GraphicsPreset preset)
+    {
+        if (preset != GraphicsQuality && preset != GraphicsPerformance)
+            return;
+        static const struct
+        {
+            const wchar_t* section;
+            const wchar_t* key;
+            const wchar_t* value[2];    // quality, performance
+        } kKeys[] = {
+            { L"vr", L"lod_distance", { L"0", L"1" } },
+            { L"vr", L"prop_distance", { L"0", L"1" } },
+            { L"vr", L"full_detail", { L"1", L"0" } },
+            { L"vr", L"detail_culling", { L"0", L"1" } },
+            { L"graphics", L"fast_fades", { L"0", L"1" } },
+            { L"debug", L"skip_fullscreen_passes", { L"0", L"1" } },
+        };
+        for (const auto& k : kKeys)
+            config_save_setting(k.section, k.key, k.value[preset]);
+    }
+
     bool config_take_reload_request()
     {
         const bool r = g_reload_requested;
@@ -639,6 +688,7 @@ namespace psyvr
         LIVE_INT(recenter_vk)
         LIVE_INT(horizon_lock)
         LIVE_INT(sky_lock)
+        LIVE_FLOAT(clairvoyance_raz_scale)
         LIVE_INT(theatre_mode)
         LIVE_INT(theatre_style)
         LIVE_FLOAT(theatre_depth)
@@ -659,6 +709,7 @@ namespace psyvr
         LIVE_FLOAT(body_eye_height)
         LIVE_INT(body_raz_height)
         LIVE_INT(body_raise_head)
+        LIVE_INT(body_hide_eye_glow)
         LIVE_FLOAT(body_eye_forward)
         LIVE_FLOAT(body_turn_deadzone)
         LIVE_FLOAT(body_turn_seconds)
@@ -683,6 +734,9 @@ namespace psyvr
         LIVE_INT(fire_outstretch)
         LIVE_INT(shield_spread)
         LIVE_INT(blast_with_head)
+        LIVE_INT(target_with_head)
+        LIVE_FLOAT(target_cone)
+        LIVE_INT(lock_follows_gaze)
         LIVE_INT(show_hands)
         LIVE_FLOAT(show_hands_scale)
         LIVE_FLOAT(ghost_hands_opacity)
@@ -723,6 +777,9 @@ namespace psyvr
         LIVE_FLOAT(world_scale)
         LIVE_FLOAT(cull_fov_degrees)
         LIVE_INT(detail_culling)
+        LIVE_FLOAT(lod_distance)
+        LIVE_FLOAT(prop_distance)
+        LIVE_INT(full_detail)
         LIVE_INT(hud_enabled)
         LIVE_FLOAT(hud_distance)
         LIVE_FLOAT(hud_width_degrees)
@@ -750,6 +807,7 @@ namespace psyvr
         LIVE_INT(pointer_hand)
         LIVE_INT(game_brightness)
         LIVE_INT(debug_hot_reload)
+        LIVE_INT(debug_show_targets)
         LIVE_INT(controls.enabled)
         LIVE_INT(controls.a)
         LIVE_INT(controls.b)
@@ -765,6 +823,7 @@ namespace psyvr
         LIVE_FLOAT(controls.rumble)
         LIVE_FLOAT(controls.god_toggle_hold)
         LIVE_INT(controls.first_person_in_cycle)
+        LIVE_INT(controls.sticks_menu)
         LIVE_INT(controls.first_person_body)
         LIVE_FLOAT(controls.view_transition_seconds)
         LIVE_INT(first_person_stays)

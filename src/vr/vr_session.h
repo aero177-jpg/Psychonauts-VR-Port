@@ -69,6 +69,12 @@ namespace psyvr
     // tracked.
     bool vr_hand_in_room_metres(int hand, Mat4* out);
 
+    // The display time (seconds, the runtime's clock) the head and
+    // controller poses above are predicted for; 0 before the first frame.
+    // Speeds from poses divide by its step, not by the game frame's time:
+    // the two differ where frames are uneven (SteamVR over Steam Link).
+    double vr_pose_time();
+
     // The controller's aim pose in room metres (where it points: +z of the
     // result is the ray, its origin the last row), for the menu pointer. The
     // grip pose when the runtime gives no aim pose. False while untracked.

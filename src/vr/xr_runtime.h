@@ -92,6 +92,11 @@ namespace psyvr
         // head pose the offset can be worked out the reliable way.
         Mat34 eye_in_local[2];
         bool eye_in_local_valid;
+        // The display time the poses are predicted for (seconds, the
+        // runtime's clock): the time step between two frames' poses. Game
+        // frames do not come at even steps on every runtime (SteamVR over
+        // Steam Link: 10 / 20 ms), so speeds measured from poses use this.
+        double display_time_s;
     };
 
     // Polls events, then xrWaitFrame + xrBeginFrame and the poses predicted

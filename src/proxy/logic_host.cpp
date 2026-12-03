@@ -112,6 +112,7 @@ namespace psyvr
             h.theatre_eyes = game_theatre_eyes;
             h.loading_screen = game_loading_screen;
             h.sky_correction = game_sky_correction;
+            h.clairvoyance_active = game_clairvoyance_active;
             return &h;
         }
 

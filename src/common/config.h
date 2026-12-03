@@ -54,6 +54,12 @@ namespace psyvr
         // [controls] first_person_in_cycle (live): the first-person look is
         // one of the views the hold switches through.
         bool first_person_in_cycle = true;
+        // [controls] sticks_menu (live): both stick clicks together are a
+        // second pause button: a quick press pauses the game, held
+        // [overlay] vr_open_hold it opens the settings overlay, as the menu
+        // button does. For runtimes that keep the menu button (SteamVR over
+        // Steam Link). Off: both stick clicks recentre the view instead.
+        bool sticks_menu = true;
         // [controls] first_person_body (live): first person in the switch is
         // in Raz's body (his head hidden, the eyes in it, the game's chase
         // camera underneath) instead of the game's own first-person look,
@@ -109,8 +115,9 @@ namespace psyvr
         // ramp (SetGammaRamp), which only ever reached the desktop window;
         // the mod applies it to the eye images instead (brightness.cpp).
         bool game_brightness = true;
-        // Present interval: -1 = whatever the game asks for (its own vsync
-        // setting), 0 = off (immediate), 1 = on.
+        // Present interval: -1 = auto: off while VR runs (the headset paces
+        // the frames), the game's own vsync setting when it runs flat;
+        // 0 = always off (immediate), 1 = always on (src/proxy/vsync.h).
         int vsync = -1;
         // Video memory DXVK reports to the game, in MB (0 = DXVK's own 4096).
         // The game sizes its texture cache from it, and DXVK keeps a
@@ -136,6 +143,23 @@ namespace psyvr
         // [vr] detail_culling (live): the game's DetailCulling flag (game +
         // 0xA7), held every frame in VR. Off = far small things never fade out.
         bool detail_culling = false;
+        // [vr] lod_distance (live): the distances at which meshes switch to
+        // their simpler versions (the game's own: 10 to 20 m for many props
+        // and characters), times this. 1 = the game's own; 0 = always the
+        // full mesh. Patched into the LOD picker (FUN_00437A70).
+        float lod_distance = 0.0f;
+        // [vr] prop_distance (live): the radius round the game camera within
+        // which a level's streamed props (plants, lanterns, crates; 52 m on
+        // the lake shore) are loaded, times this; they fade out over its last
+        // 15 % and are unloaded past it. 1 = the game's own; 0 = never
+        // unloaded. Applied round the streaming update (FUN_004273D0).
+        float prop_distance = 0.0f;
+        // [vr] full_detail (live): holds the game camera's detail
+        // switch off (camera + 0x15C, which cutscene cameras have off): every
+        // object's detail level stays 1 (close-up textures and lighting), far
+        // critters keep animating (the 2400-unit gate) and the per-object
+        // distance / size fade is skipped (not the prop streaming fade).
+        bool full_detail = true;
         // [vr] loading_screens (live): the game's loading screens are drawn
         // and presented by a loader thread (docs/findings.md, "Present moves
         // between threads"). 0 = the headset keeps its last frame meanwhile;
@@ -166,6 +190,11 @@ namespace psyvr
         // turns left / right, not with the camera's pitch, roll or gravity
         // (game_psy.cpp, sky_frame).
         bool sky_lock = true;
+        // [vr] clairvoyance_raz_scale (live): the size of the flat picture of
+        // Raz seen through another character's eyes, scaled about its bottom
+        // edge so he still stands on the ground (stereo.cpp,
+        // clairvoyance_card). 1 = the game's own size (0.1 .. 1).
+        float clairvoyance_raz_scale = 0.5f;
         // [theatre] (live): the game as in the flat game, on a screen in a dark
         // room, in stereo (psy_theatre.h). mode: 0 = off, 1 = cutscenes,
         // 2 = always (horizon lock and god mode then show the game's own camera).
@@ -222,14 +251,16 @@ namespace psyvr
         // only the drawing moves, not Raz.
         float body_scale = 2.01f;
         float body_eye_height = 176.0f;
-        // Your eyes in Raz's own head (107 up) instead of eye_height, with
-        // the world scale and hand size lowered by 107 / eye_height so you
-        // feel the same height: what sits at his head (psi blast, eye glow, the levitation
-        // ball) is where you are.
-        bool body_raz_height = false;
+        // Your eyes in Raz's own head (kRazEyeHeight up) instead of
+        // eye_height, with the world scale and hand size lowered by
+        // kRazEyeHeight / eye_height so you feel the same height: what sits at
+        // his head (psi blast, eye glow, the levitation ball) is where you are.
+        bool body_raz_height = true;
         // Hands only at eye_height: Raz's hidden head raised to your eyes,
         // so the psi blast starts there (its bone positions only).
         bool body_raise_head = true;
+        // The invisibility eye glow hidden while the eyes are in Raz's head.
+        bool body_hide_eye_glow = true;
         float body_eye_forward = 16.0f;
         float body_turn_deadzone = 10.0f;   // degrees
         float body_turn_seconds = 0.15f;
@@ -239,8 +270,8 @@ namespace psyvr
         // the deadzone he faces where you look. Off = only the drawing turns.
         bool body_turn_raz = true;
         // His arms: 0 animated, 1 hands only (each hand at its controller,
-        // the arms folded away), 2 the whole arm by IK (experimental:
-        // body_ik.cpp). The [body] defaults are the Hands only preset's.
+        // the arms folded away), 2 the whole arm by IK (body_ik.cpp; the Full
+        // body preset's). The [body] defaults are the Hands only preset's.
         int body_arms = 1;
         float body_hand_scale = 1.28f;      // the hands' size, about the wrist (0.4 .. 2)
         bool body_finger_curl = true;       // fingers curl: index with the trigger, the rest with the grip
@@ -274,6 +305,17 @@ namespace psyvr
         // with a seat: first person in his body, god mode, and under horizon
         // lock, the classic view too), not along Raz's last walking direction.
         bool blast_with_head = true;
+        // In first person in his body, the game's target picks (lock-on, the
+        // blue glow of who you would talk to) weigh where the head looks,
+        // not Raz's body facing (game_psy.cpp, pick_target_detour).
+        bool target_with_head = true;
+        // Degrees from the view's centre: candidates outside are dropped and
+        // those inside count for less the further out they are, when any is
+        // inside (0 = no cone: only the head's direction).
+        float target_cone = 15.0f;
+        // A held lock-on moves to the target looked at (needs target_with_head;
+        // game_psy.cpp, lock_follow_frame).
+        bool lock_follows_gaze = true;
         bool levitate_push = true;          // both hands pushed down on the ground: Levitation, mounted or not; again: off (a toggle)
         float push_speed = 3.5f;
         bool melee_force_step = true;       // each gesture plays its own combo step (Lua hook, needs Astralathe)
@@ -281,7 +323,7 @@ namespace psyvr
         // wind-up plays faster (Lua hook, needs Astralathe). 0 = the game's
         // own timing (the strike 150-280 ms after the gesture).
         float melee_strike_ms = 80.0f;
-        float swat_speed = 2.4f;
+        float swat_speed = 4.2f;
         float swat_cone = 50.0f;
         float swat_palm_cone = 60.0f;       // a swat counts with the palm within this many degrees of inward (180 = any)
         float swat_cooldown = 0.5f;
@@ -381,6 +423,9 @@ namespace psyvr
         // psyvr_logic.dll is swapped for a rebuilt one while the game runs
         // (logic_host.h). Read by the shim every 30 frames.
         bool debug_hot_reload = false;
+        // [debug] show_targets (live): markers over the view for the head's
+        // target picks (hud.cpp, hud_target_debug).
+        bool debug_show_targets = false;
         // A named pipe ("psyvr" in the pipe namespace) takes test commands while
         // the game runs (control.h). Start-up only.
         bool debug_control_pipe = false;
@@ -393,6 +438,9 @@ namespace psyvr
         bool debug_autosave = true;
     };
 
+    // Raz's eyes above his feet, in game units ([body] raz_height).
+    const float kRazEyeHeight = 107.0f;
+
     const Config& config();
 
     // psyvr.ini as last read, including the settings that wait for a restart
@@ -400,8 +448,8 @@ namespace psyvr
     const Config& config_saved();
 
     // The two first-person setups the overlay offers as buttons. A preset is
-    // six [body] keys (world_scale, turn_deadzone, eye_height, hand_scale,
-    // follow_lean, arms); which one is in use follows from [body] arms
+    // seven [body] keys (world_scale, turn_deadzone, eye_height, hand_scale,
+    // follow_lean, arms, raz_height); which one is in use follows from [body] arms
     // (1 = hands only). Each keeps the player's changes: the keys of the one
     // being left go to [body_full] / [body_hands] and come back with it.
     enum BodyPreset { BodyPresetFull = 0, BodyPresetHands = 1 };
@@ -411,6 +459,18 @@ namespace psyvr
     void config_select_body_preset(BodyPreset preset);
     // The preset in use back to the mod's values.
     void config_reset_body_preset();
+
+    // The overlay's Quality / Performance buttons: six keys ([vr]
+    // lod_distance, prop_distance, full_detail, detail_culling, [graphics]
+    // fast_fades, [debug] skip_fullscreen_passes). Quality, the default,
+    // shows everything; Performance is the game's own distances, its detail
+    // culling, fast fades and no full-screen passes. Nothing else records the
+    // choice: any other mix of the six is Custom. Resolution scale and MSAA
+    // are not part of it.
+    enum GraphicsPreset { GraphicsQuality = 0, GraphicsPerformance = 1, GraphicsCustom = 2 };
+    GraphicsPreset config_graphics_preset(const Config& c);
+    // Writes the six keys (Custom writes nothing) and asks for a live reload.
+    void config_select_graphics_preset(GraphicsPreset preset);
 
     // Reads psyvr.ini, writing any missing keys back with their defaults so
     // the file documents itself.

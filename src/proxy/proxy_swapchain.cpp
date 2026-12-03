@@ -105,6 +105,8 @@ namespace psyvr
                 hud_composite(real, back);
                 // [hud] power_slots: on the back of a hand.
                 hud_power_composite(real, back);
+                // [debug] show_targets: the head's target picks.
+                hud_target_debug(real, back);
                 // The game's Brightness (a gamma ramp the eyes never get from
                 // DXVK), over the world, the theatre and the HUD alike.
                 brightness_apply(real, back);

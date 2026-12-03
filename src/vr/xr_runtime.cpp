@@ -885,6 +885,7 @@ namespace psyvr
             return true;
 
         const XrTime time = g_frame.predictedDisplayTime;
+        out->display_time_s = (double)time * 1e-9;
         // Poses from here on are in the moved LOCAL space.
         if (g_local_change_pending && time >= g_local_change_time)
         {

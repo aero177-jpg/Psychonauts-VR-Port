@@ -131,6 +131,8 @@ namespace psyvr
         void tk_aim_frame();    // telekinesis aimed by hand: ends the aim when the claw lets go
         void tk_install();      // telekinesis aimed by hand: the aim stick hook, at the end
         void blast_install();   // a psi blast with no target aimed by the head, at the end
+        void target_install();  // targets picked by where the head looks in first person, at the end
+        void lock_follow_frame();   // a held lock-on moves to the target looked at, first person
 
         // First person in Raz's body ([controls] first_person_body): chosen in
         // the view switch (game thread, game_frame); while it is chosen the
@@ -139,6 +141,36 @@ namespace psyvr
         // the last chase update showed it, so his head is hidden.
         bool g_body_view = false;
         volatile LONG g_body_drawn = 0;
+
+        // A melee gesture's aim (docs/findings.md 2026-12-03, "The ghost
+        // arm's drift"): for kMeleeAimMs after a swat or push in first person,
+        // target picks use the swing's direction (world, level) instead of
+        // the gaze, and Raz is held facing the chosen target or that way, so
+        // the ghost arm (which copies his position and orientation every
+        // frame of its swing, and pitches and stretches to his target) goes
+        // where the hands went. Game thread.
+        struct MeleeAim
+        {
+            bool have = false;
+            unsigned n = 0;
+            ULONGLONG until = 0;
+            float dir[3] = {};
+        };
+        MeleeAim g_melee_aim;
+        const ULONGLONG kMeleeAimMs = 700;
+        bool melee_aim_active()
+        {
+            return g_melee_aim.have && GetTickCount64() < g_melee_aim.until;
+        }
+        // At a gesture's trigger (start) and at each new peak of its speed:
+        // the swing's direction from the head to the hand (room metres).
+        void melee_aim_set(const Mat4& head, const float* hand, unsigned n, bool start);
+        void melee_aim_hold_frame();    // Raz held facing the swing's way, from body_pose_frame
+        // The body view with [body] turn_raz: the ground movement sees lock-on
+        // held, with no target, so Raz strafes (fp_strafe_install, at the end).
+        // g_fp_strafe_hits counts the frames that took that no-target turn.
+        volatile unsigned char g_fp_strafe = 0;
+        volatile LONG g_fp_strafe_hits = 0;
 
         // [camera] first_person_stays. The chase update (FUN_004DB540) clears
         // the first-person request (camera + 0x964 bit 1) whenever anything
@@ -234,6 +266,45 @@ namespace psyvr
         {
             return false;
         }
+    }
+
+    // The game's settings menu (Apply) writes the chosen resolution into the
+    // same renderer fields and Resets the device; its targets and 2D layout
+    // are then built from those fields. The VR size is no display mode, so
+    // the menu's list falls back to its first (320x200 seen, 2026-12-02) and
+    // everything was drawn stretched from a tiny target until a restart.
+    // Called from Reset in VR: the fields back to the back buffer's size.
+    void game_keep_renderer_size(unsigned width, unsigned height)
+    {
+        unsigned old_w = 0, old_h = 0;
+        bool set = false;
+        __try
+        {
+            const uintptr_t r = *reinterpret_cast<const uintptr_t*>(0x7914A8);
+            if (!r)
+                return;
+            unsigned* w = reinterpret_cast<unsigned*>(r + 0x2C4);
+            unsigned* h = reinterpret_cast<unsigned*>(r + 0x2C8);
+            old_w = *w;
+            old_h = *h;
+            // A screen size, or not the field this build has there.
+            if (old_w == 0 || old_h == 0 || old_w > 16384 || old_h > 16384)
+                return;
+            if (old_w != width || old_h != height)
+            {
+                *w = width;
+                *h = height;
+                set = true;
+            }
+            *reinterpret_cast<unsigned char*>(r + 0x2D0) = 0;     // windowed
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return;
+        }
+        if (set)
+            log("display: the game reset its device for %ux%u (its settings menu); its renderer kept at %ux%u",
+                old_w, old_h, width, height);
     }
 
     void game_sync_display_settings(unsigned width, unsigned height)
@@ -517,6 +588,7 @@ namespace psyvr
             "\tlocal onPostBeginLevel_original = Ob.onPostBeginLevel\r\n"
             "\tfunction Ob:onPostBeginLevel()\r\n"
             "\t\t%%onPostBeginLevel_original(self)\r\n"
+            "\t\tPSYVR_EYE_FX(self)\r\n"
             "\t\tif PSYVR_ENABLED == 1 then\r\n"
             "\t\t\tif PSYVR_CAMERA_SHAKE == 0 then\r\n"
             "\t\t\t\tSetCameraShakeEnable(0)\r\n"
@@ -595,9 +667,59 @@ namespace psyvr
             // The Lua field of view is twice the vertical angle in degrees
             // (104 = the 52 deg measured from the projection).
             c.cull_fov_degrees > 0.0f ? (int)(c.cull_fov_degrees * 2.0f + 0.5f) : 0);
+        // The invisibility eye glow (docs/findings.md 2026-12-02): Raz's
+        // rInvisibilityFX, an effect at his eyes that Dart's own
+        // onFirstPersonCamera hides in the game's first-person look. In the
+        // mod's first person in his body (game_frame: eye_fx_frame) it sits
+        // in the player's face, so PSYVR_HIDE_EYES = 1 keeps it hidden: its
+        // run and show are wrapped on the effect object, and a change hides
+        // or shows it at once. Wrapped at onPostBeginLevel and on each change.
+        static const char kEyeFx[] =
+            "\r\n"
+            "function PSYVR_EYE_FX(dart, on)\r\n"
+            "\tif on then\r\n"
+            "\t\tPSYVR_HIDE_EYES = on\r\n"
+            "\tend\r\n"
+            "\tdart = dart or Global.player\r\n"
+            "\tif type(dart) ~= \"table\" then\r\n"
+            "\t\treturn\r\n"
+            "\tend\r\n"
+            "\tlocal fx = dart.rInvisibilityFX\r\n"
+            "\tif type(fx) ~= \"table\" then\r\n"
+            "\t\treturn\r\n"
+            "\tend\r\n"
+            "\tif not rawget(fx, \"psyvr_wrapped\") then\r\n"
+            "\t\trawset(fx, \"psyvr_wrapped\", 1)\r\n"
+            "\t\tlocal run = fx.run\r\n"
+            "\t\tlocal show = fx.show\r\n"
+            "\t\tif run then\r\n"
+            "\t\t\trawset(fx, \"run\", function(self, a, b, c, d)\r\n"
+            "\t\t\t\tlocal r = %run(self, a, b, c, d)\r\n"
+            "\t\t\t\tif PSYVR_HIDE_EYES == 1 then\r\n"
+            "\t\t\t\t\tself:hide()\r\n"
+            "\t\t\t\tend\r\n"
+            "\t\t\t\treturn r\r\n"
+            "\t\t\tend)\r\n"
+            "\t\tend\r\n"
+            "\t\tif show then\r\n"
+            "\t\t\trawset(fx, \"show\", function(self, a, b, c, d)\r\n"
+            "\t\t\t\tif PSYVR_HIDE_EYES == 1 then\r\n"
+            "\t\t\t\t\treturn self:hide()\r\n"
+            "\t\t\t\tend\r\n"
+            "\t\t\t\treturn %show(self, a, b, c, d)\r\n"
+            "\t\t\tend)\r\n"
+            "\t\tend\r\n"
+            "\tend\r\n"
+            "\tif on == 1 then\r\n"
+            "\t\tfx:hide()\r\n"
+            "\telseif on == 0 and not dart.bFirstPersonMode then\r\n"
+            "\t\tfx:show()\r\n"
+            "\tend\r\n"
+            "end\r\n";
         if (FILE* f = _wfsopen(path, L"wbN", _SH_DENYWR))
         {
             fputs(text, f);
+            fputs(kEyeFx, f);
             fclose(f);
             g_lua_hook_written = true;
             log("camera: PsyVR mod hook written (shake %s, cull fov %.0f deg%s)",
@@ -623,7 +745,12 @@ namespace psyvr
             "\tlocal n = name\r\n"
             "\tOb[name] = function(self, a, b, c, d, e, g)\r\n"
             "\t\tif PSYVR_MELEE_LOG then\r\n"
-            "\t\t\tPSYVR_MELEE_LOG(\"arm \" .. %n .. \" \" .. tostring(a), self)\r\n"
+            // The arm's target (it pitches and stretches to it): its name.
+            "\t\t\tlocal tn = \" target none\"\r\n"
+            "\t\t\tif type(self.target) == \"table\" then\r\n"
+            "\t\t\t\ttn = \" target \" .. tostring(self.target.Name)\r\n"
+            "\t\t\tend\r\n"
+            "\t\t\tPSYVR_MELEE_LOG(\"arm \" .. %n .. \" \" .. tostring(a) .. tn, self)\r\n"
             "\t\tend\r\n"
             "\t\tlocal r = %f(self, a, b, c, d, e, g)\r\n"
             // The swoosh is the strike: a fast wind-up ends there.
@@ -690,6 +817,7 @@ namespace psyvr
         body_install();
         tk_install();
         blast_install();
+        target_install();
         lev_install();
         if (vr_ready())
         {
@@ -1223,6 +1351,19 @@ namespace psyvr
                 if (cam != last_cam || fabsf(r - written) > 0.01f)
                 {
                     // A new camera, or the game set its own distance.
+                    // While zooming, that is suspect: zooming out was seen to
+                    // jump and stutter (SteamVR over Steam Link, 2026-12-02,
+                    // not yet known on other runtimes), zooming in not. If the
+                    // game clamps or pulls in the distance we wrote, taking
+                    // its value as the new base and multiplying by the zoom
+                    // again would compound. Logged to find out.
+                    static unsigned told = 0;
+                    if (cam == last_cam && dir != 0.0f && told < 40)
+                    {
+                        ++told;
+                        log("camera: the game changed the distance while zooming: wrote %.1f, read %.1f "
+                            "(zoom x%.2f, base %.1f -> %.1f)", written, r, zoom, base, r);
+                    }
                     last_cam = cam;
                     base = r;
                 }
@@ -1315,9 +1456,18 @@ namespace psyvr
         //    what the game draws. Not while the theatre shows: it draws with
         //    the game's own projection, so the game's own value goes back;
         //  * detail culling: game + 0xA7 = [vr] detail_culling.
+        // The mesh LOD distance multiplier the patched LOD picker reads (lod_install):
+        // 1 / [vr] lod_distance in VR (0 = always the full mesh), 1 otherwise.
+        volatile float g_lod_distance_mul = 1.0f;
+        // The prop streaming radius multiplier, squared (stream_update_detour):
+        // [vr] prop_distance squared in VR (0 = never unloaded), 1 otherwise.
+        volatile float g_prop_radius_mul2 = 1.0f;
+
         void hold_settings_frame()
         {
             const Config& c = config();
+            g_lod_distance_mul = !vr_ready() ? 1.0f : c.lod_distance > 0.0f ? 1.0f / c.lod_distance : 0.0f;
+            g_prop_radius_mul2 = !vr_ready() ? 1.0f : c.prop_distance * c.prop_distance;
             if (!vr_ready())
                 return;
             __try
@@ -1331,6 +1481,31 @@ namespace psyvr
                 // flag id 0x7B + 0x2C): 1 fades out small far things by their
                 // size on screen (0x43EA73). Held, since the game sets it.
                 *reinterpret_cast<volatile unsigned char*>(game + 0xA7) = c.detail_culling ? 1 : 0;
+                // [vr] full_detail: the detail switch of the camera the
+                // entity / render-item prepare reads (**(game + 0x1CC) +
+                // 0x15C; 0 on cutscene cameras): 0 = every detail level 1, no
+                // distance / size fade, no 2400-unit animation gate. Put back
+                // to 1 only on the camera we cleared.
+                {
+                    static uintptr_t cleared = 0;
+                    const uintptr_t list = *reinterpret_cast<const uintptr_t*>(game + 0x1CC);
+                    const uintptr_t dcam = list ? *reinterpret_cast<const uintptr_t*>(list) : 0;
+                    if (dcam && c.full_detail)
+                    {
+                        volatile unsigned char* sw = reinterpret_cast<volatile unsigned char*>(dcam + 0x15C);
+                        if (*sw)
+                        {
+                            *sw = 0;
+                            cleared = dcam;
+                        }
+                    }
+                    else if (cleared)
+                    {
+                        if (dcam == cleared)
+                            *reinterpret_cast<volatile unsigned char*>(dcam + 0x15C) = 1;
+                        cleared = 0;
+                    }
+                }
                 const uintptr_t cam = *reinterpret_cast<const uintptr_t*>(game + 0x8C98);
                 if (!cam)
                     return;
@@ -2031,8 +2206,75 @@ namespace psyvr
                              "mouse movement for the menu pointer");
         }
 
+        // Mesh LOD distance ([vr] lod_distance; docs/findings.md 2026-12-02).
+        // FUN_00437A70 (thiscall: mesh instance, camera slot) picks a mesh's
+        // LOD: the distance from the camera to the instance's box (+ a debug
+        // bias, *(game + 0x8C94) + 0x14, when that pointer is set; null in
+        // play), then the first level k (1 = full) whose threshold in the
+        // mesh's table (mesh + 0x7C, count at + 0x79) is not below it; Raz's
+        // are 1000 and 2000 units. The bias block (0x437B13 .. 0x437B49) is
+        // replaced by distance *= g_lod_distance_mul (set in hold_settings_frame).
+
+        void lod_install()
+        {
+            static bool done = false;
+            if (done)
+                return;
+            done = true;
+            // mov edx,[0x78BC20]; mov eax,[edx+0x8C94]; mov [ebp-0x3C],eax;
+            // cmp dword [ebp-0x3C],0; jz 0x437B49
+            static const unsigned char kExpect[] = {
+                0x8B, 0x15, 0x20, 0xBC, 0x78, 0x00, 0x8B, 0x82, 0x94, 0x8C, 0x00, 0x00,
+                0x89, 0x45, 0xC4, 0x83, 0x7D, 0xC4, 0x00, 0x74, 0x21 };
+            const uintptr_t mul = reinterpret_cast<uintptr_t>(&g_lod_distance_mul);
+            const unsigned char write[] = {
+                0xD9, 0x45, 0xF8,                                   // fld  dword [ebp-8]
+                0xD8, 0x0D, (unsigned char)mul, (unsigned char)(mul >> 8),
+                (unsigned char)(mul >> 16), (unsigned char)(mul >> 24), // fmul dword [mul]
+                0xD9, 0x5D, 0xF8,                                   // fstp dword [ebp-8]
+                0xEB, 0x28 };                                       // jmp  0x437B49
+            patch_code(0x437B13, kExpect, sizeof(kExpect), write, sizeof(write), "mesh LOD distance");
+        }
+
+        // Prop streaming ([vr] prop_distance; docs/findings.md 2026-12-02).
+        // FUN_004273D0 (thiscall: manager *(game + 0x1DC), float dt; one
+        // caller, 0x4FD34A) streams a level's props (0x34-byte records: count
+        // at [0] >> 5, array at +8; position +8, entity +4, squared distance
+        // +0x28, state +0x30, 3 = loaded) by their distance from camera 0:
+        // loaded within sqrt(+0x44), faded out (entity + 0xF8) from 0.85 of
+        // sqrt(+0x48) to it, then unloaded; 5200 units on the lake shore.
+        // Both radii are scaled for the call and put back after it (the
+        // function only reads them).
+        typedef void(__fastcall* PFN_StreamUpdate)(char* mgr, void* edx, float dt);
+        PFN_StreamUpdate g_stream_update = nullptr;
+
+        void __fastcall stream_update_detour(char* mgr, void* edx, float dt)
+        {
+            const float k2 = g_prop_radius_mul2;
+            if (k2 == 1.0f || !mgr)
+            {
+                g_stream_update(mgr, edx, dt);
+                return;
+            }
+            float* radii = reinterpret_cast<float*>(mgr + 0x44);
+            const float load = radii[0], fade = radii[1];
+            constexpr float kNever = 1.0e12f;   // (10 km)^2
+            radii[0] = k2 > 0.0f ? load * k2 : kNever;
+            radii[1] = k2 > 0.0f ? fade * k2 : kNever;
+            g_stream_update(mgr, edx, dt);
+            radii[0] = load;
+            radii[1] = fade;
+        }
+
         void detail_install()
         {
+            lod_install();
+            // push ebp; mov ebp, esp; sub esp, 0xC0
+            static const unsigned char kStreamBytes[] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xC0, 0x00, 0x00, 0x00 };
+            if (!g_stream_update)
+                hook_install(reinterpret_cast<void*>(0x4273D0), reinterpret_cast<void*>(&stream_update_detour),
+                             reinterpret_cast<void**>(&g_stream_update), kStreamBytes, sizeof(kStreamBytes),
+                             "prop streaming distance");
             // push ebp; mov ebp, esp; sub esp, 0x44
             static const unsigned char kScreenSizeBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x44 };
             if (!g_screen_size)
@@ -2217,6 +2459,24 @@ namespace psyvr
         }
         theatre_frame();
         update_horizon_lock();
+        // The invisibility eye glow is hidden while the eyes are in Raz's
+        // head (PSYVR_EYE_FX in Dart_hooks.lua). Sent on a change; the
+        // global outlives level loads, where the hook wraps the new effect.
+        if (g_lua_hook_written && game_is_supported_build())
+        {
+            static int sent = -1;
+            const int want = g_body_drawn && config().body_hide_eye_glow ? 1 : 0;
+            if (want != sent)
+            {
+                char source[96];
+                sprintf_s(source, "if PSYVR_EYE_FX then PSYVR_EYE_FX(nil, %d) end", want);
+                if (lua_do_string_seh(source))
+                {
+                    sent = want;
+                    log("body: invisibility eye glow %s", want ? "hidden (eyes in Raz's head)" : "shown");
+                }
+            }
+        }
         // A hold of the right stick click switches the view (vr_pad.h):
         // classic -> god mode -> first person ([controls]
         // first_person_in_cycle) -> classic. The first-person look is the
@@ -2300,6 +2560,7 @@ namespace psyvr
         fire_frame();
         shield_frame();
         tk_aim_frame();
+        lock_follow_frame();
         zoom_frame();
         hold_settings_frame();
         // The VR controllers as the game's pad 0 (vr_pad.h).
@@ -2903,7 +3164,8 @@ namespace psyvr
 
         // [body] turn_raz: Raz's facing (his body matrix's rotation rows,
         // body + 0x10, as Psy-Teleport writes them) turned by `rot` (row
-        // vectors), while he stands still and nothing else aims him: not
+        // vectors), while he stands still (or strafes on the ground in the
+        // body view, fp_strafe_install) and nothing else aims him: not
         // locked on (entity + 0x184), not holding with telekinesis.
         bool tk_claw_seh(int* state, unsigned* held);   // below, with the telekinesis aim
 
@@ -2921,8 +3183,14 @@ namespace psyvr
             const bool had = have;
             memcpy(last, p, sizeof(last));
             have = true;
-            // Still: under 0.3 m/s (30 units) level.
-            if (!had || !(dt > 0.0f) || sqrtf(dx * dx + dz * dz) > 30.0f * dt)
+            // Still: under 0.3 m/s (30 units) level. Or walking on the ground
+            // in the body view, where the game no longer turns him (the
+            // strafe's no-target turn ran since the last frame).
+            static LONG seen_hits = 0;
+            const LONG hits = g_fp_strafe_hits;
+            const bool strafing = g_fp_strafe && hits != seen_hits;
+            seen_hits = hits;
+            if (!had || !(dt > 0.0f) || (!strafing && sqrtf(dx * dx + dz * dz) > 30.0f * dt))
                 return false;
             int state = 0;
             unsigned held = 0;
@@ -2987,6 +3255,12 @@ namespace psyvr
             if (!logic_body_pose(in, out) || !out.ok)
                 return;
             body_move_apply_seh(out.move);
+            // A swing's aim holds his facing instead of the head.
+            if (g_fp_strafe && melee_aim_active())
+            {
+                melee_aim_hold_frame();
+                return;
+            }
             // Raz himself turned to the drawn body's heading (the game draws
             // that next frame, when body_pose's turn is then about 0).
             const bool allowed = config().body_turn_raz && raz_turn_allowed_seh(in.dt);
@@ -3079,21 +3353,83 @@ namespace psyvr
         // matrix; before his first fragment of the frame is drawn they are
         // moved by entity * inverse(draw), so they land on the controllers
         // in the matrix the draw uses.
+        //
+        // The seat, too: his update runs before the chase camera's, so the
+        // arms (and the drawn body under the head) were placed with the
+        // previous frame's seat (g_out), while the eyes are drawn with this
+        // frame's. While he moves they trailed the eyes by one frame's
+        // movement: a constant offset with even frames (Virtual Desktop), a
+        // jitter with uneven ones (SteamVR over Steam Link: 10 / 20 ms
+        // frames; walking, strafing, jumping; user 2026-12-02). At the draw
+        // they are moved, rigidly, from the update's seat to the current one.
         struct BodyArmsFix
         {
-            bool pending = false;
+            bool pending = false;       // the arms were worked out with `entity`
             Mat4 entity;
+            bool seat_pending = false;  // the body view placed his bones with this seat
+            float seat_pos[3] = {};
+            float seat_rot[3][3] = {};
+            float seat_scale = 1.0f;
         };
         BodyArmsFix g_body_fix;
 
-        void body_arms_fix_seh(const Mat4& move)
+        // Called in his update, in the body view, after the bones were placed.
+        void body_seat_keep()
+        {
+            g_body_fix.seat_pending = g_out.seat;
+            memcpy(g_body_fix.seat_pos, g_out.pos, sizeof(g_body_fix.seat_pos));
+            memcpy(g_body_fix.seat_rot, g_out.rot, sizeof(g_body_fix.seat_rot));
+            g_body_fix.seat_scale = g_out.scale > 0.0f ? g_out.scale : 1.0f;
+        }
+
+        // World (row vectors): a point placed against the kept seat, to where
+        // the current seat puts it. The seats map v (seat space) to
+        // pos + rot * v * scale, so w' = pos' + k A (w - pos), A = rot' rot^T,
+        // k = scale' / scale. False (nothing to do) if the seat is gone or
+        // jumped (a cut, a view change: over 2 m).
+        bool body_seat_lag(Mat4* out, float* moved)
+        {
+            *moved = 0.0f;
+            if (!g_out.seat)
+                return false;
+            const float* p0 = g_body_fix.seat_pos;
+            const float* p1 = g_out.pos;
+            const float d[3] = { p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2] };
+            *moved = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (!(*moved < 200.0f))
+                return false;
+            const float k = (g_out.scale > 0.0f ? g_out.scale : 1.0f) / g_body_fix.seat_scale;
+            float a[3][3];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    a[i][j] = k * (g_out.rot[i][0] * g_body_fix.seat_rot[j][0] +
+                                   g_out.rot[i][1] * g_body_fix.seat_rot[j][1] +
+                                   g_out.rot[i][2] * g_body_fix.seat_rot[j][2]);
+            Mat4 w = Mat4::identity();
+            for (int i = 0; i < 3; ++i)
+            {
+                for (int j = 0; j < 3; ++j)
+                    w.m[i][j] = a[j][i];
+                w.m[3][i] = p1[i] - (a[i][0] * p0[0] + a[i][1] * p0[1] + a[i][2] * p0[2]);
+            }
+            *out = w;
+            return true;
+        }
+
+        // The skinning matrices (+ 0x40) moved: the arm bones by `arm`, the
+        // rest of the body and the pack by `rest` (when `move_rest`).
+        void body_arms_fix_seh(const Mat4& arm, const Mat4& rest, bool move_rest)
         {
             __try
             {
                 const BodyCache& c = g_body;
                 for (unsigned i = 0; i < c.body_count; ++i)
-                    if (c.cls[i])
-                        mat_mul_into(reinterpret_cast<float*>(c.body_bones + i * 0xB0 + 0x40), move);
+                    if (c.cls[i] || move_rest)
+                        mat_mul_into(reinterpret_cast<float*>(c.body_bones + i * 0xB0 + 0x40),
+                                     c.cls[i] ? arm : rest);
+                if (move_rest)
+                    for (unsigned i = 0; i < c.pack_count; ++i)
+                        mat_mul_into(reinterpret_cast<float*>(c.pack_bones + i * 0xB0 + 0x40), rest);
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
@@ -3102,14 +3438,43 @@ namespace psyvr
 
         void body_arms_fix(const char* item)
         {
-            if (!g_body_fix.pending || !raz_body_item_seh(item))
+            if (!(g_body_fix.pending || g_body_fix.seat_pending) || !raz_body_item_seh(item))
                 return;
+            const bool arms = g_body_fix.pending;
+            const bool seat = g_body_fix.seat_pending;
             g_body_fix.pending = false;
+            g_body_fix.seat_pending = false;
             Mat4 draw, inv;
-            if (!item_world_seh(item, &draw))
+            if (!item_world_seh(item, &draw) || !invert(draw, &inv))
                 return;
-            if (draw_world_plausible(g_body_fix.entity, draw) && invert(draw, &inv))
-                body_arms_fix_seh(g_body_fix.entity * inv);
+            Mat4 lag = Mat4::identity();
+            float moved = 0.0f;
+            const bool lagged = seat && body_seat_lag(&lag, &moved);
+            const bool arms_ok = arms && draw_world_plausible(g_body_fix.entity, draw);
+            if (!lagged && !arms_ok)
+                return;
+            const Mat4 rest = draw * lag * inv;
+            body_arms_fix_seh(arms_ok ? g_body_fix.entity * lag * inv : rest, rest, lagged);
+
+            // How far the seat moved between his update and the draw (game
+            // units), for headset logs: about 0 standing, one frame of his
+            // movement while he moves.
+            static unsigned frames = 0, reports = 0;
+            static float sum = 0.0f, worst = 0.0f;
+            if (seat)
+            {
+                ++frames;
+                sum += moved;
+                worst = fmaxf(worst, moved);
+                if (frames >= 600)
+                {
+                    if (reports++ < 20 && worst > 0.01f)
+                        log("body: the eyes moved %.2f units a frame on average (most %.2f) between Raz's "
+                            "update and his draw; his hands and body moved with them", sum / frames, worst);
+                    frames = 0;
+                    sum = worst = 0.0f;
+                }
+            }
         }
 
         // The arms to the controllers (body_ik.h), in the body view.
@@ -3126,11 +3491,11 @@ namespace psyvr
             in.units_per_metre = config().world_scale;
             in.mode = config().body_arms;
             in.hand_scale = config().body_hand_scale;
-            // [body] raz_height lowers the world scale by 107 / eye_height
+            // [body] raz_height lowers the world scale by kRazEyeHeight / eye_height
             // (god_frame.cpp); the gloves shrink by as much, so they look
             // the same size as at eye_height.
             if (config().body_raz_height && config().body_eye_height > 1.0f)
-                in.hand_scale *= 107.0f / config().body_eye_height;
+                in.hand_scale *= kRazEyeHeight / config().body_eye_height;
             for (int s = 0; s < 2; ++s)
                 in.arm[s].hand_ok = vr_hand_in_room_metres(s, &in.arm[s].hand_room);
             if (!logic_body_arms(in, out))
@@ -3151,7 +3516,7 @@ namespace psyvr
                 // HeadJA_1's world position) starts where you are.
                 const Config& cfg = config();
                 if (cfg.body_raise_head && !cfg.body_raz_height)
-                    body_raise_head_seh(cfg.body_eye_height - 107.0f);
+                    body_raise_head_seh(cfg.body_eye_height - kRazEyeHeight);
             }
         }
 
@@ -3362,13 +3727,17 @@ namespace psyvr
             if (g_body.mesh != mesh && !body_cache_seh(mesh))
                 return;
             const bool body_view = g_body_drawn && chase_camera_normal_seh();
+            g_fp_strafe = body_view && config().body_turn_raz ? 1 : 0;
             static bool was_body_view = false;
             if (body_view)
             {
                 body_pose_frame(!was_body_view);
                 if (config().body_arms)
                     body_arms_frame();
+                body_seat_keep();
             }
+            else
+                g_body_fix.seat_pending = false;
             was_body_view = body_view;
             if (body_view)
                 body_hide_head_seh();
@@ -3377,8 +3746,116 @@ namespace psyvr
                 g_ghost.ready = false;
         }
 
+        // --- First person: Raz strafes instead of turning round
+        // Walking him with the stick turns him to the way he goes, so in the
+        // body view a step back turned him round under the eyes, and a swat
+        // or aim had to wait for him to turn back. Held lock-on with no target
+        // already does what is wanted: he keeps his facing and strafes or
+        // backs off. The ground movement reads the lock byte (Raz + 0x184) in
+        // three places, each `mov r8, [r32 + 0x184]` (6 bytes), and the turn
+        // to the target reads it at Raz + 0x80:
+        //   0x53C095 (FUN_0053C080, turn-in-place and 180 animations: skipped
+        //            while locked), 0x53C621 (FUN_0053C560, the run blend:
+        //            the strafe and back-off set while locked), 0x53DF15
+        //            (FUN_0053DE80, the facing: turned to the target while
+        //            locked, left as it is with no target, else to the stick),
+        //   0x53E1F6 (the target in that turn),
+        //   0x5B6CC7 (FUN_005B6CB0, Lua IsRazZLocked(): Dart's
+        //            autoOrientToMeleeTarget turns him at each attack to the
+        //            stick's camera-relative way, then to the entity best
+        //            lined up with it, unless locked: a swat while backing
+        //            went backwards or sideways).
+        // Each becomes a call to a stub that adds g_fp_strafe to the byte,
+        // and the target read gives 0 when only g_fp_strafe locks. The other
+        // readers (the dodge cartwheel at 0x539E9A, a power check at 0x53ADE0,
+        // targeting, the float) still see the real button. g_fp_strafe: the
+        // body view with [body] turn_raz (Raz then faces the head; body_pose_frame
+        // turns him while he moves too, as long as g_fp_strafe_hits counts;
+        // both are declared at the top).
+
+        __declspec(naked) void fp_strafe_cl_eax()
+        {
+            __asm {
+                mov cl, byte ptr [eax + 0x184]
+                or cl, byte ptr [g_fp_strafe]
+                ret
+            }
+        }
+
+        __declspec(naked) void fp_strafe_al_edx()
+        {
+            __asm {
+                mov al, byte ptr [edx + 0x184]
+                or al, byte ptr [g_fp_strafe]
+                ret
+            }
+        }
+
+        __declspec(naked) void fp_strafe_dl_ecx()
+        {
+            __asm {
+                mov dl, byte ptr [ecx + 0x184]
+                or dl, byte ptr [g_fp_strafe]
+                ret
+            }
+        }
+
+        // edx = Raz (FUN_004E5D90): eax = his target, 0 unless really locked.
+        __declspec(naked) void fp_strafe_target()
+        {
+            __asm {
+                mov eax, dword ptr [edx + 0x80]
+                cmp byte ptr [edx + 0x184], 0
+                jne done
+                cmp byte ptr [g_fp_strafe], 0
+                je done
+                xor eax, eax
+                lock inc dword ptr [g_fp_strafe_hits]
+            done:
+                ret
+            }
+        }
+
+        void fp_strafe_install()
+        {
+            struct Site
+            {
+                uintptr_t at;
+                unsigned char expect[6];
+                void (*stub)();
+                const char* what;
+            };
+            static const Site sites[] = {
+                { 0x53C095, { 0x8A, 0x91, 0x84, 0x01, 0x00, 0x00 }, &fp_strafe_dl_ecx, "first-person strafe: turn animations" },
+                { 0x53C621, { 0x8A, 0x88, 0x84, 0x01, 0x00, 0x00 }, &fp_strafe_cl_eax, "first-person strafe: run blend" },
+                { 0x53DF15, { 0x8A, 0x88, 0x84, 0x01, 0x00, 0x00 }, &fp_strafe_cl_eax, "first-person strafe: facing" },
+                { 0x53E1F6, { 0x8B, 0x82, 0x80, 0x00, 0x00, 0x00 }, &fp_strafe_target, "first-person strafe: no target" },
+                { 0x5B6CC7, { 0x8A, 0x82, 0x84, 0x01, 0x00, 0x00 }, &fp_strafe_al_edx, "first-person strafe: melee aim (Lua IsRazZLocked)" },
+            };
+            // All or none: the facing without the target stub would turn Raz
+            // to a stale target.
+            for (const Site& s : sites)
+            {
+                MEMORY_BASIC_INFORMATION mbi{};
+                if (!VirtualQuery(reinterpret_cast<void*>(s.at), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+                    memcmp(reinterpret_cast<void*>(s.at), s.expect, 6) != 0)
+                {
+                    log("patch: first-person strafe skipped (code at 0x%08X is not the expected build)", (unsigned)s.at);
+                    return;
+                }
+            }
+            for (const Site& s : sites)
+            {
+                unsigned char call[6] = { 0xE8, 0, 0, 0, 0, 0x90 };    // call stub; nop
+                const int32_t rel = (int32_t)(reinterpret_cast<uintptr_t>(s.stub) - (s.at + 5));
+                memcpy(call + 1, &rel, 4);
+                patch_code(s.at, s.expect, 6, call, 6, s.what);
+            }
+        }
+
         void body_install()
         {
+            fp_strafe_install();
             // push ebp; mov ebp, esp; sub esp, 0x50
             static const unsigned char kEntityUpdateBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x50 };
             if (!g_entity_update)
@@ -3418,6 +3895,19 @@ namespace psyvr
             }
         }
 
+        bool poke_seh(uintptr_t addr, unsigned v)
+        {
+            __try
+            {
+                *reinterpret_cast<volatile unsigned*>(addr) = v;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
         // An address: hex, or `raz` / `mesh` (Raz's entity, his mesh
         // instance) plus a hex offset (`raz+6c`).
         uintptr_t resolve_address(const char* s)
@@ -3435,6 +3925,15 @@ namespace psyvr
             {
                 base = raz_mesh_seh(&raz);
                 rest = s + 4;
+            }
+            else if (_strnicmp(s, "cam", 3) == 0)
+            {
+                // The camera the entity / render-item prepare reads
+                // (**(game + 0x1CC); docs/findings.md, detail / LOD).
+                unsigned v = 0;
+                if (peek_seh(0x78BC20, &v, 1) && v && peek_seh(v + 0x1CC, &v, 1) && v && peek_seh(v, &v, 1))
+                    base = v;
+                rest = s + 3;
             }
             if (base && !*rest)
                 return base;
@@ -3462,6 +3961,20 @@ namespace psyvr
             r += sfmt("  %08X %11.4g", buf[i], f);
         }
         return r;
+    }
+
+    std::string game_poke(const char* where, const char* hex_value)
+    {
+        const uintptr_t addr = resolve_address(where);
+        if (!addr || !hex_value)
+            return "error usage: poke <hex address | raz[+off] | mesh[+off] | cam[+off]> <hex dword>";
+        const unsigned v = (unsigned)strtoul(hex_value, nullptr, 16);
+        DWORD old = 0;
+        if (!VirtualProtect(reinterpret_cast<void*>(addr), 4, PAGE_EXECUTE_READWRITE, &old))
+            return "error protect";
+        const bool ok = poke_seh(addr, v);
+        VirtualProtect(reinterpret_cast<void*>(addr), 4, old, &old);
+        return ok ? sfmt("ok %08X = %08X", (unsigned)addr, v) : "error unwritable";
     }
 
     // --- Melee gestures: swats and a push press X (melee) --------------------
@@ -3495,6 +4008,28 @@ namespace psyvr
                 g_melee_clear_at = GetTickCount64() + (ULONGLONG)(c.swat_press * 1000.0f) + 400;
             vr_pad_press_buttons(XINPUT_GAMEPAD_X, (unsigned)(c.swat_press * 1000.0f));
             return forced;
+        }
+
+        // The time step (seconds) between the poses held now and those the
+        // caller saw last (`last`: its own, starts at 0), from the poses'
+        // display times rather than the game frame's clock: where frames come
+        // unevenly (SteamVR over Steam Link, 10 / 20 ms) the two differ, and
+        // a speed measured against the frame's clock swung by half from frame
+        // to frame (swats fired at 2.4 m/s with swat_speed 3.2, user log
+        // 2026-12-02). 0 = the same poses again (a game frame without a new
+        // headset frame): nothing new to measure. -1 = no step to measure
+        // with (first call, no poses, or over 0.1 s: start again).
+        float pose_step(double* last)
+        {
+            const double t = vr_pose_time();
+            const double prev = *last;
+            *last = t;
+            if (!(t > 0.0) || !(prev > 0.0))
+                return -1.0f;
+            const double d = t - prev;
+            if (d == 0.0)
+                return 0.0f;
+            return d > 0.0 && d < 0.1 ? (float)d : -1.0f;
         }
 
         struct HandTrack
@@ -3541,7 +4076,7 @@ namespace psyvr
         void swat_frame()
         {
             static HandTrack hands[2];
-            static LARGE_INTEGER freq{}, last_t{};
+            static LARGE_INTEGER freq{};
             static ULONGLONG ready_at = 0;
             const Config& c = config();
             // A forced step the game did not take (X was ignored: Raz busy,
@@ -3562,8 +4097,11 @@ namespace psyvr
             QueryPerformanceCounter(&now);
             if (!freq.QuadPart)
                 QueryPerformanceFrequency(&freq);
-            const float dt = last_t.QuadPart ? (float)(now.QuadPart - last_t.QuadPart) / (float)freq.QuadPart : 0.0f;
-            last_t = now;
+            // The poses' own time step (pose_step), not the frame's.
+            static double pose_t = 0.0;
+            const float dt = pose_step(&pose_t);
+            if (dt == 0.0f)
+                return;             // the same poses as last time: speeds unchanged
             Mat4 hand[2], head;
             bool tracked[2] = {};
             const bool on = (c.swat_melee || c.swat_left || c.push_melee || c.pound_melee || c.levitate_push ||
@@ -3658,6 +4196,27 @@ namespace psyvr
                 {
                     follow.peak = v;
                     follow.peak_t = tms;
+                    // The swing's aim from where the hand is at its fastest.
+                    if (follow.k <= 2)
+                    {
+                        float p[3];
+                        bool ok = true;
+                        if (follow.k == 2)
+                        {
+                            ok = tracked[0] && tracked[1];
+                            for (int i = 0; i < 3 && ok; ++i)
+                                p[i] = 0.5f * (hand[0].m[3][i] + hand[1].m[3][i]);
+                        }
+                        else
+                        {
+                            const int s = follow.k == 0 ? 1 : 0;
+                            ok = tracked[s];
+                            if (ok)
+                                memcpy(p, hand[s].m[3], sizeof(p));
+                        }
+                        if (ok)
+                            melee_aim_set(head, p, follow.n, false);
+                    }
                 }
                 if (v <= kOnset || tms - follow.t > 800.0)
                 {
@@ -3669,17 +4228,28 @@ namespace psyvr
             }
             // Earlier triggers (headset logs 2026-11-29: the speed climbs
             // from 0.5 m/s past the threshold in 3-7 frames): a speed already
-            // past 60 % of its threshold counts when one more frame at its
-            // current rise would pass it (ahead = speed + the last frame's rise).
+            // past 60 % of its threshold counts when kAhead more seconds at
+            // its current rise would pass it. kAhead is the frame those logs
+            // had (Virtual Desktop, about 10 ms); it was one frame, which at
+            // 30 fps (SteamVR over Steam Link, user log 2026-12-02) looked
+            // 33 ms ahead and fired swats that peaked under swat_speed.
+            const float kAhead = 0.010f;
             static float prev[4] = {};
             float ahead[4];
             for (int k = 0; k < 4; ++k)
             {
-                ahead[k] = meas[k] + fmaxf(0.0f, meas[k] - prev[k]);
+                ahead[k] = meas[k] + fmaxf(0.0f, meas[k] - prev[k]) * (kAhead / dt);
                 prev[k] = meas[k];
             }
+            // The early rule from 85 % of the threshold, not 60 %: from 60 %
+            // it fired most swats under swat_speed (Virtual Desktop, 10 ms
+            // frames, swat_speed 3.2, user log 2026-12-02: 9 of 12 early
+            // swats triggered at 2.1-2.6 m/s, 5 of them never rose past
+            // 3.0), so "Low" felt like the default. A swing still speeding
+            // up past 85 % is nearly always one that crosses.
+            const float kEarly = 0.85f;
             auto passes = [&](int k, float threshold) {
-                return meas[k] > threshold || (meas[k] > 0.6f * threshold && ahead[k] > threshold);
+                return meas[k] > threshold || (meas[k] > kEarly * threshold && ahead[k] > threshold);
             };
             // A tracking jump (a controller's pose leaping in one frame: two
             // pushes at 17.7 m/s in those logs) is not a gesture: none counts
@@ -3765,12 +4335,27 @@ namespace psyvr
             }
             const unsigned n = ++g_melee_count;
             ready_at = t + (ULONGLONG)(c.swat_cooldown * 1000.0f);
+            // The motion's peak is logged for every gesture (the "motion:"
+            // line), Levitation's push down too: the speeds the presets are
+            // set from (overlay.cpp, Sensitivity).
+            follow.k = step - 'a';
+            follow.n = n;
+            follow.t = tms;
+            follow.peak = speed;
+            follow.peak_t = tms;
             // The push down on the ground: Levitation (lev_gesture); in the
             // air, the ground pound below.
             if (step == 'd' && lev_gesture(n, speed))
                 return;
             if (step == 'd' && !c.pound_melee)
                 return;
+            if (step <= 'c')
+            {
+                float p[3];
+                for (int i = 0; i < 3; ++i)
+                    p[i] = 0.5f * (hand[0].m[3][i] + hand[1].m[3][i]);
+                melee_aim_set(head, step == 'c' ? p : nullptr, n, true);
+            }
             const bool forced = melee_press(step, n);
             if (step == 'd' && !forced)
             {
@@ -3788,11 +4373,6 @@ namespace psyvr
             log("body: melee #%u %s %.2f m/s%s%s -> X (melee%s%c); motion began %.0f ms before, frame %.1f ms", n,
                 what, speed, early ? " (early: still rising)" : "", hands_text, forced ? ", step " : "",
                 forced ? step : ' ', onset[k] >= 0.0 ? tms - onset[k] : 0.0, dt * 1000.0f);
-            follow.k = k;
-            follow.n = n;
-            follow.t = tms;
-            follow.peak = speed;
-            follow.peak_t = tms;
             if (vr_ready())
             {
                 if (buzz != 0)
@@ -3909,14 +4489,12 @@ namespace psyvr
             static ULONGLONG held_since[2] = {};     // a waiting tap (locked on)
             static float last_d[2] = { -1.0f, -1.0f }, closing[2] = {};
             static ULONGLONG ready_at = 0;
-            static LARGE_INTEGER freq{}, last_t{};
             const Config& c = config();
-            LARGE_INTEGER now{};
-            QueryPerformanceCounter(&now);
-            if (!freq.QuadPart)
-                QueryPerformanceFrequency(&freq);
-            const float dt = last_t.QuadPart ? (float)(now.QuadPart - last_t.QuadPart) / (float)freq.QuadPart : 0.0f;
-            last_t = now;
+            // The poses' own time step (pose_step), not the frame's.
+            static double pose_t = 0.0;
+            const float dt = pose_step(&pose_t);
+            if (dt == 0.0f)
+                return;             // the same poses as last time: nothing moved
             Mat4 head;
             if (!(c.tap_interact || c.tap_clairvoyance) || !vr_ready() || overlay_open() || !vr_head_in_room_metres(&head) ||
                 !(dt > 0.0f && dt < 0.1f))
@@ -4320,14 +4898,13 @@ namespace psyvr
             static ULONGLONG out_since = 0;
             static float last_p[3] = {};
             static bool have_last = false;
-            static LARGE_INTEGER freq{}, last_t{};
+            static float last_speed = 0.0f;
             const Config& c = config();
-            LARGE_INTEGER now{};
-            QueryPerformanceCounter(&now);
-            if (!freq.QuadPart)
-                QueryPerformanceFrequency(&freq);
-            const float dt = last_t.QuadPart ? (float)(now.QuadPart - last_t.QuadPart) / (float)freq.QuadPart : 0.0f;
-            last_t = now;
+            // The poses' own time step (pose_step), not the frame's. On the
+            // same poses again (0) the speed stays; the rest still runs, as
+            // the hold is written every frame.
+            static double pose_t = 0.0;
+            const float dt = pose_step(&pose_t);
             const ULONGLONG t = GetTickCount64();
             auto release = [&](const char* why) {
                 // Only while holding: the shield (shield_frame) holds the same byte.
@@ -4340,7 +4917,7 @@ namespace psyvr
             };
             Mat4 head, hand, other;
             if (!c.fire_outstretch || !gestures_allowed() || !vr_head_in_room_metres(&head) ||
-                !vr_hand_in_room_metres(0, &hand) || !(dt > 0.0f && dt < 0.1f))
+                !vr_hand_in_room_metres(0, &hand) || dt < 0.0f)
             {
                 release("no hands or turned off");
                 have_last = false;
@@ -4358,11 +4935,18 @@ namespace psyvr
             const float reach = sqrtf(dx * dx + dz * dz);
             const float ahead = dx * fx + dz * fz;
             float speed = 0.0f;
-            if (have_last)
-                speed = sqrtf((p[0] - last_p[0]) * (p[0] - last_p[0]) + (p[1] - last_p[1]) * (p[1] - last_p[1]) +
-                              (p[2] - last_p[2]) * (p[2] - last_p[2])) / dt;
-            memcpy(last_p, p, sizeof(last_p));
-            have_last = true;
+            if (dt == 0.0f)
+                speed = have_last ? last_speed : 0.0f;
+            else
+            {
+                if (have_last)
+                    speed = sqrtf((p[0] - last_p[0]) * (p[0] - last_p[0]) + (p[1] - last_p[1]) * (p[1] - last_p[1]) +
+                                  (p[2] - last_p[2]) * (p[2] - last_p[2])) / dt;
+                memcpy(last_p, p, sizeof(last_p));
+            }
+            last_speed = speed;
+            if (dt > 0.0f)
+                have_last = true;
             bool right_out = false;
             if (vr_hand_in_room_metres(1, &other))
             {
@@ -4740,6 +5324,11 @@ namespace psyvr
         }
     }
 
+    bool game_clairvoyance_active()
+    {
+        return clairvoyance_active_seh();
+    }
+
     std::string game_levitate_command(const char* arg)
     {
         // Control pipe (tests): levitate on (start, no hands), off (get
@@ -5008,6 +5597,40 @@ namespace psyvr
         // (FUN_00692890 from a matrix, FUN_0069BA90 from a direction). So
         // the head's aim goes in as a point far along the head's forward,
         // and the game's own point path turns it into its angles.
+        // A point of the room (metres; x right, y up, z forward) in the
+        // world through the seat, as body_ik's room_point_to_world.
+        void blast_room_to_world(const float r[3], float out[3])
+        {
+            const float s = config().world_scale * (g_out.scale > 0.0f ? g_out.scale : 1.0f);
+            const float v[3] = { r[0] * s, r[1] * s, -r[2] * s };
+            for (int i = 0; i < 3; ++i)
+                out[i] = g_out.pos[i] + g_out.rot[i][0] * v[0] + g_out.rot[i][1] * v[1] + g_out.rot[i][2] * v[2];
+        }
+
+        // In first person in his body, where a blast starts: just in front
+        // of and below the eyes (room metres along the head's own axes), so
+        // it flies along the line of sight. The game starts it at his head
+        // bone (HeadJA_1), which is not where the eyes are: off to one side
+        // and behind them (eye_forward, his turn deadzone), so a blast aimed
+        // by the head flew parallel to the view, beside it (user,
+        // 2026-12-02: a little to the right, at every scale and height,
+        // full body and hands only).
+        bool blast_eye_start(float start[3])
+        {
+            if (!config().blast_with_head || !g_out.seat || !g_body_drawn || !chase_camera_normal_seh() ||
+                !gestures_allowed())
+                return false;
+            Mat4 head;
+            if (!vr_head_in_room_metres(&head))
+                return false;
+            const float kAhead = 0.20f, kBelow = 0.08f;
+            float r[3];
+            for (int i = 0; i < 3; ++i)
+                r[i] = head.m[3][i] + head.m[2][i] * kAhead - head.m[1][i] * kBelow;
+            blast_room_to_world(r, start);
+            return true;
+        }
+
         bool blast_head_point(float point[3])
         {
             if (!config().blast_with_head || !g_out.seat || !gestures_allowed())
@@ -5024,13 +5647,68 @@ namespace psyvr
             const float l = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
             if (!(l > 1e-4f))
                 return false;
-            // 100 m out from his head height, so where the shot starts (a
-            // bone near his head) hardly changes the angle.
+            // 100 m out, so where the shot starts hardly changes the angle.
+            // From the eyes in first person (where the shot then starts,
+            // blast_start_detour), else from his head height.
             const float far_units = 10000.0f;
-            const float eye[3] = { raz[0], raz[1] + 150.0f, raz[2] };
+            float eye[3] = { raz[0], raz[1] + 150.0f, raz[2] };
+            blast_eye_start(eye);
             for (int i = 0; i < 3; ++i)
                 point[i] = eye[i] + w[i] / l * far_units;
             return true;
+        }
+
+        // FUN_005F3520 (thiscall on the blast object; the shot's start point,
+        // a shot index or -1): fires a shot from `start`. Its one caller,
+        // FUN_004C30C0 (0x4C3126), passes HeadJA_1's world position. In
+        // first person in his body that start becomes the eyes'
+        // (blast_eye_start), target or not: a locked-on shot then flies from
+        // the eyes to the target.
+        typedef void(__fastcall* BlastFireFn)(void* self, void* edx, const float* start, int index);
+        BlastFireFn g_blast_fire = nullptr;
+
+        void __fastcall blast_fire_detour(void* self, void* edx, const float* start, int index)
+        {
+            float eye[3];
+            if (!start || !blast_eye_start(eye))
+            {
+                g_blast_fire(self, edx, start, index);
+                return;
+            }
+            static int logged = 0;
+            if (logged < 20)
+            {
+                ++logged;
+                // The head bone's start, in the head's own axes (game units):
+                // how far beside the eyes the game would have started it.
+                float d[3] = {};
+                __try
+                {
+                    for (int i = 0; i < 3; ++i)
+                        d[i] = start[i] - eye[i];
+                }
+                __except (EXCEPTION_EXECUTE_HANDLER)
+                {
+                }
+                Mat4 head;
+                float right = 0.0f, up = 0.0f, fwd = 0.0f;
+                if (vr_head_in_room_metres(&head))
+                {
+                    float ax[3][3];
+                    for (int a = 0; a < 3; ++a)
+                    {
+                        const float v[3] = { head.m[a][0], head.m[a][1], -head.m[a][2] };
+                        for (int i = 0; i < 3; ++i)
+                            ax[a][i] = g_out.rot[i][0] * v[0] + g_out.rot[i][1] * v[1] + g_out.rot[i][2] * v[2];
+                    }
+                    right = d[0] * ax[0][0] + d[1] * ax[0][1] + d[2] * ax[0][2];
+                    up = d[0] * ax[1][0] + d[1] * ax[1][1] + d[2] * ax[1][2];
+                    fwd = d[0] * ax[2][0] + d[1] * ax[2][1] + d[2] * ax[2][2];
+                }
+                log("blast: started at the eyes; the head bone was %.1f right, %.1f up, %.1f ahead of that (units)",
+                    right, up, fwd);
+            }
+            g_blast_fire(self, edx, eye, index);
         }
 
         void __fastcall blast_aim_detour(void* self, void* edx, const float* point)
@@ -5059,6 +5737,600 @@ namespace psyvr
             }
         }
 
+        // The target picker (docs/findings.md 2026-11-30, "How the game picks
+        // a target"): FUN_00442860, thiscall on Raz (prev, dir, flags). Each
+        // candidate scores (constant / distance) x facing x weight; with no
+        // dir, facing is against Raz's body facing, remapped so things beside
+        // and behind him still score. Every pick without a dir goes through
+        // it: the lock-on press, the lock toggle, and the soft target that
+        // glows blue (FUN_00443600). In first person in his body, the head's
+        // forward (world) is passed as dir instead, the game's own camera
+        // mode path: facing is then the plain dot with where you look, and
+        // nothing more than 90 degrees off is picked. Nearness still counts
+        // ([body] target_with_head).
+        typedef int(__fastcall* PickTargetFn)(void* self, void* edx, void* prev, const float* dir, unsigned flags);
+        PickTargetFn g_pick_target = nullptr;
+
+        bool head_forward_world(float out[3])
+        {
+            if (melee_aim_active())
+            {
+                memcpy(out, g_melee_aim.dir, sizeof(g_melee_aim.dir));
+                return true;
+            }
+            Mat4 head;
+            if (!vr_head_in_room_metres(&head))
+                return false;
+            const float v[3] = { head.m[2][0], head.m[2][1], -head.m[2][2] };
+            float w[3];
+            for (int i = 0; i < 3; ++i)
+                w[i] = g_out.rot[i][0] * v[0] + g_out.rot[i][1] * v[1] + g_out.rot[i][2] * v[2];
+            const float l = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+            if (!(l > 1e-4f))
+                return false;
+            for (int i = 0; i < 3; ++i)
+                out[i] = w[i] / l;
+            return true;
+        }
+
+        // The candidates (docs/findings.md 2026-12-02, "Targets picked by the
+        // head"): FUN_005F1630, Raz's vtable + 0x78, thiscall (list, max
+        // weight out, flags, dir, origin): every entity in a box of half size
+        // Raz + 0x11C round him that passes FUN_004423B0 (its weight) and
+        // FUN_005F1090 goes into list = { entries, count }, 12 bytes each
+        // { entity, weight, score }. The picker scores weight x facing x
+        // (constant / distance); a weight of 0 is never picked. Within a
+        // head pick, each weight is scaled by how near the view's centre the
+        // candidate is, seen from the eyes ([body] target_cone).
+        typedef void(__fastcall* GatherFn)(void* self, void* edx, void* list, float* max_weight, unsigned flags,
+                                           const float* dir, const float* origin);
+        GatherFn g_gather = nullptr;
+
+        struct HeadPick
+        {
+            bool active = false;
+            float eye[3] = {};
+            float fwd[3] = {};
+            float up[3] = { 0.0f, 1.0f, 0.0f };
+            // The dir the picker is given: the head's forward, then (in the
+            // candidates hook) aimed from the picker's origin at the mod's
+            // own choice, so the game's facing term (from Raz's feet, or from
+            // `prev`) cannot veto it.
+            float dir[3] = {};
+            uintptr_t current = 0;  // Raz + 0x80 at the call: kept unless clearly beaten
+            uintptr_t chosen = 0;   // the mod's own choice in the cone (0: none, the game chose)
+        };
+        HeadPick g_head_pick;   // game thread, during one picker call
+
+        struct TargetDebugWorld
+        {
+            bool valid = false;
+            unsigned count = 0;
+            float cone_deg = 0.0f;
+            uintptr_t entity[kTargetDebugMax] = {};
+            float point[kTargetDebugMax][3] = {};
+            float angle[kTargetDebugMax] = {};
+            float weight[kTargetDebugMax] = {};
+            unsigned char state[kTargetDebugMax] = {};  // TargetDebugRoom's, without 2 (picked)
+            uintptr_t picked = 0;
+            unsigned long long time = 0;
+        };
+
+        // The last head pick's candidates, for [debug] show_targets (world).
+        SRWLOCK g_target_dbg_lock = SRWLOCK_INIT;
+        TargetDebugWorld g_target_dbg;
+
+        // A target's height above its position (its feet for people): its
+        // nearest point to the line of sight on that segment is what the
+        // angle is measured to, so a person is centred by looking at any of
+        // them, face included.
+        const float kTargetAimHeight = 170.0f;
+
+        // Angle (degrees) between the view and the nearest of a few points
+        // up the target's segment; *at the point.
+        float target_angle(const HeadPick& h, const float pos[3], float at[3])
+        {
+            float best = 180.0f;
+            for (int k = 0; k <= 4; ++k)
+            {
+                float p[3], d[3];
+                for (int i = 0; i < 3; ++i)
+                {
+                    p[i] = pos[i] + h.up[i] * kTargetAimHeight * (float)k / 4.0f;
+                    d[i] = p[i] - h.eye[i];
+                }
+                const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                if (!(l > 1e-3f))
+                    continue;
+                float c = (d[0] * h.fwd[0] + d[1] * h.fwd[1] + d[2] * h.fwd[2]) / l;
+                c = c > 1.0f ? 1.0f : c < -1.0f ? -1.0f : c;
+                const float a = acosf(c) * 57.29578f;
+                if (a < best)
+                {
+                    best = a;
+                    memcpy(at, p, sizeof(p));
+                }
+            }
+            return best;
+        }
+
+        bool entity_pos_seh(uintptr_t entity, float out[3])
+        {
+            __try
+            {
+                const uintptr_t body = entity ? *reinterpret_cast<const uintptr_t*>(entity + 0x10) : 0;
+                return body && read_vec3(body + 0x40, out);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        void reweigh_candidates_seh(void* list, const float* origin)
+        {
+            const float cone = config().target_cone;
+            TargetDebugWorld dbg{};
+            dbg.cone_deg = cone;
+            HeadPick& h = g_head_pick;
+            __try
+            {
+                const uintptr_t entries = reinterpret_cast<const uintptr_t*>(list)[0];
+                const unsigned count = reinterpret_cast<const unsigned*>(list)[1];
+                if (!entries || count > 256)
+                    return;
+                float angle[kTargetDebugMax], score[kTargetDebugMax], pos[kTargetDebugMax][3];
+                const unsigned n = count < kTargetDebugMax ? count : kTargetDebugMax;
+                int best = -1;
+                for (unsigned i = 0; i < n; ++i)
+                {
+                    const uintptr_t e = *reinterpret_cast<const uintptr_t*>(entries + i * 12);
+                    const float w = *reinterpret_cast<const float*>(entries + i * 12 + 4);
+                    angle[i] = 180.0f;
+                    score[i] = 0.0f;
+                    dbg.entity[i] = e;
+                    if (!entity_pos_seh(e, pos[i]))
+                        continue;
+                    angle[i] = target_angle(h, pos[i], dbg.point[i]);
+                    dbg.angle[i] = angle[i];
+                    dbg.weight[i] = w;
+                    if (!(w > 0.0f) || !(cone > 0.0f) || angle[i] >= cone)
+                        continue;
+                    // The mod's own score: nearer the view's middle counts
+                    // most, nearness a little, the current target kept
+                    // unless another is clearly better (no flicker).
+                    const float t = angle[i] / cone;
+                    float d[3];
+                    for (int k = 0; k < 3; ++k)
+                        d[k] = dbg.point[i][k] - h.eye[k];
+                    const float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                    score[i] = w * (1.0f - t) * (1.0f - t) / sqrtf(dist > 50.0f ? dist : 50.0f);
+                    if (e == h.current)
+                        score[i] *= 1.5f;
+                    if (best < 0 || score[i] > score[best])
+                        best = (int)i;
+                }
+                dbg.count = n;
+                h.chosen = best >= 0 ? dbg.entity[best] : 0;
+                // The others inside the cone stay as fallbacks (the game
+                // drops one it cannot see); outside, out. Nothing inside: the
+                // game's own choice with the head as its direction.
+                for (unsigned i = 0; i < n; ++i)
+                {
+                    float* w = reinterpret_cast<float*>(entries + i * 12 + 4);
+                    if (best >= 0)
+                        *w = score[i] > 0.0f ? *w * score[i] / score[best] : 0.0f;
+                    dbg.state[i] = *w > 0.0f ? (best >= 0 ? 1 : 3) : 0;
+                }
+                for (unsigned i = n; i < count && best >= 0; ++i)
+                    *reinterpret_cast<float*>(entries + i * 12 + 4) = 0.0f;
+                // Aim the picker's facing at the choice from its own origin.
+                if (best >= 0 && origin)
+                {
+                    float d[3];
+                    for (int k = 0; k < 3; ++k)
+                        d[k] = pos[best][k] - origin[k];
+                    const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                    if (l > 1e-3f)
+                        for (int k = 0; k < 3; ++k)
+                            h.dir[k] = d[k] / l;
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return;
+            }
+            dbg.valid = true;
+            AcquireSRWLockExclusive(&g_target_dbg_lock);
+            g_target_dbg = dbg;
+            ReleaseSRWLockExclusive(&g_target_dbg_lock);
+        }
+
+        void __fastcall gather_detour(void* self, void* edx, void* list, float* max_weight, unsigned flags,
+                                      const float* dir, const float* origin)
+        {
+            g_gather(self, edx, list, max_weight, flags, dir, origin);
+            if (g_head_pick.active && list)
+                reweigh_candidates_seh(list, origin);
+        }
+
+        int __fastcall pick_target_detour(void* self, void* edx, void* prev, const float* dir, unsigned flags)
+        {
+            float fwd[3];
+            Mat4 head;
+            if (dir || !config().target_with_head || !g_out.seat || !g_body_drawn || !gestures_allowed() ||
+                !head_forward_world(fwd) || !vr_head_in_room_metres(&head))
+                return g_pick_target(self, edx, prev, dir, flags);
+            HeadPick& h = g_head_pick;
+            const float r[3] = { head.m[3][0], head.m[3][1], head.m[3][2] };
+            blast_room_to_world(r, h.eye);
+            memcpy(h.fwd, fwd, sizeof(fwd));
+            float up[3];
+            if (read_raz_up(up))
+            {
+                const float l = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+                if (l > 1e-3f)
+                    for (int i = 0; i < 3; ++i)
+                        h.up[i] = up[i] / l;
+            }
+            memcpy(h.dir, fwd, sizeof(fwd));
+            h.current = 0;
+            __try
+            {
+                h.current = *reinterpret_cast<const uintptr_t*>(reinterpret_cast<uintptr_t>(self) + 0x80);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            h.chosen = 0;
+            h.active = true;
+            int picked = g_pick_target(self, edx, prev, h.dir, flags);
+            h.active = false;
+            // During a swing, nothing in the cone round it: no target, so
+            // the ghost arm does not pitch or stretch to one off its way
+            // (a held lock-on is left to the game).
+            if (melee_aim_active() && !h.chosen)
+            {
+                bool hard = false;
+                __try
+                {
+                    hard = *reinterpret_cast<const unsigned char*>(reinterpret_cast<uintptr_t>(self) + 0x184) != 0;
+                }
+                __except (EXCEPTION_EXECUTE_HANDLER)
+                {
+                }
+                if (!hard)
+                    picked = 0;
+            }
+            AcquireSRWLockExclusive(&g_target_dbg_lock);
+            g_target_dbg.picked = static_cast<uintptr_t>(picked);
+            g_target_dbg.time = GetTickCount64();
+            ReleaseSRWLockExclusive(&g_target_dbg_lock);
+            static uintptr_t last = 0, last_lock = 0;
+            static int logged = 0, logged_lock = 0;
+            // Picks for a lock (flags set, or a prev) and the soft target's
+            // re-picks, each when the result changes (100 / 40 lines).
+            const bool lock_pick = flags != 0 || prev != nullptr;
+            if (lock_pick ? static_cast<uintptr_t>(picked) != last_lock && logged_lock < 100
+                          : static_cast<uintptr_t>(picked) != last && logged < 40)
+            {
+                ++(lock_pick ? logged_lock : logged);
+                TargetDebugWorld d;
+                AcquireSRWLockShared(&g_target_dbg_lock);
+                d = g_target_dbg;
+                ReleaseSRWLockShared(&g_target_dbg_lock);
+                char buf[400];
+                int len = 0;
+                for (unsigned i = 0; i < d.count && i < 8 && len < 300; ++i)
+                    len += snprintf(buf + len, sizeof(buf) - len, " %08X %.0fdeg w%.2f%s", (unsigned)d.entity[i],
+                                    d.angle[i], d.weight[i], d.state[i] == 0 ? " out" : "");
+                buf[len] = 0;
+                log("target: %s picked %08X by the head (flags 0x%X, prev %08X, current %08X, %u candidates:%s)",
+                    lock_pick ? "lock" : "soft", (unsigned)picked, flags, (unsigned)reinterpret_cast<uintptr_t>(prev),
+                    (unsigned)h.current, d.count, buf);
+            }
+            (lock_pick ? last_lock : last) = static_cast<uintptr_t>(picked);
+            return picked;
+        }
+
+        // While lock-on is held the game keeps its target; only a right
+        // stick flick picks again (FUN_0053B200, the flick as dir: no head
+        // pick). In first person, every 0.15 s a head pick runs with the
+        // flags the flick would use, and a different target chosen inside
+        // the cone (the current one counts 1.5 times, so looking between two
+        // does not flicker) becomes the lock, as a flick sets it (Raz's
+        // vtable + 0x80, (target, 1, 1)). Looking away from every target
+        // keeps the lock.
+        typedef void(__fastcall* SetTargetFn)(void* self, void* edx, uintptr_t target, int a, int b);
+
+        bool lock_state_seh(uintptr_t* raz, uintptr_t* target, unsigned* target_flags)
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                *raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                if (!*raz || !*reinterpret_cast<const unsigned char*>(*raz + 0x184))
+                    return false;
+                *target = *reinterpret_cast<const uintptr_t*>(*raz + 0x80);
+                if (!*target)
+                    return false;
+                *target_flags = *reinterpret_cast<const unsigned*>(*target + 4);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        bool set_target_seh(uintptr_t raz, uintptr_t target)
+        {
+            __try
+            {
+                const uintptr_t vtable = *reinterpret_cast<const uintptr_t*>(raz);
+                const SetTargetFn fn = *reinterpret_cast<const SetTargetFn*>(vtable + 0x80);
+                fn(reinterpret_cast<void*>(raz), nullptr, target, 1, 1);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        void lock_follow_frame()
+        {
+            static ULONGLONG next = 0;
+            if (!g_pick_target || !config().target_with_head || !config().lock_follows_gaze ||
+                !(config().target_cone > 0.0f) || !g_out.seat ||
+                !g_body_drawn || !gestures_allowed() || game_loading_screen())
+                return;
+            const ULONGLONG now = GetTickCount64();
+            if (now < next || melee_aim_active())
+                return;
+            next = now + 150;
+            uintptr_t raz = 0, current = 0;
+            unsigned current_flags = 0;
+            if (!lock_state_seh(&raz, &current, &current_flags))
+                return;
+            const unsigned flags = (current_flags & 0x400000) ? 0x400000u : 0x400800u;
+            const uintptr_t picked = static_cast<uintptr_t>(
+                pick_target_detour(reinterpret_cast<void*>(raz), nullptr, nullptr, nullptr, flags));
+            if (!picked || picked == current || picked != g_head_pick.chosen)
+                return;
+            if (set_target_seh(raz, picked))
+            {
+                static int logged = 0;
+                if (logged++ < 60)
+                    log("target: the lock follows the head: %08X -> %08X", (unsigned)current, (unsigned)picked);
+            }
+        }
+
+        // Room metres (x right, y up, z forward) -> a world direction
+        // through the seat, as head_forward_world.
+        bool room_dir_to_world(const float r[3], float out[3])
+        {
+            const float v[3] = { r[0], r[1], -r[2] };
+            float w[3];
+            for (int i = 0; i < 3; ++i)
+                w[i] = g_out.rot[i][0] * v[0] + g_out.rot[i][1] * v[1] + g_out.rot[i][2] * v[2];
+            const float l = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+            if (!(l > 1e-4f))
+                return false;
+            for (int i = 0; i < 3; ++i)
+                out[i] = w[i] / l;
+            return true;
+        }
+
+        void melee_aim_set(const Mat4& head, const float* hand_in, unsigned n, bool start)
+        {
+            const bool hand_ok = hand_in != nullptr;
+            static const float kZero[3] = {};
+            const float* hand = hand_ok ? hand_in : kZero;
+            if (!g_fp_strafe || !g_out.seat)
+                return;
+            if (!start && (!g_melee_aim.have || g_melee_aim.n != n || !melee_aim_active()))
+                return;
+            // Level, from the head to the hand; a hand nearly under the eyes
+            // gives no direction, so then the head's own forward.
+            float fx = head.m[2][0], fz = head.m[2][2];
+            const float fl = sqrtf(fx * fx + fz * fz);
+            if (fl < 1e-4f)
+                return;
+            fx /= fl;
+            fz /= fl;
+            float dx = hand[0] - head.m[3][0], dz = hand[2] - head.m[3][2];
+            const float dl = sqrtf(dx * dx + dz * dz);
+            // A swat fires early, with the hand still out to its starting
+            // side (user log 2026-12-03: 25 .. 40 deg off at the trigger,
+            // about 0 at the peak), so its trigger takes the head's forward
+            // (hand = nullptr) and the peaks refine it.
+            if (!hand_ok || dl < 0.12f)
+            {
+                dx = fx;
+                dz = fz;
+            }
+            else
+            {
+                dx /= dl;
+                dz /= dl;
+            }
+            const float r[3] = { dx, 0.0f, dz };
+            float w[3];
+            if (!room_dir_to_world(r, w))
+                return;
+            memcpy(g_melee_aim.dir, w, sizeof(w));
+            g_melee_aim.have = true;
+            g_melee_aim.n = n;
+            if (start)
+                g_melee_aim.until = GetTickCount64() + kMeleeAimMs;
+            const float off = atan2f(fx * dz - fz * dx, fx * dx + fz * dz) * -57.29578f;   // + = right of the head
+            if (!start)
+                return;
+            // The target for the swing, picked round its direction now, so
+            // the arm has it when its attack starts (the press reaches the
+            // scripts this frame). A held lock-on is kept.
+            uintptr_t raz = 0, current = 0;
+            unsigned current_flags = 0;
+            if (lock_state_seh(&raz, &current, &current_flags))
+            {
+                log("body: melee #%u aim %+.0f deg from the head; locked on %08X, kept", n, off, (unsigned)current);
+                return;
+            }
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                current = raz ? *reinterpret_cast<const uintptr_t*>(raz + 0x80) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                raz = 0;
+            }
+            if (!raz || !g_pick_target || !config().target_with_head || game_loading_screen())
+            {
+                log("body: melee #%u aim %+.0f deg from the head (no target pick)", n, off);
+                return;
+            }
+            const uintptr_t picked = static_cast<uintptr_t>(
+                pick_target_detour(reinterpret_cast<void*>(raz), nullptr, nullptr, nullptr, 0));
+            if (picked != current)
+                set_target_seh(raz, picked);
+            log("body: melee #%u aim %+.0f deg from the head; target %08X (was %08X)", n, off, (unsigned)picked,
+                (unsigned)current);
+        }
+
+        // While a swing's aim holds (first person, the body view's strafe):
+        // Raz faced level at his target, or along the swing; the body's turn
+        // to the head waits (body_pose_frame skips it).
+        void melee_aim_hold_frame()
+        {
+            float pos[3], fwd[3], up[3];
+            if (!read_raz(pos) || !read_raz_forward(fwd) || !read_raz_up(up))
+                return;
+            float want[3];
+            memcpy(want, g_melee_aim.dir, sizeof(want));
+            uintptr_t target = 0;
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                target = raz ? *reinterpret_cast<const uintptr_t*>(raz + 0x80) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            float tp[3];
+            float to_target[3] = {};
+            const bool have_target = target && entity_pos_seh(target, tp);
+            if (have_target)
+                for (int i = 0; i < 3; ++i)
+                    to_target[i] = tp[i] - pos[i];
+            // Both level about his up.
+            auto level = [&](float v[3]) {
+                const float d = v[0] * up[0] + v[1] * up[1] + v[2] * up[2];
+                for (int i = 0; i < 3; ++i)
+                    v[i] -= d * up[i];
+                const float l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                if (!(l > 1e-4f))
+                    return false;
+                for (int i = 0; i < 3; ++i)
+                    v[i] /= l;
+                return true;
+            };
+            if (!level(want) || !level(fwd))
+                return;
+            // His target, if it is far enough for its direction to mean
+            // something (an enemy at his feet gave any direction, behind
+            // too) and within the cone round the swing's way.
+            if (have_target)
+            {
+                const float d = to_target[0] * up[0] + to_target[1] * up[1] + to_target[2] * up[2];
+                float lv[3];
+                for (int i = 0; i < 3; ++i)
+                    lv[i] = to_target[i] - d * up[i];
+                const float ll = sqrtf(lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2]);
+                const float cone = fmaxf(config().target_cone, 10.0f) + 10.0f;
+                if (ll > 60.0f)
+                {
+                    for (int i = 0; i < 3; ++i)
+                        lv[i] /= ll;
+                    if (lv[0] * want[0] + lv[1] * want[1] + lv[2] * want[2] > cosf(cone * 0.0174533f))
+                        memcpy(want, lv, sizeof(want));
+                }
+            }
+            const float c = fwd[0] * want[0] + fwd[1] * want[1] + fwd[2] * want[2];
+            if (c > 0.99995f)
+                return;
+            const float x[3] = { fwd[1] * want[2] - fwd[2] * want[1], fwd[2] * want[0] - fwd[0] * want[2],
+                                 fwd[0] * want[1] - fwd[1] * want[0] };
+            const float sn = x[0] * up[0] + x[1] * up[1] + x[2] * up[2];
+            const float a = atan2f(sn, c);
+            float rv[3] = { up[0] * a, up[1] * a, up[2] * a };
+            raz_turn_seh(rotation_from_vector(rv));
+            // The rotation's sense is checked, not assumed: if he turned
+            // away, the other way, twice as far.
+            float after[3];
+            if (read_raz_forward(after) && level(after) &&
+                after[0] * want[0] + after[1] * want[1] + after[2] * want[2] < c)
+            {
+                for (int i = 0; i < 3; ++i)
+                    rv[i] *= -2.0f;
+                raz_turn_seh(rotation_from_vector(rv));
+            }
+        }
+
+        void target_install()
+        {
+            // push ebp; mov ebp, esp; and esp, -16
+            static const unsigned char kPickBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 };
+            if (!g_pick_target && game_is_supported_build())
+                hook_install(reinterpret_cast<void*>(0x442860), reinterpret_cast<void*>(&pick_target_detour),
+                             reinterpret_cast<void**>(&g_pick_target), kPickBytes, sizeof(kPickBytes),
+                             "target picker (head)");
+            // push ebp; mov ebp, esp; sub esp, 0xFC
+            static const unsigned char kGatherBytes[] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xFC, 0x00, 0x00, 0x00 };
+            if (!g_gather && game_is_supported_build())
+                hook_install(reinterpret_cast<void*>(0x5F1630), reinterpret_cast<void*>(&gather_detour),
+                             reinterpret_cast<void**>(&g_gather), kGatherBytes, sizeof(kGatherBytes),
+                             "target candidates (head cone)");
+        }
+    }
+
+    bool game_target_debug(TargetDebugRoom* out)
+    {
+        TargetDebugWorld d;
+        AcquireSRWLockShared(&g_target_dbg_lock);
+        d = g_target_dbg;
+        ReleaseSRWLockShared(&g_target_dbg_lock);
+        out->count = 0;
+        out->cone_deg = config().target_cone;
+        // Shown while picks keep coming (the soft target re-picks often).
+        if (!d.valid || !g_out.seat || GetTickCount64() - d.time > 500)
+            return false;
+        const float s = config().world_scale * (g_out.scale > 0.0f ? g_out.scale : 1.0f);
+        for (unsigned i = 0; i < d.count; ++i)
+        {
+            float v[3];
+            for (int k = 0; k < 3; ++k)
+                v[k] = d.point[i][k] - g_out.pos[k];
+            // World -> seat (the transpose of rot), then -> room (metres,
+            // the inverse of blast_room_to_world).
+            float t[3];
+            for (int k = 0; k < 3; ++k)
+                t[k] = g_out.rot[0][k] * v[0] + g_out.rot[1][k] * v[1] + g_out.rot[2][k] * v[2];
+            out->room[i][0] = t[0] / s;
+            out->room[i][1] = t[1] / s;
+            out->room[i][2] = -t[2] / s;
+            out->state[i] = d.entity[i] == d.picked && d.state[i] != 0 ? 2 : d.state[i];
+        }
+        out->count = d.count;
+        return true;
+    }
+
+    namespace
+    {
+
         void blast_install()
         {
             // push ebp; mov ebp, esp; sub esp, 0xF8
@@ -5067,6 +6339,12 @@ namespace psyvr
                 hook_install(reinterpret_cast<void*>(0x5F2DC0), reinterpret_cast<void*>(&blast_aim_detour),
                              reinterpret_cast<void**>(&g_blast_aim), kAimBytes, sizeof(kAimBytes),
                              "psi blast aim (head)");
+            // push ebp; mov ebp, esp; sub esp, 0x5C
+            static const unsigned char kFireBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x5C };
+            if (!g_blast_fire && game_is_supported_build())
+                hook_install(reinterpret_cast<void*>(0x5F3520), reinterpret_cast<void*>(&blast_fire_detour),
+                             reinterpret_cast<void**>(&g_blast_fire), kFireBytes, sizeof(kFireBytes),
+                             "psi blast start (eyes)");
         }
     }
 

@@ -24,6 +24,11 @@ namespace psyvr
     // renderer (memory), before the device exists: right on this launch too.
     void game_sync_display_settings(unsigned width, unsigned height);
 
+    // In VR, at a device Reset (the game's settings menu applies a
+    // resolution): its renderer's screen size set back to the back buffer's,
+    // so its targets and 2D layout are not built at the menu's size.
+    void game_keep_renderer_size(unsigned width, unsigned height);
+
     // Optional, with Astralathe: at startup, before any level script loads,
     // writes the PsyVR Astralathe mod's Scripts/Dart_hooks.lua
     // (ModResource\PsyVR, put there by the installer) from psyvr.ini
@@ -81,6 +86,24 @@ namespace psyvr
     // VR session submits from (the game's loader thread draws and presents
     // loading screens, docs/findings.md 2026-11-17). False before VR runs.
     bool game_loading_screen();
+    // Clairvoyance is on: the view is another character's (game + 0x8463,
+    // or + 0x8464 for a scripted cloud; docs/findings.md 2026-11-30).
+    bool game_clairvoyance_active();
+    // [debug] show_targets: the last target pick by the head (first person,
+    // [body] target_with_head) and its candidates, in room metres (as
+    // vr_head_in_room_metres), each at its point nearest the line of sight.
+    // state: 0 dropped (outside the cone), 1 in the cone, 2 picked, 3 no
+    // candidate was in the cone (the game's own choice). False when no head
+    // pick happened in the last half second.
+    const unsigned kTargetDebugMax = 32;
+    struct TargetDebugRoom
+    {
+        unsigned count = 0;
+        float cone_deg = 0.0f;
+        float room[kTargetDebugMax][3] = {};
+        unsigned char state[kTargetDebugMax] = {};
+    };
+    bool game_target_debug(TargetDebugRoom* out);
     // [vr] sky_lock: for a sky draw (drawn round the camera), a rotation of
     // game view space (D3D view, row vectors) applied before the eyes' own
     // view, so the sky is shown at its held heading (game_psy.cpp sky_frame).
@@ -133,4 +156,7 @@ namespace psyvr
     // address or raz / mesh (Raz's entity, his mesh instance) with an
     // optional +hex offset.
     std::string game_peek(const char* where, unsigned count);
+    // The pipe's `poke <where> <hex dword>`, for research: writes one dword
+    // (also into read-only data, e.g. a constant).
+    std::string game_poke(const char* where, const char* hex_value);
 }

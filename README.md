@@ -5,9 +5,8 @@ first person in Raz's body, hand gestures for his moves and powers, your VR cont
 pad, and the HUD and menus on a floating screen.
 
 **Version:** 0.2.0 ([what's new](CHANGELOG.md)). Tested with the Steam copy and the itch.io copy. If
-something looks wrong, it may come from one of the performance options (the settings overlay's System
-tab, with advanced settings on, can switch them off), or simply from this being an old game with its
-own original optimisations.
+something looks wrong, check that the settings overlay's System tab is on *Quality* (the default),
+or it may simply be this old game's own original optimisations.
 
 ## Features
 
@@ -15,7 +14,7 @@ own original optimisations.
 - **Classic:** the game's chase camera, life size, with a level horizon.
 - **God mode:** a tabletop view, Raz a few centimetres tall, seen from a seat above and behind him.
 - **First person, in Raz's body:** *Hands only* (his gloves at your controllers; the default) or
-  *Full body* (you see him below you; experimental IK arms are optional). He turns to face where
+  *Full body* (you see him below you, his arms reaching for your controllers). He turns to face where
   you look.
 
 **In your hands**
@@ -32,7 +31,7 @@ own original optimisations.
   Videos and loading screens always play on it.
 - The game's own Brightness setting works in the headset.
 
-**Settings overlay** (Insert, or hold the left menu button)
+**Settings overlay** (Insert, or hold the left menu button, or hold both stick clicks)
 - Tabs: View, First person, Gestures, God mode, HUD, Controls (with a Quest 3 button guide) and
   System. Fine tuning is hidden until you turn on *Show advanced settings*.
 - **Level select** (System tab): jump to a world from your loaded save, keeping its progress,
@@ -95,10 +94,14 @@ the mod hides Astralathe's console window once the game is up.
 
 ## HD texture packs (optional)
 
-Packs such as *Shibanauts HD Mod* are loaded by Astralathe. The pack is not included. Packs need
-Astralathe's one-time unpack of the game's files (about 420 MB): tick the box in the installer, or
-run it again later and click *Unpack for texture packs*. The pack ships without the `mod.json`
-Astralathe needs; the steps are in `READ ME FIRST.txt` under *HD texture packs*.
+Packs are loaded by Astralathe. The one tested is
+[Shibanauts HD Mod](https://www.nexusmods.com/psychonauts/mods/21) by ShibaINK (not included: get
+it from its page). Download it, run `Install.bat`, and drop the `.7z` (or the folder it extracts
+to) on the installer's *HD texture packs* box: it finds the pack inside, puts it in `ModResource`,
+replaces an older copy and turns it on in Astralathe's mod list. Tick *Prepare the game for texture
+packs* for Astralathe's one-time unpack of the game's files (about 420 MB), which packs need.
+Once installed, a pack shows in the box's list: untick it to turn it off (its files stay), tick it
+to turn it back on.
 
 - A pack this size (about 10 GB unpacked) leaves the 32-bit game little spare memory. If it crashes
   after a while, lower `resolution_scale` or MSAA.
@@ -114,9 +117,12 @@ Astralathe needs; the steps are in `READ ME FIRST.txt` under *HD texture packs*.
 | `[graphics] msaa` | `2` | `4` is sharper and slower, `0` is off. |
 | `[graphics] fast_fades` | `0` | `1` = cheaper fading of distant things. |
 | `[vr] cull_fov_degrees` | `99` | How wide the game draws. Raise it if things pop out at the edges. |
+| `[vr] lod_distance` | `0` | How far props and characters keep their full shape, times the game's own; `0` = always. |
+| `[vr] prop_distance` | `0` | How far plants, lanterns and other small props stay before fading out, times the game's own; `0` = always. |
 | `[vr] horizon_lock` | `auto` | Keeps the horizon level; `off`, `auto` or `on`. |
 | `[camera] chase_radius_scale` | `0.756` | Camera distance behind Raz. |
-| `[body] arms` | `1` | First person: `1` Hands only, `0` Full body, `2` Full body with IK arms. |
+| `[body] arms` | `1` | First person: `1` Hands only, `2` Full body (`0`: Full body with the game's own arm animation). |
+| `[body] raz_height` | `1` | First person: your eyes in Raz's own head, the world scaled to match; `0` = set your own eye height. |
 | `[hud] power_slots` | `2` | Power slots on the HUD (`0`), left (`1`) or right hand (`2`). |
 | `[theatre] mode` | `1` | `0` off, `1` cutscenes on a screen, `2` always. |
 | `[god] raz_height_cm` | `15` | How tall Raz looks in god mode. |
@@ -127,9 +133,17 @@ game folder. The overlay changes the same settings while you play.
 ## Performance
 
 Psychonauts is heavily CPU-dependent: on an older processor it may not keep up with the headset
-whatever the graphics settings. Resolution scale and MSAA (System tab), and the advanced *Fast
-fades* and *Skip full-screen effects*, mostly save graphics-card time. *Detail culling* (advanced)
-gives the CPU a little less to draw.
+whatever the graphics settings. The System tab has *Resolution scale*, *MSAA* and a **Quality** /
+**Performance** choice:
+
+- **Quality** (the default) shows everything: full shapes and sharp textures far away, and props
+  that never fade out.
+- **Performance** uses the game's own draw distances, hides tiny far things, fades more cheaply and
+  skips the full-screen effects, which loses the glow and the telekinesis hand and makes far props
+  pop in. The gain is small where the CPU is the limit.
+
+Each of those settings is also there on its own with advanced settings on. Resolution scale and MSAA
+mostly save graphics-card time.
 
 ## Caveats
 

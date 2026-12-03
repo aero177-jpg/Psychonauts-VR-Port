@@ -2,6 +2,163 @@
 
 Newest first. See docs/shaders.md for the shader register layout.
 
+## 2026-12-02 — First person: Raz strafes instead of turning round
+
+**Symptom (user, headset).** In first person in Raz's body, walking back turned Raz round under
+the eyes (the view stayed forward), so a swat, aim or interaction waited for him to turn back.
+Holding lock-on fixed it.
+
+**How the game does it (Ghidra).** The ground movement reads the lock byte (Raz + 0x184) in
+three places, each `mov r8, [r32 + 0x184]` (6 bytes):
+- 0x53C095 in FUN_0053C080: turn-in-place (`TrnLfCycle` / `TrnRtCycle`) and `180.jan`, skipped while locked.
+- 0x53C621 in FUN_0053C560: the run blend, the strafe and back-off table (0x780770 / 0x7807D8)
+  while locked, picked by the angle between his facing (body + 0xC8) and the move.
+- 0x53DF15 in FUN_0053DE80 (from the player update at 0x537D22): the facing. Locked, it turns
+  him to the target (Raz + 0x80, read at 0x53E1F6, through FUN_004E5D90 = *(game + 0x818C)) and
+  returns; with no target it returns at once, so he keeps his facing. Not locked, he turns to
+  the move.
+- The other readers: 0x539E9A (FUN_005391E0: jump while locked is the dodge, `CartwheelLeft` /
+  `Right`, `TumbleForward` / `Backward`), 0x53ADE0 (FUN_0053A120, a power check), FUN_0053B200
+  (lock-on itself), FUN_005F0C70 (the toggle), FUN_005F0AD0, FUN_005B6B40 / 5B6CB0.
+
+**The mod.** Those four reads become `call stub; nop` (`fp_strafe_install`, game_psy.cpp, all
+four or none). The stubs add `g_fp_strafe` to the lock byte, and the target read gives 0 unless
+the real lock is held. So the movement acts as if lock-on were held with no target, and jumping,
+targeting and the float still see the real button. `g_fp_strafe` = the body view with
+`[body] turn_raz` (no new setting). `raz_turn_allowed_seh` then also lets the body turn Raz to
+the head while he moves, on frames where the no-target turn ran (`g_fp_strafe_hits`), so he
+faces the view (within `turn_deadzone`) while walking.
+
+**Simulator (`-Level BVES`, body view, scripted stick, numbers from `Psy-Where`; directions in
+its yaw convention, atan2(x, -z)).**
+- Raz at 44.7. Back: moved at -133 (straight back), yaw still 44.7. Right: moved at 135, yaw
+  44.7.
+- Head turned 90: Raz to -41.5. Forward: moved at -43, yaw -41.5.
+- X while backing: yaw kept.
+- `set body turn_raz 0`: back turned him to 136.6 (the old behaviour).
+- Smoke passes.
+- Not tested: lock-on against an enemy, ledges, poles, swimming. Those use other handlers, so
+  they should be unchanged.
+
+**Headset, then the attack (same day).** Walking no longer turned Raz, but a swat while
+backing still did (psyvr.log: `Raz turns with the head (-176 deg)` right after a melee press).
+- The turn is in Raz's Lua. Dart's `autoOrientToMeleeTarget` (its constant pool: `IsRazZLocked`,
+  `GetPlayerControlCameraRelativeVector`, `GetEntityForwardVector`, `ForEachEntityInRadius`,
+  `bestEnt` / `bestDot`, `RotateTowards2D`) works like this unless locked: take the stick's
+  camera-relative direction (or his forward), then turn him to the entity best lined up with it.
+- `IsRazZLocked` is FUN_005B6CB0 (registered at 0x6F7EE0, name at 0x79DB40). It reads Raz + 0x184
+  at 0x5B6CC7 (`mov al, [edx + 0x184]`), now a fifth stub site. It is its only caller in the
+  scripts (Dart, and the copy in a level pack).
+- `GetLookTarget` (FUN_005B6B40, which returns the target and the lock) is left as it was.
+- Side effect: in the body view the attack no longer turns toward a nearby enemy by itself; it
+  goes where Raz faces (the head), as with lock-on held.
+- Simulator (`-Save lake`, body view, two X presses during each move): Raz stayed at -58 through
+  back, right and left. With `turn_raz 0`, right + X turned him to 30, and back + X to 120.
+  Smoke passes.
+
+## 2026-12-02 — SteamVR over Steam Link (Quest 3)
+
+- **How it runs at all.** The mod uses the active 32-bit OpenXR runtime
+  (`HKLM\SOFTWARE\WOW6432Node\Khronos\OpenXR\1\ActiveRuntime`). With SteamVR set as the OpenXR
+  runtime the game runs through Steam Link (`xr: runtime SteamVR/OpenXR 2.19.6`, Touch profile).
+- **Frames are uneven there.** About 59 fps with game frames alternating near 10 and 20 ms
+  (Virtual Desktop paces them evenly). Anything that assumes one even game frame per headset frame
+  shows it.
+- **Hands jittered in first person in Raz's body while he moved** (walk, strafe, jump; not
+  standing). Cause: his entity update runs before the chase camera's, so the arms (and the drawn
+  body under the head) were placed with the previous frame's seat while the eyes use this frame's:
+  they trailed by one frame of movement, a steady offset with even frames and a jitter with uneven
+  ones. The classic view's gloves had the same lag and were moved to draw time on 2026-11-30.
+  Fix (code only, not yet tried in the game): the update keeps the seat it used; at his first body
+  fragment draw (`body_arms_fix`) every body and pack bone's skinning matrix is moved rigidly from
+  that seat to the current one. Logged every 600 frames:
+  `body: the eyes moved X units a frame on average (most Y) between Raz's update and his draw`.
+- **Gesture speeds were noisy there**: `HandTrack` divided the pose step by the game frame's
+  wall-clock time, not by the poses' own time step, so speeds swung from frame to frame and the
+  "early: still rising" rule fired swats at 2.4 m/s with swat_speed 3.2 (peak = the trigger
+  speed). Fix (code only, not yet tried in the game): `XrFrame::display_time_s` (the poses'
+  predicted display time) reaches the shim as `vr_pose_time()`, and `pose_step` gives the step
+  between the poses a caller saw last and now (0 = the same poses again, -1 = start again).
+  Speeds from poses use it: the melee / push / shield / pound speeds (`swat_frame`), the headset
+  tap's closing speed (`tap_frame`) and Firestarting's stillness (`fire_frame`, which keeps its
+  last speed on repeated poses because it writes the hold every frame). Checked and left on the
+  frame clock: finger curls, view glides and zooms, body turn smoothing (time-based easing, not
+  pose speeds); the raised-hand float, telekinesis aim and the shield's hold use positions only.
+  Headset (Steam Link, 30 fps that run: every frame 33.3 ms, about 20-25 ms of it waiting on
+  SteamVR to take the image): with swat_speed 3.2, 14 of 16 swats peaked over 3.2 (before the fix
+  5 of 11); pushes at push_speed 2.5 peaked 2.60-2.66. The two that peaked under (2.74, 2.85) were
+  "early" triggers: that rule added one frame's rise, which at 30 fps looks 33 ms ahead. It now
+  adds the rise over 10 ms (the frame of the 2026-11-29 Virtual Desktop logs it was tuned on),
+  whatever the frame rate.
+- **Third-person zoom: zooming out jumps and stutters, zooming in is fine** (Steam Link,
+  2026-12-02; not known whether other runtimes show it). zoom_frame times its zoom on the frame
+  clock correctly, so the frame rate would not make out worse than in. Suspect: the game changes
+  the radius (+0x968) itself when it is larger (another writer at 0x4CA64A; collision or a
+  limit), and zoom_frame takes that as the game's new base and multiplies by the zoom again.
+  Logged now: `camera: the game changed the distance while zooming: wrote W, read R`.
+- **Holding the left menu button does not open the settings** there: SteamVR probably keeps that
+  button for its dashboard on Quest over Steam Link (not confirmed). A first fallback (both
+  clicks held 1.5 s opened the overlay, on top of their recentre) worked in the headset. Then,
+  at the user's request: `[controls] sticks_menu` (live, default 1): both stick clicks together
+  are a second pause button. `from_controllers` (vr_pad.cpp) sets Start while both are down, so
+  `start_hold` treats them exactly as the menu button: a tap pauses the game, a hold of
+  `[overlay] vr_open_hold` (0.6 s) opens or closes the overlay. They no longer recentre (F8, the
+  overlay's Recentre button, or the runtime's own recentre, which the mod follows); with
+  sticks_menu = 0 they recentre as before. Both clicks are kept from the game while down.
+  The right stick's tap (view reset) now ignores a left click within 150 ms before, during, or
+  150 ms after it (the reset waits 150 ms for it), so an uneven press of both sticks is not
+  also a view reset. Controls tab: toggle "Both sticks: pause and settings"; the button guide
+  follows it.
+- **Swats fired under swat_speed (Virtual Desktop too, not the pose-time change).** Headset log
+  (VD, 10 ms frames, swat_speed 3.2 "Low"): 12 of 17 swats were "early" triggers, 9 of them at
+  2.1-2.6 m/s and 5 never rising past 3.0. The early rule counted a speed past 60 % of the
+  threshold whose current rise would pass it in one more frame; mid-swing rises of 0.6 m/s a
+  frame are common, so most swats fired from about 2 m/s whatever the setting. Now from 85 %
+  (`kEarly`, swat_frame; also push and pound, which share `passes`). Not yet tried in the headset.
+- **The psi blast flew beside the view in first person** (user: a little to the right, any scale
+  or height, full body and hands only). The head-aimed direction was right, but the shot starts at
+  HeadJA_1's world position (FUN_004C30C0 -> FUN_005F3520), which is not where the eyes are, so it
+  flew parallel to the line of sight, off to one side. FUN_005F3520 (thiscall on the blast object:
+  start point, shot index; prologue 55 8B EC 83 EC 5C; one caller, 0x4C3126) is now detoured: in
+  the body view (`g_body_drawn` and the chase camera in its normal mode) with blast_with_head, the
+  start is 0.20 m ahead of and 0.08 m below the eyes (room metres along the head's axes, through
+  the seat), and the aim point is taken from the eyes too. psyvr.log, first 20:
+  `blast: started at the eyes; the head bone was R right, U up, F ahead of that (units)`, which
+  will show the actual offset. Simulator: the hook installs, smoke passes; no blast fired (the
+  simulator gives none).
+- **Flicker at ground intersections (rocks in sand, shore waves; worst in first person, some in
+  classic, none in god mode): depth fighting from rounding in the per-eye matrix. Fixed.** Found on
+  `lake` in the body view, with the user nudging the stick in the simulator: over 20 shots the
+  rocks' top outlines did not move, only their outlines against the sand (and the bridge's) did.
+  Each eye's WVP was `WVP * inverse(P_game) * view_to_eye * P_eye`. The inverse rebuilds the
+  vertex's homogeneous 1 as `(c8 - q*c9) / q32`, two nearly equal rows subtracted, and `q`, `q32`
+  were estimated per draw the same way (`q32 = c8.w - q*c9.w`). For meshes whose origin is
+  thousands of units away (terrain, rocks) both round to about 1e-4, differently per draw and per
+  frame. With the eyes at the game camera (god mode) the error cancels; with the eyes away from
+  it (first person: the game camera sits 150 units behind, classic: a small lift) it shifts each
+  draw's depth, so rock and sand traded places along their meeting line. Now
+  (`psy_stereo_math.h`): the game-view matrix is built directly as `(c6/sx, c7/sy, c9)` with an
+  exact 1 (`psy_view_from_wvp`), and all draws of one projection share one pair of depth terms
+  (`psy_share_depth_terms`). Simulator: the rock edge holds still; headset check pending.
+
+- **The game's graphics settings (Apply) left the HUD and menus stretched until a restart.**
+  The VR back buffer size is no display mode, so the menu's resolution list falls back to its
+  first entry: the player's `DisplaySettings.ini` was saved as 320x200. Apply writes that size into
+  the renderer (0x7914A8 + 0x2C4 / + 0x2C8, the fields the startup sync sets) and Resets the
+  device; the Reset hook sized the back buffer for VR but the game rebuilt its targets and 2D
+  layout from its own fields. Now the Reset hook in VR also sets those fields back to the back
+  buffer's size (`game_keep_renderer_size`, log `display: the game reset its device for ...`). The
+  ini keeps the menu's size; the startup sync corrects it at the next launch. The Options pages
+  take the mouse only, so the simulator test stopped at the menu; headset check pending.
+
+- **Gesture presets raised from a headset session's peaks** (Virtual Desktop, swat_speed 3.2,
+  push_speed 2.5, after the 85% early rule): swat peaks 3.06, 3.22, 3.66, 3.72, 3.85, 3.88, 3.95,
+  4.19, 4.92, 5.80, 5.88 m/s; pushes forward 2.29 and 3.03; push down (Levitation) triggered at
+  2.19 .. 2.59. Still "a bit sensitive" at 3.2. Swat Low / Medium / High now 5.5 / 4.2 / 3.2
+  (were 3.2 / 2.4 / 1.8; default 4.2, the user's pick), push 4.2 / 3.5 / 2.9 (were 5.0 / 3.5 / 2.5; nobody's
+  two-hand push reached 5). Levitation's push down now gets the `motion: peak` line too, so its
+  peaks are in the next log.
+
 ## 2026-11-30 (release prep) — cheats and saves, checked; more defaults
 
 - **What saves on its own.** The save function `FUN_0054E610` has five callers: the level-load
@@ -669,3 +826,48 @@ Also seen: `Run-Smoke` on `gpc` fails "disparity sign" (band shifts -61, 32, 3, 
   - **Fire's release** now clears the held byte only while fire itself holds it. Before, it cleared the byte every frame its gesture was not allowed, and that would have dropped the shield.
 - **Simulator** (`lake`, push_speed 1 for the stepped scripted hands): the sweep raised the shield (the orange bubble round Raz; shot `shield_L.png`). Held in state 4, it dropped on hands together after 2.3 s. On a long hold the game ended it after 4.4 s (PsiShieldDuration).
 - **Not yet tried:** the headset, whether 0.55 m is a comfortable drop width, and a sweep while a fire burn is going (refused: fire is holding).
+
+**Texture packs without mod.json; installer drop box (2026-12-02).** Correction to the 0.1.1 steps: Astralathe does not need a `mod.json`. In its V2.1.1 source (Astralathe/ModFS.cpp, `LoadAllModData`) a ModResource folder without one (nor one in a direct subfolder) is registered as a "legacy" mod whose ID and name are the folder name ("Warning: Couldn't find a mod JSON at ..."), and `InitLoadOrder` turns on and appends to `astralathe_mods.txt` every mod not yet listed there ("Adding new mod: ..."). The file is `<folder>,1|0` per line, in load order, keyed by folder name (case-sensitive). A folder in `ModData` is never loaded: that is Astralathe's own data folder (`./ModData/`), and a pack put there was the cause of a "textures don't load" report. Shibanauts HD Mod (Nexus Mods, psychonauts mod 21) Final 1.1 is a solid LZMA2 7z, 2.7 GB packed and 10.2 GB unpacked, holding one folder `Shibanauts HD Mod\textures\...` (9,962 .dds plus a few .psd / .tga / desktop.ini) and no mod.json. The installer's new HD texture packs box (drop, paste, File... / Folder..., or `-TexturePack <path>` in text mode) looks for the single folder that holds a `textures` folder with .dds files, at the top or up to two folders down. Archives are read with Windows' own tar.exe (bsdtar 3.8 on Windows 11 reads 7z, rar and zip; listing the 7z takes under a second), falling back to 7-Zip. The pack is extracted to a staging folder in the game folder and then moved into `ModResource\<its folder name>`. Copies in the game folder (ModData) are moved, and folders elsewhere are copied with robocopy. An earlier copy is removed first: same folder name, same mod.json id, or both names starting with "shibanauts", which catches the old hand-made `ShibanautsHD`. Then its `astralathe_mods.txt` line is set to `,1`. No mod.json is written. Tested on a fake game folder: zip, 7z, a 7z with textures at the top (named from the archive up to " - "), a wrapper folder, a ModData folder, already in place, two packs (refused), no textures (refused), and the game folder (refused). Detection on the real download gives `Shibanauts HD Mod`, 9,962 textures, with both tar and 7-Zip. A full 10 GB extraction and a game start with the legacy-loaded pack were not run.
+
+**Purple sky with Shibanauts HD Mod: what the pack's skies are (2026-12-02; not reproduced yet).** Users of the released 0.2.0 report a purple sky with the pack; not seen here with the earlier pack build, and the Final 1.1 build has not been started in VR yet. Format scan of Final 1.1 (9,962 DDS): 2,525 DXT1, 3,209 DXT3, 4,151 DXT5, 48 A8R8G8B8, 28 X8R8G8B8 and 1 RXGB (`BV_onewaysign`); no DX10/BC7 headers, so nothing the game cannot parse by type. Nearly all sky textures are uncompressed 2048 x 2048 (or 2048 x 1024) with **one mip level**, 16 MB each, replacing DXT1/DXT5 originals of 256 or 512 with full mip chains (for example `BB_BasicBraining\skydome_clouds.dds`, `SA_SashaBrain\SA_skybox_*.dds`, `CA_Campgrounds\CA_Skybox_NIGHT_midsky.dds`). Some are X8R8G8B8 with the unused byte 0 (`AS_Asylum\AS_Skybox_clouds01/02`, DXT1 in the game); several A8R8G8B8 ones are alpha 0 throughout (`SA_skybox_2`, `SA_skybox_back`, `CA_Skybox_NIGHT_middlelayer`, `ca_clouds03`). About 40% of the pack's sky files match no game path and are never loaded. The game's texture loader (`FUN_0047fcc0`) returns a built-in fallback, `*(game + 0x8144)` (string `?:ErrorTexture`), whenever creating a texture fails, and the game prints `Texture preload error: '%s' <%s>` and `Out of memory, reducing texture at run time: %s` (both reach astralathe.log as `Game:` lines). Candidates for the purple: that fallback texture (its colour not checked yet), or a sky layer drawn see-through because of alpha 0 showing the clear colour behind it. Our own sky code keys on the draw's WVP, not its texture, and the full-screen tint rule only takes Sprite.vsh quads. Next: a user's astralathe.log / psyvr.log and level, or a simulator run of the pack's sky levels.
+Simulator with the pack (same day; Final 1.1 installed into the Steam copy by the installer's `-TexturePack`, `native_assets` left empty as the installer's "skip" leaves it, `skip_fullscreen_passes = 1` as in every harness run): Astralathe loaded it as a legacy mod (`No mod.json found` ... `Mod Shibanauts HD Mod (Shibanauts HD Mod) enabled!`, `Mounting mod`), confirming the no-mod.json reading. CARE: sky normal (yellow-green clouds, head pitched 45 deg both ways), address space 1,084 / 2,048 MB. BBA1 starts inside the recruiting tent (no sky). LOMA hung in the simulator's xrEndFrame (NVIDIA driver) after the level's scripts ran, like the known BVRB / SACU simulator hangs. ASGR starts with the lungfish cutscene on the theatre screen (its sky teal). No `Texture preload error` or `Out of memory, reducing texture` lines in any run. Not reproduced. Left untried: the full-screen passes on (the players' setting), and a level reached in play where the pack's alpha-0 X8R8G8B8 sky layers (`AS_Skybox_clouds01/02`) are drawn.
+
+**Vsync off in VR by default: `[graphics] vsync = -1` is now "auto" (2026-12-02).** The user found the game's vsync on and costing frame rate. The game creates its device with `PresentationInterval = 0` (`D3DPRESENT_INTERVAL_DEFAULT`, i.e. one vblank), and until now `-1` passed that through, so every VR session waited for the monitor on the desktop window's Present, on top of xrWaitFrame's pacing by the headset. `-1` now means: IMMEDIATE while VR runs (`vr_ready()`, decided in Direct3DCreate9 before the device exists), the game's own value when it runs flat, where vsync keeps the frame rate down (some reports say the game is unstable at very high rates). `0` and `1` force off / on as before. Applied at CreateDevice and at every Reset (the game's Options VSync resets the device); `src/proxy/vsync.h`. Existing psyvr.ini files already hold `vsync = -1`, so they get it with no change. Simulator: `game asked ... interval=0x0`, `present interval forced to IMMEDIATE by [graphics] vsync = -1 (auto: off in VR)`, created with `interval=0x80000000`. Not yet measured in the headset.
+
+**Turning a texture pack off in the installer (2026-12-02).** Astralathe skips a mod whose line in `astralathe_mods.txt` is `<folder>,0` (the same switch as its in-game F10 mod list), so a pack can be turned off without deleting its files. The installer lists the packs in ModResource (folders with a `textures` folder, not PsyVR) with a tick box each; a folder missing from the file counts as on, since Astralathe adds new mods turned on. A click rewrites only that line (or appends it), keeping the load order; the list is greyed out while the game runs. Text mode: `-PackSwitch "<folder>,0|1"`. Tested on a fake game folder (text functions and real clicks in the window); not yet tried in game.
+
+**Distance detail: mesh LODs and the camera's detail switch (2026-12-02; simulator, `lake`; not yet in the headset).** User report: walking away from the beach shack, lanterns and plants change shape, then vanish. Three separate mechanisms, all found and now controllable: mesh LODs, the camera's detail switch, and prop streaming (the fade-out).
+- **Mesh LOD pick.** FUN_00437A70 (thiscall: mesh instance, camera slot; 8 callers in the draw code) returns the LOD level: the distance from the current camera (FUN_0050E570, +8..+0x10) to the instance's box (FUN_00438900 / FUN_00694520), plus a debug bias `*(game + 0x8C94) + 0x14` when that pointer is set (null in play), then the first level k (1 = full) whose threshold in the mesh's table (`mesh + 0x7C`, count at `mesh + 0x79`) is not below the distance. A slot index of 9 or more gives the last level; a locked instance (`+0x94` bit 0x20, Lua `LockMeshEntityLODLevel` -> 0x4379B0) gives `+0x1CC`. Raz's thresholds are 1000 and 2000 units (10 and 20 m). The debug `LOD Override level` (game + 0xFC) is not "full detail": level 1 there made about 100 mesh draws vanish. **`[vr] lod_distance`** (live, default 4, 0 = always full, else 1..50): the bias block 0x437B13..0x437B49 is replaced by `fld [ebp-8]; fmul [g_lod_distance_mul]; fstp [ebp-8]; jmp 0x437B49` (`lod_install`, game_psy.cpp), the multiplier 1 / lod_distance in VR and 1 otherwise. At the shack from about 45 m: 431.7k primitives at 1, 431.8k at 2, 439.2k at 4, 455.1k at 0 (+5 %), draws 1117 -> 1130.
+- **The camera's detail switch.** The entity prepare (0x43E4B0) and the render-item prepare (0x448C90) read the camera `**(game + 0x1CC)`; its byte `+0x15C` (1 in play, 0 for cutscenes: the cutscene check at 0x43F0xx uses it too) turns on: (a) the detail level `entity + 0x9C` / `item + 0x3C` = max(nearness 1000..8000 units, screen size 10..400 px; constants 0x703EDC..0x703EE8 and 0x70470C..0x704718, each read only by these two functions), which above 0.5 (0x7046EC, shared) adds the dynamic light and shadow passes and with `DetailCulling` fades the entity; (b) a 2400-unit gate (0x703EEC) on an entity update list (game + 0x8FA4); (c) a per-fragment fade (`+0xA0` / `+0xA4`) by a distance ratio 0.35..0.45 and a screen size of 230..300. Written 0 live (`poke cam+15C`): a seagull and fireflies that were missing appeared (+20 draws); the shack's props were unchanged. **`[vr] full_detail`** (live, experimental, default 0) holds it at 0 on the current camera and puts back 1 only on the camera it cleared.
+- **Headset (user, same day):** the LOD change looked right (the slider's steps are hard to see: only meshes with LOD levels change, between 10 and 20 m); `full_detail` 1 visibly sharpened the textures of some far props (their close-up detail). Neither touched the props fading out round the boathouse: that is a third mechanism, below.
+- **Prop streaming (the fade-out, then gone).** FUN_004273D0 (thiscall: manager `*(game + 0x1DC)`, float dt; one caller, 0x4FD34A in the level update FUN_004FBDA0) streams a level's small props. Records of 0x34 bytes (count `[0] >> 5`, array at +8): position +8, entity +4, squared distance from camera 0 (`FUN_004FA580(0)`, its +8..+0x10) at +0x28, state +0x30 (3 = loaded, 1 = not). A record closer than `sqrt(mgr + 0x44)` is loaded (FUN_00427A20; at most `mgr + 0x54` = 10 a frame) and fades in; a loaded one's target opacity is 1 inside 0.85 of `sqrt(mgr + 0x48)` (0x703AE8 = 0.15), falling to 0 at it, approached at 4 / s (0x703AEC) into the entity's opacity `+0xF8` (FUN_004450F0); past it the entity is unloaded (FUN_00427B30). On the lake shore (CABH): 52 records, both radii 5200 units (2.704e7 squared), so props fade from 44 to 52 m and vanish. The entity's opacity (FUN_00445130: `+0xF8` x `[+0x108]+0x18` x `[+0x104]+0x24` x (1 - (1 - c) x `[+0x108]+0x10`), c at 0x703EBC) below 1 sends its draw through the fade cycle (FUN_0044DB10: clear a texture, draw the entity, blit it with that alpha, FUN_005163B0 "Blit Texture"), the cycle `fast_fades` and `skip_fullscreen_passes` act on: with full-screen effects skipped, fading props are not drawn at all. **`[vr] prop_distance`** (live, default 2, 0 = never unloaded, else 1..20): a hook on FUN_004273D0 multiplies both squared radii by its square for the call and puts them back after (the function only reads them). Simulator, boathouse view from about 45 m: at 1, 44 of 52 loaded and 7 fading (opacity 0.001 .. 0.75); at 2, 52 loaded and 1 fading (the farthest, 93 m); at 0, none fading; draws 1101 .. 1107.
+- The entity prepare's own fade (0x43F529 .. 0x43FAE5, `entity + 0xA0`) is a different one: reset to 1 each frame, then for entities whose mesh has the flag `[+0x18]+0x78`, outside cutscenes and with the camera's detail switch on, min(a distance fade in the frame of a volume at `entity + 0x6C` (0.35 .. 0.45 of it, 0x703FBC / 0x702104), max(`+0xA4`, a size fade 300 .. 230 px, 0x703FB8 / 0x703994)), `+0xA4` easing to 1 or 0 with a check through `game + 0x198`'s vtable +0xE8 (arg 4). Not seen acting at the boathouse; `full_detail` skips it.
+- Other levers seen, not used: Lua `SetDetailCullingRange(a, b)` (camera +0x50 / +0x54, the detail fade range), `SetMaxViewDistance(entity, d)` (entity +0x60), `SetSimulationCullDistance`.
+- New research tools: the pipe's `poke <where> <hex dword>` (also into read-only data) and `cam` as a `peek` / `poke` base (`**(game + 0x1CC)`); Ghidra scripts `FindDispRefs.java` (instructions using a displacement, optionally only in functions that reference an address) and `DisasmFunc.java`.
+
+
+**Invisibility eye glow hidden in first person in the body (2026-12-02; simulator, `lake`).** The glow is Raz's Lua effect `rInvisibilityFX` (a table: `run`, `show`, `hide`, `stop`, `leftEyeEmitter`, `rightEyeEmitter`, `iNumPEs`); Dart's `onFirstPersonCamera` hides it in the game's own first-person look, but the mod's view in Raz's body never goes through that. `Dart_hooks.lua` now has `PSYVR_EYE_FX(dart, on)`: it wraps the effect object's `run` and `show` (rawset on the instance, once, marked `psyvr_wrapped`) so they hide it while `PSYVR_HIDE_EYES` is 1, and hides or shows it on a change (show only outside the game's first-person mode). Called from `onPostBeginLevel` (new level's effect) and from `game_frame` when `g_body_drawn` changes (`body: invisibility eye glow hidden / shown` in psyvr.log). Simulator: the hook loads (camera radius line still logged, no Lua error), the effect is wrapped, toggling works. Not seen: the glow itself (invisibility not triggered from Lua; at eye height 176 the eyes are above where it sits); to be confirmed in the headset. Setting: `[body] hide_eye_glow` (live, default 1; overlay First person tab, "Hide invisibility eye glow"); logic ABI 57.
+
+**Settings menu rework (2026-12-02, the user's list; overlay).** Full body's preset now uses IK arms (`arms = 2`; no longer labelled experimental or behind advanced settings; the checkbox shows under Full body only). `[body] raz_height` defaults to 1 and is a preset key (both presets on; each keeps its own choice, Reset preset turns it back on). With it on, the First person tab shows what is in use: the eye height greyed at Raz's 107, and "World scale (first person)" as `world_scale * 107 / eye_height` (saved back through the inverse), so switching the toggle visibly moves both; it sits above those two sliders. The other world scale is labelled "World scale (all views)". The Gestures tab's toggles are the player's list of gestures: grouped (Attacks, Movement, Talk and powers, Aiming) and named "move: what you do". Advanced now: Horizon lock sky (was "Hold the sky", right under Horizon lock), Camera shake, First person in view switch, Raz turns with your head. Hide wrists, Fingers curl and Thumbs up left the menu (`[body] hide_wrists` / `finger_curl` / `thumb_up` still work). The controller guide calls the left trigger "Lock on".
+
+
+**Quality / Performance preset; what the settings cost on a laptop (2026-12-02; simulator).** The System tab shows Resolution scale, MSAA and two buttons, Quality (default) and Performance; the settings behind them are listed under them with advanced settings on. No key records the choice: `config_graphics_preset` compares six keys (`[vr] lod_distance`, `prop_distance`, `full_detail`, `detail_culling`, `[graphics] fast_fades`, `[debug] skip_fullscreen_passes`), and any other mix shows "custom". New defaults, the Quality values: `lod_distance` 0, `prop_distance` 0, `full_detail` 1. Quality never unloads streamed props; memory over a long session, and with a large texture pack, has not been measured.
+
+Timings: RTX 3070 Laptop and i7-10875H, `lake` shore facing the water, `resolution_scale` 1.65 (about a Quest 3's 4224 x 2310) and MSAA 8, 25 s each, GPU load from nvidia-smi. Quality 86 fps, Performance 90 fps, Quality again 86 fps; GPU about 4.8 / 4.3 ms a frame and about 40 % busy; the game process about 1.7 cores. So the game thread is the limit there, and the preset gains about 5 %. The 4x water reflection targets (rt_scale.h) against the game's own size, from separate launches (temporary override, removed): 86 / 86 fps with 4x, 83 / 83 with 1x, 4.8 ms GPU a frame both ways. No measurable cost on this machine, so they stay on with no setting. Not measured on a weaker GPU or with the headset runtime's own load.
+
+**Clairvoyance: the picture of Raz (2026-12-02; draw log from a headset session, Boathouse).** Seen through another character's eyes, Raz is a flat cartoon picture standing in the world: a lit, double-sided quad (`vs 2f2f753e`, 2 triangles, 4 vertices, cull none, a 1024 x 1024 DXT1 texture, z test and z write on), drawn a second time additively with the same texture (`vs 9fb9281c`). Its object matrix has no scale; its origin was on the camera's axis (view x 0), 379 units in front and 110 below it, near the middle of the picture, so the picture is centred on its origin rather than standing on it. Stereo draws it as an ordinary 3D object, so it looks as big as it really is in the level, which in the headset is very large (user: "the billboard is huge"). The camera-locked haze in front of the eyes is a different draw (`vs 3c722da8`, a 1024 x 1024 A8R8G8B8 texture, a sky-style matrix with no translation, so the mod puts it at infinity); that is intended. **The mod** (`[vr] clairvoyance_raz_scale`, default 0.5, 0.1 .. 1, live; overlay slider "Clairvoyance Raz size"): while clairvoyance is on (game + 0x8463 / + 0x8464, `game_clairvoyance_active`, LogicHost ABI 58), a camera draw whose model x axis is the view's x axis, whose model y / z have no view x and unit length, and whose origin is on the camera's axis is taken for the picture (stereo.cpp `card_candidate`; both passes match). Its model axes are scaled about the middle of its bottom edge, from the vertex box, so he stands on the ground. Headset-tested at 0.5 by the user: "looks perfect".
+
+**Targets picked by the head in first person (2026-12-02 / 03; headset).** The user: in first person, in a group of targets (Sasha's three practice targets, people to talk to) the lock-on and the blue glow went to one beside the one looked at, and the choice was hard to follow.
+- **One picker for both.** The blue glow is the same picker as lock-on: FUN_00443600 (an entity with flag 0x40 and not 0x80) calls FUN_00442860(0, 0, 0) and sets the result as Raz's target (vtable + 0x80). The lock press (FUN_0053B200) picks (0, 0, 0), sets it, then the toggle FUN_005F0C70: a target with flag 0x400000 is locked as it is; otherwise it picks again with prev = that target and flags 0x400000, then 0x800. With a prev the picker measures from prev's position and never returns prev.
+- **The candidates**: FUN_005F1630 (Raz's vtable + 0x78, only Raz's class; prologue 55 8B EC 81 EC FC 00 00 00), thiscall (list, max weight out, flags, dir, origin). Every entity in a box of half size Raz + 0x11C round him that passes FUN_004423B0 (its weight, given the flags) and FUN_005F1090 (dir, origin) goes into list = { entries, count }, 12 bytes each { entity, weight, score }. The picker then scores weight x facing x (constant / distance); a weight of 0 is never picked; the best is checked for line of sight.
+- **First try, the head as dir only** (picker detour, prologue 55 8B EC 83 E4 F0): "not a major difference". The facing is measured from Raz's feet (or prev), so up close a target straight ahead of the eyes is off to the side or below; looking down at one near, the dot went negative and nothing was picked. The log showed the soft target flicking between a target, nothing and its neighbour every 0.1 s with a candidate 3 .. 6 degrees from the view's middle, so a lock press took whichever was there.
+- **The mod now** (`[body] target_with_head`, `target_cone` 15 degrees, 0 .. 45, live; overlay "Target cone"): in first person in his body, a pick with no dir sets a head pick (eyes and forward in world) and passes a dir; the candidates hook measures each one's angle from the eyes to the nearest of five points up a 170-unit segment above its position (Raz's up), so a person is centred by looking at any part of them. Inside the cone it scores weight x (1 - angle / cone)^2 / sqrt(distance), x 1.5 for the current target (no flicker); the others in the cone keep weights in proportion (fallbacks for line of sight), the rest 0, and the dir is aimed from the picker's origin at the choice, so the game's own facing cannot veto it. Nothing inside: the game's own choice.
+- **Debug** (`[debug] show_targets`, overlay "Show target markers"): a ring the size of the cone 2 m ahead, fixed to the view, and a dot on each candidate at its measured point (green picked, yellow in the cone, red out, white the game's choice), hud.cpp `hud_target_debug` at Present. psyvr.log: `target: soft|lock picked ...` with every candidate's angle and weight.
+- Headset: the cone made the glow "much better". With the choice-aimed dir the lock press took the glowing target (no `target: lock` re-pick in the log: the practice targets have flag 0x400000), "almost": a held lock moved with a right stick flick but not with the head.
+- **A held lock follows the head** (`lock_follow_frame`, game thread at Present, not on a loader thread): while Raz + 0x184 is set, every 0.15 s a head pick runs with the flick's flags (0x400000 when the current target has it, else 0x400800) and no prev; a different target the mod chose inside the cone becomes the lock through Raz's vtable + 0x80 (target, 1, 1), as the flick path sets it. The current target's 1.5 bonus is the hysteresis; looking away from every target keeps the lock. psyvr.log: `target: the lock follows the head`. Not yet tried.
+
+**The ghost arm's drift in first person, and a swing's aim (2026-12-03; static, then built; smoke passes; not yet tried in the headset).** The user, in Sasha's gallery with many enemies and much running and turning: the ghost arm of a swat or push drifted to the side, sometimes low or high.
+- **How the arm is placed** (strings of the compiled `Scripts\global\props\DartMeleeHand.lua`; the logic not yet disassembled): `statePunch` copies the player's `getPosition` / `getOrientation` onto the arm every frame while `bTrack`, so a turn of Raz during the swing swings the arm with him. `calculatePunchOffset` reads `self.target` (with `getHead`, `GetEntityUp`, `GetEntityForwardVector`, `CrossProduct`, `GetAngleBetween`, `maxPitchOff` / `minPitchOff`, `setScale`, `sqrt`): the arm pitches (within limits) and is scaled toward its target. `go` sets `target` and `bTrack`.
+- **Why it drifted:** in first person Raz's facing follows the head with turn_seconds and a deadzone, and while running and spinning it lagged, so the arm slid sideways mid-swing. Its target is most likely Raz's soft target, which follows the gaze (target_with_head), so a swing one way while looking at another enemy pitched and stretched toward that one. The gestures themselves are judged in the head's frame.
+- **The mod** (body view with turn_raz, `g_fp_strafe`): at a swat or push trigger the swing's direction is the level direction from the head to the hand (both hands' middle for the push; under 12 cm level, the head's forward), refined at each new peak of its speed; for 700 ms (`kMeleeAimMs`) target picks use it instead of the gaze (`head_forward_world`), with nothing in the cone giving no target unless hard-locked, and a pick runs at the trigger so the arm's `go` gets it. Raz is held level-facing his target, or the swing's way (`melee_aim_hold_frame`, from body_pose_frame, which skips the head turn meanwhile); a held lock-on is kept; lock_follow_frame waits. psyvr.log: `body: melee #N aim +X deg from the head; target ...`. astralathe.log: the arm's lines end with `target <Name>` or `target none`.
+- **Headset, first try:** not lined up yet; without lock-on, in a group, swats went to the side or behind; lock-on held while looking at an enemy hit it. astralathe.log confirmed **the arm's target is Raz's soft target** (`target none` exactly when the mod cleared it, `CensorMeleeB1` when it picked one). psyvr.log: a swat's trigger comes early with the hand still at its start side, 25 .. 40 deg off the head, its peaks about 0; the target was picked round that biased way and Raz then faced it. **Now:** a swat's trigger takes the head's level forward (the peaks refine it), a push the hands' middle; Raz faces his target only when it is over 60 units away level (closer, its direction is noise, behind included) and within the cone + 10 deg of the swing, else the swing's way. Not yet tried. Tried in the headset the same day (Sasha's gallery, the Censors; 106 swings): with lock-on held 25 of 31 hit; with the mod's own target 21 of 45; with no target 2 of 30 (many likely at nothing). The arm's target matched the mod's pick every time. The user: the misses were enemies very close. On 25 swings (a diagnostic log, since removed) Raz was found 25 .. 59 deg off the swing's way on the swing's second frame (and once or twice after), so something still turns him at the start of an attack (likely the Melee state's own facing); hits among those were 11 of 25, no worse than the rest, so it was left. Not logged yet: the target's distance at the trigger, which would show whether the close misses are inside the arm's reach.

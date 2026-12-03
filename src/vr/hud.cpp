@@ -14,6 +14,10 @@ namespace psyvr
 {
     namespace
     {
+        // [debug] show_targets: small marker textures (premultiplied alpha),
+        // made once: 0..3 dots (red, yellow, green, white), 4 the ring.
+        IDirect3DTexture9* g_marker_tex[5] = {};
+
         IDirect3DDevice9* g_device = nullptr;
         IDirect3DTexture9* g_texture = nullptr;
         IDirect3DSurface9* g_surface = nullptr;
@@ -207,6 +211,12 @@ namespace psyvr
             g_power_tex->Release();
         g_power_surf = nullptr;
         g_power_tex = nullptr;
+        for (IDirect3DTexture9*& t : g_marker_tex)
+        {
+            if (t)
+                t->Release();
+            t = nullptr;
+        }
         g_power_failed = false;
         g_power_used_this_frame = false;
     }
@@ -633,6 +643,102 @@ namespace psyvr
         }
         hud_draw_panel_eyes(device, back_buffer, g_power_tex, panel, head, half_w, half_h, u0, u1, false, false,
                             false, fade);
+    }
+
+    namespace
+    {
+
+        IDirect3DTexture9* marker_texture(IDirect3DDevice9* device, int kind)
+        {
+            if (g_marker_tex[kind])
+                return g_marker_tex[kind];
+            static const unsigned kColour[5] = { 0xFF3030, 0xFFE020, 0x30FF40, 0xFFFFFF, 0xFFFFFF };
+            const unsigned n = 64;
+            IDirect3DTexture9* tex = nullptr;
+            if (FAILED(device->CreateTexture(n, n, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr)) || !tex)
+                return nullptr;
+            D3DLOCKED_RECT lr{};
+            if (FAILED(tex->LockRect(0, &lr, nullptr, 0)))
+            {
+                tex->Release();
+                return nullptr;
+            }
+            for (unsigned y = 0; y < n; ++y)
+            {
+                unsigned* row = reinterpret_cast<unsigned*>(static_cast<unsigned char*>(lr.pBits) + y * lr.Pitch);
+                for (unsigned x = 0; x < n; ++x)
+                {
+                    const float dx = (x + 0.5f) / n * 2.0f - 1.0f, dy = (y + 0.5f) / n * 2.0f - 1.0f;
+                    const float r = sqrtf(dx * dx + dy * dy);
+                    // Dot: filled with a dark rim. Ring: a thin circle.
+                    float a = 0.0f, lum = 1.0f;
+                    if (kind < 4)
+                    {
+                        a = r < 0.95f ? 1.0f : 0.0f;
+                        lum = r < 0.7f ? 1.0f : 0.2f;
+                    }
+                    else
+                        a = fabsf(r - 0.96f) < 0.03f ? 1.0f : 0.0f;
+                    const unsigned c = kColour[kind];
+                    const unsigned rr = (unsigned)(((c >> 16) & 255) * a * lum);
+                    const unsigned gg = (unsigned)(((c >> 8) & 255) * a * lum);
+                    const unsigned bb = (unsigned)((c & 255) * a * lum);
+                    row[x] = ((unsigned)(a * 255.0f) << 24) | (rr << 16) | (gg << 8) | bb;
+                }
+            }
+            tex->UnlockRect(0);
+            g_marker_tex[kind] = tex;
+            return tex;
+        }
+    }
+
+    void hud_target_debug(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer)
+    {
+        if (!config().debug_show_targets || !device || !back_buffer)
+            return;
+        TargetDebugRoom d;
+        Mat4 head;
+        if (!game_target_debug(&d) || !vr_head_in_room_metres(&head))
+            return;
+        const float u0[2] = { 0.0f, 0.0f }, u1[2] = { 1.0f, 1.0f };
+        // The cone: a ring 2 m ahead, fixed to the view.
+        if (d.cone_deg > 0.0f)
+        {
+            const float dist = 2.0f;
+            Mat4 ring = head;
+            for (int k = 0; k < 3; ++k)
+                ring.m[3][k] = head.m[3][k] + head.m[2][k] * dist;
+            const float r = dist * tanf(d.cone_deg * 0.0174533f);
+            if (IDirect3DTexture9* t = marker_texture(device, 4))
+                hud_draw_panel_eyes(device, back_buffer, t, ring, head, r, r, u0, u1, false, false);
+        }
+        // A dot on each candidate, facing the head, a constant size to the eye.
+        static const int kKind[4] = { 0, 1, 2, 3 };
+        for (unsigned i = 0; i < d.count; ++i)
+        {
+            const float* pos = d.room[i];
+            float to_head[3] = { head.m[3][0] - pos[0], head.m[3][1] - pos[1], head.m[3][2] - pos[2] };
+            const float dist = sqrtf(dot3(to_head, to_head));
+            if (!normalize3(to_head))
+                continue;
+            const float z[3] = { -to_head[0], -to_head[1], -to_head[2] };
+            float x[3], y[3];
+            cross3(head.m[1], z, x);
+            if (!normalize3(x))
+                continue;
+            cross3(z, x, y);
+            Mat4 panel = Mat4::identity();
+            for (int k = 0; k < 3; ++k)
+            {
+                panel.m[0][k] = x[k];
+                panel.m[1][k] = y[k];
+                panel.m[2][k] = z[k];
+                panel.m[3][k] = pos[k];
+            }
+            const float half = dist * (d.state[i] == 2 ? 0.012f : 0.008f);
+            if (IDirect3DTexture9* t = marker_texture(device, kKind[d.state[i] & 3]))
+                hud_draw_panel_eyes(device, back_buffer, t, panel, head, half, half, u0, u1, false, false);
+        }
     }
 
     void hud_draw_panel(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer,

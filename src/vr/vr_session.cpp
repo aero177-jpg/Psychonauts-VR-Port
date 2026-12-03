@@ -22,6 +22,7 @@ namespace psyvr
         bool g_hand_valid[2] = {};
         Mat34 g_aim[2]{};                   // controller aim poses (the menu pointer)
         bool g_aim_valid[2] = {};
+        double g_pose_time = 0.0;           // their display time (s), 0 = none yet
 
         // Recentre origin: yaw and position only, so looking down when
         // recentring does not tilt the world.
@@ -159,6 +160,7 @@ namespace psyvr
             if (a.bPoseIsValid)
                 g_aim[h] = a.mDeviceToAbsoluteTracking;
         }
+        g_pose_time = frame.display_time_s;
         if (hmd.bPoseIsValid)
         {
             // Where the room is anchored (the recentre origin, world-locked
@@ -357,6 +359,11 @@ namespace psyvr
             return false;
         *out = game_from_xr_pose(p.m, 1.0f);
         return true;
+    }
+
+    double vr_pose_time()
+    {
+        return g_pose_time;
     }
 
     bool vr_aim_in_room_metres(int hand, Mat4* out)

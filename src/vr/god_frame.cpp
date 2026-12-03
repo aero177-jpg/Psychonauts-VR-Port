@@ -153,8 +153,6 @@ namespace psyvr
 
         // [body] raz_height: the eyes in his head, the world scale lowered by
         // the same ratio, so eye height over scale (how tall you feel) stays.
-        const float kRazEyeHeight = 107.0f;
-
         float body_eye_height_now()
         {
             return config().body_raz_height ? kRazEyeHeight : config().body_eye_height;

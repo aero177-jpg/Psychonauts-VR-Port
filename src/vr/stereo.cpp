@@ -138,6 +138,10 @@ namespace psyvr
         Mat4 g_eye_m[2];
         Mat4 g_eye_view_from_game[2];
         Mat4 g_eye_proj[2];
+        Mat4 g_eye_vm[2];               // game view -> eye clip (g_eye_m without the inverse)
+        float g_draw_sx = 1.0f, g_draw_sy = 1.0f;
+        float g_depth_kept[4][2];
+        unsigned g_depth_used = 0;
 
         enum Kind { KindMono, KindCamera, KindScreen, Kind2D, KindReticle, KindTint, KindTintOff, KindPicture, KindPower };
         Kind g_kind = KindMono;
@@ -407,6 +411,9 @@ namespace psyvr
                 p.sx = g_proj.sx;
                 p.sy = g_proj.sy;
             }
+            psy_share_depth_terms(&p, g_depth_kept, 4, &g_depth_used);
+            g_draw_sx = p.sx;
+            g_draw_sy = p.sy;
             // A sky: drawn round the camera (the model's origin is the camera:
             // no translation in WVP; near 0.1, no far plane). Its eyes get the
             // head's rotation only, no eye offset or head movement, so it is at
@@ -442,6 +449,7 @@ namespace psyvr
                     g_eye_proj[eye] = vr_eye_projection(eye, p.near_z, p.near_z * 1000.0f);
                     g_eye_proj[eye].m[2][2] = p.q;
                     g_eye_proj[eye].m[3][2] = p.q32;
+                    g_eye_vm[eye] = view_to_eye * g_eye_proj[eye];
                     g_eye_m[eye] = p_inv * view_to_eye * g_eye_proj[eye];
                 }
                 return true;
@@ -453,6 +461,7 @@ namespace psyvr
                     Mat4 view_to_eye = translation(sky ? 0.0f : -theatre.x_units[eye], 0.0f, 0.0f);
                     g_eye_view_from_game[eye] = view_to_eye;
                     g_eye_proj[eye] = theatre_projection(p.sy, theatre.aspect, theatre.ndc_shift[eye], p.q, p.q32);
+                    g_eye_vm[eye] = view_to_eye * g_eye_proj[eye];
                     g_eye_m[eye] = p_inv * view_to_eye * g_eye_proj[eye];
                 }
                 return true;
@@ -481,6 +490,7 @@ namespace psyvr
                 g_eye_proj[eye] = vr_eye_projection(eye, p.near_z, p.near_z * 1000.0f);
                 g_eye_proj[eye].m[2][2] = p.q;
                 g_eye_proj[eye].m[3][2] = p.q32;
+                g_eye_vm[eye] = view_to_eye * g_eye_proj[eye];
                 g_eye_m[eye] = p_inv * view_to_eye * g_eye_proj[eye];
             }
             return true;
@@ -681,14 +691,70 @@ namespace psyvr
         }
     }
 
+    namespace
+    {
+        // Clairvoyance's picture of Raz (docs/findings.md 2026-12-02): seen
+        // through another character's eyes he is a flat, lit quad standing
+        // where he is, turned to the camera about the vertical (its x axis is
+        // the camera's right, its origin on the camera's axis, no scale). At
+        // the game's size it looks huge in the headset, so its model axes are
+        // scaled by [vr] clairvoyance_raz_scale about the middle of its bottom
+        // edge (from its vertex box), and he still stands on the ground.
+        bool g_card_want = false;       // this draw looks like it (before plan)
+        bool g_card_draw = false;       // planned as a camera draw: scale it
+        bool g_card_box_ok = false;
+        float g_card_box[6] = {};       // model space: min x, min y, max x, max y, min z, max z
+
+        bool card_candidate()
+        {
+            if (!g_rt_stereo || !g_have_vs || !g_vs.reads_wvp || config().clairvoyance_raz_scale >= 0.999f)
+                return false;
+            const float* x = g_c[6];    // view x row (times the projection's sx)
+            const float* y = g_c[7];
+            const float* z = g_c[9];    // view z row
+            if (!(z[3] > 1.0f) || !(x[0] > 1e-3f))
+                return false;
+            // Model x = view x only; model y and z with no view x; origin on
+            // the camera's axis; model y, z unit length in view y / z.
+            if (fabsf(y[0]) > 1e-3f || fabsf(z[0]) > 1e-3f || fabsf(x[1]) > 1e-3f * x[0] ||
+                fabsf(x[2]) > 1e-3f * x[0] || fabsf(x[3]) > 0.5f * x[0] ||
+                fabsf(z[1] * z[1] + z[2] * z[2] - 1.0f) > 0.01f)
+                return false;
+            return game_clairvoyance_active();
+        }
+
+        // Scale the model axes of `v` (model -> game view, row vectors) about
+        // the pivot.
+        void card_scale(Mat4* v)
+        {
+            const float s = config().clairvoyance_raz_scale;
+            float p[3] = {};
+            if (g_card_box_ok)
+            {
+                p[0] = 0.5f * (g_card_box[0] + g_card_box[2]);
+                p[1] = g_card_box[1];
+                p[2] = 0.5f * (g_card_box[4] + g_card_box[5]);
+            }
+            for (int c = 0; c < 3; ++c)
+            {
+                v->m[3][c] += (1.0f - s) * (p[0] * v->m[0][c] + p[1] * v->m[1][c] + p[2] * v->m[2][c]);
+                v->m[0][c] *= s;
+                v->m[1][c] *= s;
+                v->m[2][c] *= s;
+            }
+        }
+    }
+
     bool stereo_wants_vertex_box()
     {
         g_box_ok = false;
         g_tint_box_ok = false;
         g_vbox_ok = false;
         g_power_box_ok = false;
+        g_card_box_ok = false;
+        g_card_want = card_candidate();
         const bool fade = g_fade_rt && g_rt_ptr == g_fade_rt;
-        return reticle_candidate() || tint_candidate() || fade || power_candidate();
+        return reticle_candidate() || tint_candidate() || fade || power_candidate() || g_card_want;
     }
 
     void stereo_note_vertex_box(const float* box)
@@ -697,10 +763,12 @@ namespace psyvr
         g_tint_box_ok = box != nullptr;
         g_vbox_ok = box != nullptr;
         g_power_box_ok = box != nullptr;
+        g_card_box_ok = box != nullptr;
         if (box)
         {
             memcpy(g_box, box, sizeof(g_box));
             memcpy(g_vbox, box, sizeof(g_vbox));
+            memcpy(g_card_box, box, sizeof(g_card_box));
         }
     }
     // Water's reflection coordinates through the game camera
@@ -813,12 +881,12 @@ namespace psyvr
         {
             if (!g_vbox_ok || g_kind != KindCamera)
                 return false;
-            const Mat4 game = psy_wvp_from_regs(g_wvp);
+            const Mat4 view = psy_view_from_wvp(g_wvp, g_draw_sx, g_draw_sy);
             const float half = (float)(g_rt_w / 2);
             for (int eye = 0; eye < 2; ++eye)
             {
                 float r[4][4];
-                psy_regs_from_wvp(game * g_eye_m[eye], r);
+                psy_regs_from_wvp(view * g_eye_vm[eye], r);
                 const float vx = (float)(g_vp.X / 2) + (float)eye * half, vw = (float)(g_vp.Width / 2);
                 const float vy = (float)g_vp.Y, vh = (float)g_vp.Height;
                 for (int c = 0; c < 8; ++c)
@@ -923,7 +991,26 @@ namespace psyvr
     {
         g_fullscreen_sprite = false;
         g_backdrop_x = 0.0f;
-        return plan_fade(plan_game_draw());
+        const int plan = plan_fade(plan_game_draw());
+        g_card_draw = g_card_want && g_kind == KindCamera;
+        g_card_want = false;
+        if (g_card_draw)
+        {
+            static unsigned told = 0;
+            if (told++ < 4)
+            {
+                if (g_card_box_ok)
+                    log("stereo: clairvoyance's picture of Raz (%ux%u texture, %.0f x %.0f units, bottom %.0f): "
+                        "scaled %.2f about its bottom edge",
+                        g_tex0_w, g_tex0_h, g_card_box[2] - g_card_box[0], g_card_box[3] - g_card_box[1],
+                        g_card_box[1], config().clairvoyance_raz_scale);
+                else
+                    log("stereo: clairvoyance's picture of Raz (%ux%u texture, no vertex box): scaled %.2f about "
+                        "its origin",
+                        g_tex0_w, g_tex0_h, config().clairvoyance_raz_scale);
+            }
+        }
+        return plan;
     }
 
     namespace
@@ -1149,7 +1236,10 @@ namespace psyvr
         }
         if (g_kind == KindCamera)
         {
-            const Mat4 w = psy_wvp_from_regs(g_wvp) * g_eye_m[eye];
+            Mat4 v = psy_view_from_wvp(g_wvp, g_draw_sx, g_draw_sy);
+            if (g_card_draw)
+                card_scale(&v);
+            const Mat4 w = v * g_eye_vm[eye];
             float regs[4][4];
             psy_regs_from_wvp(w, regs);
             device->SetVertexShaderConstantF(6, &regs[0][0], 4);

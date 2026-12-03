@@ -182,6 +182,42 @@ int main()
     write_ini("[vr]\r\ndetail_culling=1\r\n");
     load_config();
     CHECK(config().detail_culling);
+    // [vr] lod_distance: 0 by default (always full), else 1 .. 50;
+    // [vr] full_detail on by default.
+    write_ini("[vr]\r\n");
+    load_config();
+    CHECK(config().lod_distance == 0.0f);
+    CHECK(config().prop_distance == 0.0f);
+    CHECK(config().full_detail);
+    // [vr] prop_distance: 0 by default (never unloaded), else 1 .. 20.
+    write_ini("[vr]\r\nlod_distance=4\r\nfull_detail=0\r\n");
+    load_config();
+    CHECK(config().lod_distance == 4.0f);
+    CHECK(!config().full_detail);
+    write_ini("[vr]\r\nlod_distance=0.5\r\nprop_distance=0\r\n");
+    load_config();
+    CHECK(config().lod_distance == 1.0f);
+    CHECK(config().prop_distance == 0.0f);
+    write_ini("[vr]\r\nprop_distance=40\r\n");
+    load_config();
+    CHECK(config().prop_distance == 20.0f);
+    // The Quality / Performance buttons: the defaults are Quality, each
+    // writes its six keys, and any other mix is Custom.
+    CHECK(config_graphics_preset(Config{}) == GraphicsQuality);
+    config_select_graphics_preset(GraphicsPerformance);
+    load_config();
+    CHECK(config_graphics_preset(config()) == GraphicsPerformance);
+    CHECK(config().lod_distance == 1.0f && config().prop_distance == 1.0f);
+    CHECK(!config().full_detail && config().detail_culling);
+    CHECK(config().fast_fades && config().debug_skip_fullscreen);
+    config_save_setting(L"vr", L"prop_distance", L"3");
+    load_config();
+    CHECK(config_graphics_preset(config()) == GraphicsCustom);
+    config_select_graphics_preset(GraphicsQuality);
+    load_config();
+    CHECK(config_graphics_preset(config()) == GraphicsQuality);
+    write_ini("[vr]\r\n");
+    load_config();
     // [graphics] fast_fades: off by default, 1 turns it on.
     CHECK(!config().fast_fades);
     write_ini("[graphics]\r\nfast_fades=1\r\n[meta]\r\nsettings_version=1\r\n");
@@ -253,14 +289,17 @@ int main()
     config_select_body_preset(BodyPresetFull);
     config_reload_live();
     CHECK(config().controls.first_person_body);
-    CHECK(config().body_arms == 0 && !config().body_follow_lean);
+    CHECK(config().body_arms == 2 && !config().body_follow_lean);
+    CHECK(config().body_raz_height);
     CHECK(config().body_scale == 1.5f && config().body_turn_deadzone == 46.0f);
     CHECK(config().body_eye_height == 150.0f && config().body_hand_scale == 1.0f);
     config_save_setting(L"body", L"eye_height", L"111");
-    config_save_setting(L"body", L"arms", L"2");                  // IK arms stay with Full body
+    config_save_setting(L"body", L"arms", L"0");                  // IK arms off stays with Full body
+    config_save_setting(L"body", L"raz_height", L"0");            // ...and so does Raz's height
     config_select_body_preset(BodyPresetHands);
     config_reload_live();
     CHECK(config().body_arms == 1 && config().body_eye_height == 200.0f);
+    CHECK(config().body_raz_height);
     config_select_body_preset(BodyPresetHands);                   // again: nothing changes
     config_reload_live();
     CHECK(config().body_eye_height == 200.0f);
@@ -269,7 +308,10 @@ int main()
     CHECK(config().body_arms == 1 && config().body_eye_height == 176.0f);
     config_select_body_preset(BodyPresetFull);
     config_reload_live();
-    CHECK(config().body_arms == 2 && config().body_eye_height == 111.0f);
+    CHECK(config().body_arms == 0 && config().body_eye_height == 111.0f && !config().body_raz_height);
+    config_reset_body_preset();
+    config_reload_live();
+    CHECK(config().body_arms == 2 && config().body_raz_height);
 
     // [body] follow_lean and the telekinesis hand aim: defaults, clamp, live
     write_ini("[body]\r\n");
@@ -365,6 +407,7 @@ int main()
     CHECK(config().overlay_vr_yaw_degrees == 15.0f);
     CHECK(config().overlay_vr_pitch_degrees == -10.0f);
     CHECK(config().overlay_vr_open_hold == 0.6f);
+    CHECK(config().controls.sticks_menu == true);
     write_ini("[overlay]\r\nvr_distance=50\r\nvr_width_degrees=500\r\nvr_yaw_degrees=500\r\nvr_pitch_degrees=500\r\nvr_open_hold=50\r\n");
     load_config();
     CHECK(config().overlay_vr_distance == 5.0f);
@@ -379,13 +422,14 @@ int main()
     CHECK(config().overlay_vr_yaw_degrees == -90.0f);
     CHECK(config().overlay_vr_pitch_degrees == -60.0f);
     CHECK(config().overlay_vr_open_hold == 0.0f);
-    write_ini("[overlay]\r\nvr_distance=2.5\r\nvr_width_degrees=70\r\nvr_yaw_degrees=-30\r\nvr_pitch_degrees=15\r\nvr_open_hold=1.5\r\n");
+    write_ini("[overlay]\r\nvr_distance=2.5\r\nvr_width_degrees=70\r\nvr_yaw_degrees=-30\r\nvr_pitch_degrees=15\r\nvr_open_hold=1.5\r\n[controls]\r\nsticks_menu=0\r\n");
     CHECK(config_reload_live());                                  // all are live
     CHECK(config().overlay_vr_distance == 2.5f);
     CHECK(config().overlay_vr_width_degrees == 70.0f);
     CHECK(config().overlay_vr_yaw_degrees == -30.0f);
     CHECK(config().overlay_vr_pitch_degrees == 15.0f);
     CHECK(config().overlay_vr_open_hold == 1.5f);
+    CHECK(config().controls.sticks_menu == false);
 
     // --- live reload keeps start-up-only settings ------------------------
     write_ini("[graphics]\r\nmsaa=4\r\n[vr]\r\nworld_scale=100\r\ncull_fov_degrees=110\r\n");

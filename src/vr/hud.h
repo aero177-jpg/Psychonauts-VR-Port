@@ -116,6 +116,10 @@ namespace psyvr
     template <typename Draw>
     HRESULT hud_power_draw(IDirect3DDevice9* device, Draw draw);
     void hud_power_composite(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer);
+    // [debug] show_targets: at Present, after the power slots, markers for
+    // the head's target picks (game_target_debug): the cone as a ring fixed
+    // to the view, a dot on each candidate.
+    void hud_target_debug(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer);
 
     // Implementation of hud_draw (power = into the power slots' texture,
     // with its whole surface as the viewport).

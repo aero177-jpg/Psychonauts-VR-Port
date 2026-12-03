@@ -38,8 +38,9 @@ namespace psyvr
         DWORD g_packet = 1;
         bool g_logged_first = false;
 
-        // Both stick clicks together recentre; they are held back from the
-        // game until released, so it does not see L3 + R3 as well.
+        // Both stick clicks together (the pause button with [controls]
+        // sticks_menu, else a recentre); they are held back from the game
+        // until both are released, so it does not see L3 + R3 as well.
         bool g_recenter_held = false;
 
         // [controls] dpad_modifier: the left stick as the D-pad. A press is
@@ -154,16 +155,28 @@ namespace psyvr
                     pad.wButtons |= b.bit;
             }
 
-            // Recentre: both stick clicks.
+            // Both stick clicks together. With [controls] sticks_menu they
+            // are a second pause button: Start while both are down, so
+            // start_hold makes it a tap (the game's pause) or a hold
+            // ([overlay] vr_open_hold: the settings overlay) exactly as the
+            // menu button, which SteamVR over Steam Link keeps for itself
+            // (user 2026-12-02). Without it they recentre. Either way the
+            // clicks are kept from the game, and from the right click's tap
+            // (its view reset), until both are let go.
             const bool both = xr_input_button(0, XrButtonStick) && xr_input_button(1, XrButtonStick);
             if (both && !g_recenter_held)
             {
                 g_recenter_held = true;
-                vr_recenter();
+                if (m.sticks_menu)
+                    log("pad: both stick clicks: the pause button");
+                else
+                    vr_recenter();
             }
             if (g_recenter_held)
             {
                 pad.wButtons &= ~(XINPUT_GAMEPAD_LEFT_THUMB | XINPUT_GAMEPAD_RIGHT_THUMB);
+                if (m.sticks_menu && both)
+                    pad.wButtons |= XINPUT_GAMEPAD_START;
                 if (!xr_input_button(0, XrButtonStick) && !xr_input_button(1, XrButtonStick))
                     g_recenter_held = false;
             }
@@ -421,12 +434,38 @@ namespace psyvr
             }
             const float hold = config().controls.god_toggle_hold;
             const ULONGLONG hold_ms = (ULONGLONG)((hold > 0.0f ? hold : 0.4f) * 1000.0f);
+            // Both stick clicks are their own control (the pause button or a
+            // recentre), not also a right-stick tap: a tap is not one if the
+            // left click came within kChordMs before it, during it, or within
+            // kChordMs after it (the view reset waits that long for it).
+            const ULONGLONG kChordMs = 150;
+            static ULONGLONG left_seen_ms = 0, reset_due = 0;
+            const bool left_down = xr_input_button(0, XrButtonStick) || (pad.wButtons & XINPUT_GAMEPAD_LEFT_THUMB);
+            if (left_down || g_recenter_held)
+                left_seen_ms = now;
+            if (reset_due)
+            {
+                if (left_down || g_recenter_held)
+                {
+                    reset_due = 0;
+                    log("pad: right stick tap followed by the left click: both sticks, no view reset");
+                }
+                else if (now >= reset_due)
+                {
+                    reset_due = 0;
+                    InterlockedExchange(&g_view_reset_pending, 1);
+                    log("pad: right stick tapped: view reset");
+                }
+            }
             if (down)
             {
                 if (!g_rc_down_ms)
                 {
                     g_rc_down_ms = now;
                     g_rc_spoiled = g_rc_fired = g_rc_pushed = false;
+                    if (left_seen_ms && now - left_seen_ms < kChordMs)
+                        g_rc_spoiled = true;
+                    reset_due = 0;
                 }
                 if (g_recenter_held || xr_input_button(0, XrButtonStick) ||
                     (pad.wButtons & XINPUT_GAMEPAD_LEFT_THUMB))
@@ -451,10 +490,7 @@ namespace psyvr
             else if (g_rc_down_ms)
             {
                 if (!g_rc_spoiled && !g_rc_fired && !g_rc_pushed && !g_recenter_held && now - g_rc_down_ms < hold_ms)
-                {
-                    InterlockedExchange(&g_view_reset_pending, 1);
-                    log("pad: right stick tapped: view reset");
-                }
+                    reset_due = now + kChordMs;     // fired above unless the left click comes
                 g_rc_down_ms = 0;
                 g_rc_up_ms = now;
             }

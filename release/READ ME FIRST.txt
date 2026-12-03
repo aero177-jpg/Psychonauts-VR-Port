@@ -5,9 +5,9 @@ This adds stereoscopic VR, head tracking, first person in Raz's body, hand
 gestures for his moves and powers, a floating menu/HUD screen and
 motion-controller input to Psychonauts (2005), Steam and non-Steam copies.
 
-If something looks wrong, it may come from one of the
-performance options (the settings overlay's System tab can switch them off,
-with advanced settings on) or from the game's own original optimisations.
+If something looks wrong, check that the settings
+overlay's System tab is on Quality (the default); it may also be the game's
+own original optimisations.
 
 
 NEW IN 0.2.0
@@ -34,7 +34,8 @@ WHAT YOU NEED
    (install step 2).
  * A headset with a 32-bit OpenXR runtime (for example Virtual Desktop's,
    which is found automatically). If yours is not found, set
-   [vr] xr_runtime_json in psyvr.ini.
+   [vr] xr_runtime_json in psyvr.ini. For SteamVR (also Steam Link), set
+   SteamVR as the OpenXR runtime in SteamVR's settings (OpenXR).
  * A GPU with Vulkan support (the mod translates the game's Direct3D 9 to
    Vulkan with DXVK).
  * Windows. Controllers with thumbsticks, triggers and grips.
@@ -98,42 +99,43 @@ game folder too, or Astralathe asks about unpacking at the first start (see HD
 TEXTURE PACKS).
 
 Text mode, for scripts: Install.bat -NoPrompt [-Game "folder"] [-Unpack]
-[-KeepSettings] [-Uninstall] [-Force]. Without -KeepSettings an update resets
-your VR settings.
+[-KeepSettings] [-Uninstall] [-Force] [-TexturePack "path"]. Without
+-KeepSettings an update resets your VR settings.
 
 
 HD TEXTURE PACKS (OPTIONAL)
 ---------------------------
-Texture packs such as "Shibanauts HD Mod" are loaded by Astralathe, which the
-installer has already put in. The pack is not included and is not ours: get
-it from its author. This is how it was installed and tested (Quest 3):
+Texture packs are loaded by Astralathe, which the installer has already put
+in. The one tested (Quest 3) is "Shibanauts HD Mod" by ShibaINK. It is not
+included and is not ours: get it from its page,
+  https://www.nexusmods.com/psychonauts/mods/21
 
- 1. Prepare the game for packs once: Astralathe unpacks the game's own files
-    (about 420 MB, about 2 minutes). Either tick "Also prepare for HD texture
-    packs" when installing, or later run Install.bat again and click "Unpack
-    for texture packs". A console window asks "Proceed?": press 1.
-    (By hand: delete the empty native_assets folder in the game folder;
-    Astralathe then asks at the next game start.)
- 2. Extract the pack. The download is about 2.7 GB and unpacks to about 10 GB
-    (the game folder needs the room). It contains one folder, "Shibanauts HD
-    Mod", with a "Textures" folder inside. Move that folder into the game's
-    ModResource folder and rename it ShibanautsHD:
-      ...\Psychonauts\ModResource\ShibanautsHD\Textures\...
- 3. The pack ships without a mod.json, and Astralathe ignores a mod folder
-    that has none. In ModResource\ShibanautsHD create a text file named
-    exactly mod.json (not mod.json.txt) containing:
+ 1. Download the pack (a .7z of about 2.7 GB; it unpacks to about 10 GB, so
+    the game's drive needs the room). You do not need to extract it.
+ 2. Run Install.bat. In the "HD texture packs" box, tick "Prepare the game
+    for texture packs" (Astralathe's one-time unpack of the game's own files,
+    about 420 MB, about 2 minutes; a console asks "Proceed?": press 1).
+ 3. Drop the .7z on the box (or click File... and choose it). An extracted
+    copy works too: drop the "Shibanauts HD Mod" folder, or click Folder...
+    The installer says what it found and asks before it does anything. Then
+    it extracts the pack to ModResource\Shibanauts HD Mod, removes an older
+    copy of it (for example one installed by hand as ShibanautsHD), and turns
+    it on in Astralathe's mod list (astralathe_mods.txt). A pack someone put
+    in ModData, where Astralathe does not look, is moved to ModResource.
+ 4. Start the game. astralathe.log (in the game folder) says "Mod Shibanauts
+    HD Mod (Shibanauts HD Mod) enabled!" when it was loaded.
 
-      {
-        "id": "com.shibanauts.hd",
-        "name": "Shibanauts HD Mod",
-        "description": "HD texture pack",
-        "author": "Shibanauts",
-        "version": "1.0.0"
-      }
+To turn a pack off without removing it, run Install.bat again and untick it
+in the "Installed texture packs" list (close the game first); tick it to turn
+it back on. Its files stay in ModResource.
 
- 4. Start the game. Astralathe has a mod menu in the game; make sure the pack
-    is enabled there. astralathe.log (in the game folder) says "Registered
-    mod Shibanauts HD Mod" when it was found.
+No mod.json is needed: Astralathe loads a folder without one (its mod menu
+then shows "no mod JSON" for the pack, which is fine).
+
+Text mode: Install.bat -NoPrompt -TexturePack "path to the .7z or folder"
+[-Unpack]; Install.bat -NoPrompt -PackSwitch "Shibanauts HD Mod,0" turns a
+pack off (,1 back on). Extracting a .7z needs Windows 11 or 7-Zip; otherwise extract it
+yourself and give the folder.
 
 Things to know:
  * Psychonauts is a 32-bit program with 2 GB of address space. In testing the
@@ -200,8 +202,13 @@ controls and on-screen prompts apply. A real pad plugged in still works.
  Right stick click, hold ... switch view: classic, god mode, first person
  Right stick clicked in and pushed ... zoom (left / right), raise / lower
                                        the view (up / down)
- Both stick clicks ........ recentre the view
- Keyboard: F8 recentre, Insert the settings overlay
+ Both stick clicks ........ pause, as the left menu button; hold 0.6 s:
+                            the settings overlay. For SteamVR over Steam
+                            Link, which keeps the menu button. Turn off
+                            "Both sticks: pause and settings" (Controls
+                            tab) and they recentre the view instead.
+ Recentre: F8, the overlay's Recentre button, or your headset's own
+   recentre. Keyboard: Insert the settings overlay
 
  Pointing at a menu ... point the right controller at the game's menus or the
                         settings overlay: the cursor follows it (the game's own
@@ -262,8 +269,9 @@ VIEWS
  * First person: through Raz's eyes, in his body. The settings overlay's
    First person tab has two presets: Hands only (the default: just his gloves
    at your controllers, in a smaller world seen from higher up) and Full
-   body. Full body also has experimental IK arms that follow your
-   controllers (with advanced settings on).
+   body, whose arms reach for your controllers (First person tab > IK
+   arms turns that off). In both, your eyes are in Raz's own head with the
+   world scaled to match; turn Raz's height off to set your own eye height.
  * Cinema screen: cutscenes play on a floating screen in a dark room, still
    in 3D. View tab > Cutscene theatre: Off, Cutscenes (the default) or
    Always (the whole game). Videos and loading screens always play on it.
@@ -299,7 +307,8 @@ setting with its default and what it does. A few useful ones:
    [vr] horizon_lock       off, auto or on
    [hud] distance, width_degrees   where the gameplay HUD floats
    [hud] power_slots       0 on the HUD, 1 left hand, 2 right hand
-   [body] arms             first person: 1 hands only, 0 full body
+   [body] arms             first person: 1 hands only, 2 full body
+   [body] raz_height       first person: 1 = your eyes in Raz's own head
    [hud] menu_distance, menu_width_degrees   the same for menus
    [camera] chase_radius_scale   how far the camera follows behind Raz
    [theatre] mode          0 off, 1 cutscenes (default), 2 always
@@ -313,7 +322,8 @@ setting with its default and what it does. A few useful ones:
 
 Most view, HUD and control settings apply without restarting: edit the file,
 then create an empty file called reload.flag in the game folder. The settings
-overlay (Insert on the keyboard, or hold the left menu button in VR) changes
+overlay (Insert on the keyboard, or hold the left menu button or both stick
+clicks in VR) changes
 the same settings while you play. It shows the everyday settings; turn on
 "Show advanced settings" on its System tab for the rest.
 
@@ -326,10 +336,11 @@ TROUBLESHOOTING
    psyvr.log.
  * The frame rate is low: Psychonauts is heavily CPU-dependent, so on an
    older processor it may not keep up with the headset whatever the settings.
-   On the System tab of the settings overlay, Resolution scale, MSAA and the
-   advanced Fast fades and Skip full-screen effects mostly help the graphics
-   card (try Resolution scale and MSAA first); the advanced Detail culling
-   gives the CPU a little less to draw.
+   On the System tab of the settings overlay, try Resolution scale and MSAA
+   first: they help the graphics card. Performance (instead of Quality) uses
+   the game's own draw distances and skips the full-screen effects (no glow
+   or telekinesis hand, far props pop in); it gains little where the CPU is
+   the limit.
  * Things vanish at the edges of your view: raise [vr] cull_fov_degrees.
  * Windows may block the mod. It replaces a system DLL name, which looks like
    what malware does. If your antivirus objects, exclude the game folder.

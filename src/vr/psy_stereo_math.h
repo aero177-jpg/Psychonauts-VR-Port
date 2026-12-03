@@ -127,6 +127,49 @@ namespace psyvr
         return m;
     }
 
+    // W * inverse(projection) without the inverse's cancellation: the
+    // game-view position of a vertex, (c6 / sx, c7 / sy, c9) and an exact 1.
+    // The inverse gets that 1 as (c8 - q * c9) / q32, the difference of two
+    // nearly equal rows; for a mesh whose origin is thousands of units away
+    // (terrain, rocks) its rounding is about 1e-4, different per draw. An eye
+    // offset from the game camera multiplies it (first person: 150 units),
+    // so ground and rock drew at depths a little apart that changed every
+    // frame: the flicker where they meet (docs/findings.md 2026-12-02).
+    inline Mat4 psy_view_from_wvp(const float r[4][4], float sx, float sy)
+    {
+        Mat4 a = {};
+        for (int k = 0; k < 4; ++k)
+        {
+            a.m[k][0] = r[0][k] / sx;
+            a.m[k][1] = r[1][k] / sy;
+            a.m[k][2] = r[3][k];
+        }
+        a.m[3][3] = 1.0f;
+        return a;
+    }
+
+    // Depth terms shared by all draws of one projection. Each draw's own
+    // estimate (psy_depth_terms) has rounding of the same order for far
+    // origins; an estimate within `tol` of a kept one is replaced by it, so
+    // the scene's draws all get the same depth mapping. `kept` holds up to
+    // `n` pairs (q, q32), filled in order; a new projection takes a free slot
+    // or, when full, the last one.
+    inline void psy_share_depth_terms(PsyProjection* p, float (*kept)[2], unsigned n, unsigned* used,
+                                      float tol = 1e-3f)
+    {
+        for (unsigned i = 0; i < *used; ++i)
+            if (fabsf(p->q - kept[i][0]) <= tol * kept[i][0] && fabsf(p->q32 - kept[i][1]) <= tol * fabsf(kept[i][1]))
+            {
+                p->q = kept[i][0];
+                p->q32 = kept[i][1];
+                p->near_z = -p->q32 / p->q;
+                return;
+            }
+        const unsigned slot = *used < n ? (*used)++ : n - 1;
+        kept[slot][0] = p->q;
+        kept[slot][1] = p->q32;
+    }
+
     // Near limit (start menu): the eyes sit `forward` game units ahead of the
     // game camera; a draw whose centre is `depth` ahead of the camera (its
     // WVP's c9.w) would come nearer than `limit`. Returns how far (<= 0,

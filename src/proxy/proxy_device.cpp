@@ -1,5 +1,6 @@
 #include "proxy_device.h"
 #include "msaa_cap.h"
+#include "vsync.h"
 #include "proxy_swapchain.h"
 #include "window.h"
 #include "overlay.h"
@@ -621,9 +622,7 @@ namespace psyvr
         {
             msaa_clamp(&pPresentationParameters->MultiSampleType,
                        &pPresentationParameters->MultiSampleQuality);
-            if (config().vsync >= 0)
-                pPresentationParameters->PresentationInterval =
-                    config().vsync ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
+            vsync_apply(pPresentationParameters, vr_ready());
             log("device: Reset to %ux%u windowed=%d",
                 pPresentationParameters->BackBufferWidth,
                 pPresentationParameters->BackBufferHeight,
@@ -636,6 +635,8 @@ namespace psyvr
                 pPresentationParameters->Windowed = TRUE;
                 pPresentationParameters->FullScreen_RefreshRateInHz = 0;
                 size_for_vr(pPresentationParameters);
+                game_keep_renderer_size(pPresentationParameters->BackBufferWidth,
+                                        pPresentationParameters->BackBufferHeight);
             }
             else if (config().force_windowed)
             {

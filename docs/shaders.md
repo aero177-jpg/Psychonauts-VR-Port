@@ -40,7 +40,11 @@ matrix can be built in clip space without knowing V or W:
 - `P_eye` = runtime asymmetric projection from `xrLocateViews`.
 
 Let `M = P_eye · E · P_game⁻¹`. Apply M to c6–c9 on every draw that
-uses the standard transform.
+uses the standard transform. In code `P_game⁻¹ · WVP` is not multiplied
+out: it is built directly as (c6/sx, c7/sy, c9, exact 1), and the depth
+terms are shared between draws (`psy_view_from_wvp`, `psy_share_depth_terms`).
+The inverse's rounding caused depth fighting when E moves the eyes
+(docs/findings.md 2026-12-02).
 
 Other view-dependent constants:
 - **Particles (ParticleBB)**: billboard offsets c10/c14 are clip-space vectors
