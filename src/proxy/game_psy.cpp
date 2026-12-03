@@ -975,6 +975,73 @@ namespace psyvr
             return r;
         }
 
+        // A rel32 operand written at `at`, for code that will run at `runs_at`
+        // (the same place unless the bytes are built elsewhere first).
+        void put_rel32(unsigned char* at, uintptr_t to, uintptr_t runs_at = 0)
+        {
+            const uintptr_t from = (runs_at ? runs_at : (uintptr_t)at) + 4;
+            const int32_t rel = (int32_t)(to - from);
+            memcpy(at, &rel, 4);
+        }
+
+        // Videos at the headset's rate (docs/findings.md 2026-12-03). The
+        // movie loop (0x489056) asks BinkWait (import 0x700434) first; while
+        // the next video frame is not due it only pumps messages (0x48926B)
+        // and asks again, so it presents once per video frame and the headset
+        // got 30 fps. Now the wait branch (0x489074) goes to a cave that, once
+        // a frame has been shown (FrameNum, bink + 0x0C, past 1), redraws it:
+        // into the loop's draw at 0x48914E (begin scene, the movie quad, the
+        // 2D, end scene, Present), skipping the clock update before it, so the
+        // per-frame callback at 0x48919B gets a step of 0. After the Present
+        // (0x489233) a redraw goes back to the wait path instead of the
+        // last-frame test and BinkNextFrame. The Present waits on the headset
+        // (xrWaitFrame), which paces the loop. Same idea as the Underworld VR
+        // mod's install_movie_pacing.
+        void movie_pacing_install()
+        {
+            static bool done = false;
+            if (done)
+                return;
+            done = true;
+            unsigned char* cave = (unsigned char*)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE,
+                                                               PAGE_EXECUTE_READWRITE);
+            if (!cave)
+                return;
+            unsigned char* flag = cave + 60;
+            *flag = 0;
+            const uintptr_t kWaitPath = 0x48926B, kRedraw = 0x48914E, kFrameTest = 0x489239;
+
+            unsigned char* w = cave;                     // the wait branch lands here
+            *w++ = 0x8B; *w++ = 0x45; *w++ = 0xF4;       // mov eax, [ebp-0Ch]   (the Bink)
+            *w++ = 0x83; *w++ = 0x78; *w++ = 0x0C; *w++ = 0x01; // cmp dword [eax+0Ch], 1
+            *w++ = 0x0F; *w++ = 0x86; put_rel32(w, kWaitPath); w += 4; // jbe: nothing shown yet
+            *w++ = 0xC6; *w++ = 0x05; memcpy(w, &flag, 4); w += 4; *w++ = 0x01; // mov byte [flag], 1
+            *w++ = 0xE9; put_rel32(w, kRedraw); w += 4;
+            unsigned char* end = w;                      // after the Present
+            *w++ = 0x80; *w++ = 0x3D; memcpy(w, &flag, 4); w += 4; *w++ = 0x00; // cmp byte [flag], 0
+            *w++ = 0x75; *w++ = 0x0B;                    // jne redrawn
+            *w++ = 0x8B; *w++ = 0x45; *w++ = 0xF4;       // mov eax, [ebp-0Ch]   (the bytes replaced)
+            *w++ = 0x8B; *w++ = 0x4D; *w++ = 0xF4;       // mov ecx, [ebp-0Ch]
+            *w++ = 0xE9; put_rel32(w, kFrameTest); w += 4;
+            *w++ = 0xC6; *w++ = 0x05; memcpy(w, &flag, 4); w += 4; *w++ = 0x00; // redrawn: mov byte [flag], 0
+            *w++ = 0xE9; put_rel32(w, kWaitPath); w += 4;
+            FlushInstructionCache(GetCurrentProcess(), cave, 64);
+            log("patch: video redraw code at %p (after Present at %p)", cave, end);
+
+            // The end first: on its own it changes nothing (the flag is 0).
+            static const unsigned char kEndExpect[] = { 0x8B, 0x45, 0xF4, 0x8B, 0x4D, 0xF4 };
+            unsigned char end_jmp[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
+            put_rel32(end_jmp + 1, (uintptr_t)end, 0x489233 + 1);
+            if (!patch_code(0x489233, kEndExpect, sizeof(kEndExpect), end_jmp, sizeof(end_jmp),
+                            "video redraw (after Present)"))
+                return;
+            static const unsigned char kWaitExpect[] = { 0x0F, 0x85, 0xF1, 0x01, 0x00, 0x00 }; // jnz 0x48926B
+            unsigned char wait_jnz[6] = { 0x0F, 0x85, 0, 0, 0, 0 };
+            put_rel32(wait_jnz + 2, (uintptr_t)cave, 0x489074 + 2);
+            patch_code(0x489074, kWaitExpect, sizeof(kWaitExpect), wait_jnz, sizeof(wait_jnz),
+                       "videos at the headset's rate (redraw while BinkWait waits)");
+        }
+
         void movie_install()
         {
             // push ebp; mov ebp, esp; sub esp, 0xBC
@@ -983,6 +1050,7 @@ namespace psyvr
                 hook_install(reinterpret_cast<void*>(0x488D30), reinterpret_cast<void*>(&play_movie_detour),
                              reinterpret_cast<void**>(&g_play_movie), kPlayMovieBytes, sizeof(kPlayMovieBytes),
                              "video playback for the theatre");
+            movie_pacing_install();
         }
 
         void theatre_frame()

@@ -24,6 +24,9 @@
 #   -PackSwitch "<folder>,0|1"  turn an installed texture pack (its folder in ModResource) off (0)
 #                      or on (1) in Astralathe's mod list; its files stay. In the window: the
 #                      installed packs list.
+#   -SkipIntro 1|0     skip (1) or play again (0) the logo video at the game's start, by renaming
+#                      it (<name>.bik.psyvr-off), instead of installing. In the window: the
+#                      tick box. Uninstall puts the video back.
 #   -AutoRun          (internal) the window runs its action at once: the elevated restart
 #
 # Psychonauts.exe, psyvr.ini, psyvr.log and saves (profiles\) are never
@@ -47,6 +50,7 @@ param(
     [string]$Source = '',
     [string]$TexturePack = '',
     [string]$PackSwitch = '',
+    [ValidateSet('', '0', '1')][string]$SkipIntro = '',
     [switch]$AutoRun
 )
 
@@ -64,6 +68,11 @@ $AstraDir = 'ModResource\PsyVR'
 $AstraMadeFiles = @('astralathe.ini', 'astralathe.log', 'astralathe_mods.txt', 'astralathe_cobwebduster_log.log')
 $AstraMadeDirs = @('native_assets', 'ModData')
 $UnpackMB = 420
+# The logo videos the game plays at start-up (MajescoLogo only with
+# Astralathe's Majesco option). A missing one is skipped by the game.
+$IntroDir = 'WorkResource\Cutscenes\Prerendered'
+$IntroVideos = @('DFLogo.bik', 'MajescoLogo.bik')
+$IntroOff = '.psyvr-off'
 
 $PackageRoot = Split-Path $PSScriptRoot
 if (-not $Source) { $Source = Join-Path $PackageRoot 'Game files' }
@@ -897,6 +906,39 @@ function Set-PackState([string]$GameDir, [string]$Folder, [bool]$On) {
     return $true
 }
 
+# Start-up logo video: 'playing', 'skipped' (renamed by this installer) or
+# 'none' (no such video in this copy of the game).
+function Get-IntroState([string]$GameDir) {
+    $dir = Join-Path $GameDir $IntroDir
+    $on = $false; $off = $false
+    foreach ($v in $IntroVideos) {
+        if (Test-Path -LiteralPath (Join-Path $dir $v) -PathType Leaf) { $on = $true }
+        if (Test-Path -LiteralPath (Join-Path $dir ($v + $IntroOff)) -PathType Leaf) { $off = $true }
+    }
+    if ($on) { return 'playing' }
+    if ($off) { return 'skipped' }
+    return 'none'
+}
+
+# Renames the logo videos out of the way (the game then skips them) or back.
+# Nothing is deleted; a name already taken is left alone.
+function Set-IntroSkip([string]$GameDir, [bool]$Skip) {
+    $dir = Join-Path $GameDir $IntroDir
+    $n = 0
+    foreach ($v in $IntroVideos) {
+        $video = Join-Path $dir $v
+        $parked = $video + $IntroOff
+        $from = $(if ($Skip) { $video } else { $parked })
+        $to = $(if ($Skip) { $parked } else { $video })
+        if ((Test-Path -LiteralPath $from -PathType Leaf) -and -not (Test-Path -LiteralPath $to)) {
+            Move-Item -LiteralPath $from -Destination $to
+            $n++
+        }
+    }
+    if ($n) { Say $(if ($Skip) { 'Start-up logo video skipped (renamed to .bik' + $IntroOff + ').' } else { 'Start-up logo video put back.' }) }
+    return $true
+}
+
 # -PackSwitch "<folder>,0|1" (pack folder names never hold a comma).
 function Split-PackSwitch([string]$Text) {
     if ($Text -match '^(.+),([01])$') { return [pscustomobject]@{ Name = $Matches[1]; On = $Matches[2] -eq '1' } }
@@ -1144,6 +1186,7 @@ function Invoke-Uninstall([string]$GameDir) {
         }
         Restore-DisplaySettings $GameDir
     }
+    [void](Set-IntroSkip $GameDir $false)
     # Astralathe: only the one this installer put there, and only while no
     # other Astralathe mod (a texture pack, ...) still needs it.
     if ($mf.AstraOurs) {
@@ -1193,6 +1236,7 @@ function Restart-Elevated([string]$GameDir, [string]$Action, [bool]$WithUnpack, 
     if ($Action -eq 'unpack') { $argList += '-UnpackOnly' }
     if ($Action -eq 'texture') { $argList += @('-TexturePack', ('"' + $Pack + '"')) }
     if ($Action -eq 'packswitch') { $argList += @('-PackSwitch', ('"' + $Pack + '"')) }
+    if ($Action -eq 'intro') { $argList += @('-SkipIntro', $Pack) }
     if ($WithUnpack) { $argList += '-Unpack' }
     if (-not $ResetSettings) { $argList += '-KeepSettings' }
     if ($Force) { $argList += '-Force' }
@@ -1241,8 +1285,8 @@ function Invoke-TextMode {
     if (-not (Test-Writable $gameDir)) {
         if ($NoPrompt -or (Test-Admin)) { Stop-With ('The game folder is not writable: ' + $gameDir) }
         Write-Host 'The game folder needs administrator rights; asking Windows for them...'
-        $action = if ($Uninstall) { 'uninstall' } elseif ($TexturePack) { 'texture' } elseif ($PackSwitch) { 'packswitch' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
-        try { exit (Restart-Elevated $gameDir $action $Unpack.IsPresent (-not $KeepSettings) $(if ($PackSwitch) { $PackSwitch } else { $TexturePack })) }
+        $action = if ($Uninstall) { 'uninstall' } elseif ($TexturePack) { 'texture' } elseif ($PackSwitch) { 'packswitch' } elseif ($SkipIntro) { 'intro' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
+        try { exit (Restart-Elevated $gameDir $action $Unpack.IsPresent (-not $KeepSettings) $(if ($PackSwitch) { $PackSwitch } elseif ($SkipIntro) { $SkipIntro } else { $TexturePack })) }
         catch { Stop-With 'The game folder is not writable. Right-click Install.bat and choose "Run as administrator".' }
     }
     try {
@@ -1254,6 +1298,10 @@ function Invoke-TextMode {
             $sw = Split-PackSwitch $PackSwitch
             if (-not $sw) { Stop-With '-PackSwitch takes "<folder>,0" or "<folder>,1".' }
             if (-not (Set-PackState $gameDir $sw.Name $sw.On)) { Wait-Enter; exit 1 }
+        }
+        elseif ($SkipIntro) {
+            [void](Set-IntroSkip $gameDir ($SkipIntro -eq '1'))
+            Say ('Start-up logo video: ' + (Get-IntroState $gameDir))
         }
         elseif ($UnpackOnly) {
             if (-not (Test-AstraInstalled $gameDir)) { Stop-With 'Astralathe is not installed; install the mod first.' }
@@ -1467,7 +1515,20 @@ function Show-InstallerWindow {
     $resetBox.Checked = -not $KeepSettings.IsPresent
     $resetBox.Margin = New-Object System.Windows.Forms.Padding(3, 0, 3, 4)
     $resetBox.Visible = $false
-    $layout.Controls.Add($resetBox, 0, 7)
+    # Takes effect when ticked or unticked (a rename in the game folder).
+    $introBox = New-Object System.Windows.Forms.CheckBox
+    $introBox.Text = 'Skip the logo video when the game starts'
+    $introBox.AutoSize = $true
+    $introBox.Margin = New-Object System.Windows.Forms.Padding(3, 0, 3, 4)
+    $optRow = New-Object System.Windows.Forms.FlowLayoutPanel
+    $optRow.FlowDirection = 'TopDown'
+    $optRow.WrapContents = $false
+    $optRow.AutoSize = $true
+    $optRow.Dock = 'Fill'
+    $optRow.Margin = New-Object System.Windows.Forms.Padding(0)
+    $optRow.Controls.Add($resetBox)
+    $optRow.Controls.Add($introBox)
+    $layout.Controls.Add($optRow, 0, 7)
 
     $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
     $buttons.AutoSize = $true
@@ -1509,7 +1570,7 @@ function Show-InstallerWindow {
     # Confirmed: the elevated restart's first action was already confirmed
     # in the window that started it.
     # Filling: the pack list is being refilled (its ItemCheck is not a click).
-    $state = @{ Blocked = $true; Busy = $false; Confirmed = $AutoRun.IsPresent; Filling = $false; PackSwitch = $PackSwitch }
+    $state = @{ Blocked = $true; Busy = $false; Confirmed = $AutoRun.IsPresent; Filling = $false; PackSwitch = $PackSwitch; SkipIntro = $SkipIntro }
 
     $currentGame = {
         if ($combo.SelectedItem) { return [string]$combo.SelectedItem }
@@ -1525,7 +1586,7 @@ function Show-InstallerWindow {
             $item.ForeColor = [System.Drawing.Color]::Firebrick
             [void]$checks.Items.Add($item)
             $installBtn.Enabled = $false; $uninstallBtn.Enabled = $false; $unpackBtn.Enabled = $false; $packBtn.Enabled = $false
-            $resetBox.Visible = $false
+            $resetBox.Visible = $false; $introBox.Visible = $false
             $packList.Visible = $false; $packListLabel.Visible = $false
             return
         }
@@ -1562,6 +1623,11 @@ function Show-InstallerWindow {
             $packList.Items.Clear()
             foreach ($p in $packs) { [void]$packList.Items.Add($p.Name, [bool]$p.On) }
         } finally { $state.Filling = $false }
+        $intro = Get-IntroState $g
+        $introBox.Visible = $intro -ne 'none'
+        $state.Filling = $true
+        try { $introBox.Checked = $intro -eq 'skipped' } finally { $state.Filling = $false }
+        $introBox.Enabled = -not (Test-Running)
         $packList.Height = [Math]::Min(4, [Math]::Max(1, $packs.Count)) * $packList.ItemHeight + 6
         $packList.Visible = $packs.Count -gt 0
         $packListLabel.Visible = $packs.Count -gt 0
@@ -1624,7 +1690,7 @@ function Show-InstallerWindow {
             if (Test-Admin) { Say ('The game folder is not writable: ' + $g); return }
             Say 'The game folder needs administrator rights; asking Windows for them...'
             try {
-                $code = Restart-Elevated $g $Action $unpackBox.Checked $resetBox.Checked $(if ($Action -eq 'packswitch') { $state.PackSwitch } else { $packBox.Text })
+                $code = Restart-Elevated $g $Action $unpackBox.Checked $resetBox.Checked $(if ($Action -eq 'packswitch') { $state.PackSwitch } elseif ($Action -eq 'intro') { $state.SkipIntro } else { $packBox.Text })
                 Say $(if ($code -eq 0) { 'Done (in the administrator window).' } else { 'The administrator run reported a problem (exit code ' + $code + ').' })
             } catch { Say 'Administrator rights were not given; nothing was changed.' }
             & $refresh
@@ -1632,7 +1698,7 @@ function Show-InstallerWindow {
         }
         $state.Busy = $true
         $lockable = @($installBtn, $uninstallBtn, $unpackBtn, $browse, $combo, $pasteBox, $pasteUse, $resetBox,
-                      $packBox, $packFile, $packFolder, $packBtn, $unpackBox, $packList)
+                      $packBox, $packFile, $packFolder, $packBtn, $unpackBox, $packList, $introBox)
         foreach ($b in $lockable) { $b.Enabled = $false }
         $dropZone.AllowDrop = $false
         $form.Cursor = 'WaitCursor'
@@ -1644,13 +1710,14 @@ function Show-InstallerWindow {
                 $sw = Split-PackSwitch $state.PackSwitch
                 if ($sw) { [void](Set-PackState $g $sw.Name $sw.On) }
             }
+            elseif ($Action -eq 'intro') { [void](Set-IntroSkip $g ($state.SkipIntro -eq '1')) }
             else { [void](Invoke-Unpack $g) }
         } catch {
             Say ('ERROR: ' + $_.Exception.Message)
         } finally {
             $form.Cursor = 'Default'
             $state.Busy = $false
-            foreach ($b in @($browse, $combo, $pasteBox, $pasteUse, $resetBox, $packBox, $packFile, $packFolder, $packList)) { $b.Enabled = $true }
+            foreach ($b in @($browse, $combo, $pasteBox, $pasteUse, $resetBox, $packBox, $packFile, $packFolder, $packList, $introBox)) { $b.Enabled = $true }
             $dropZone.AllowDrop = $true
             Say ''
             & $refresh
@@ -1731,6 +1798,11 @@ function Show-InstallerWindow {
         $state.PackSwitch = [string]$packList.Items[$e.Index] + $(if ($e.NewValue -eq 'Checked') { ',1' } else { ',0' })
         $form.BeginInvoke([Action]{ & $run 'packswitch' }) | Out-Null
     })
+    $introBox.Add_CheckedChanged({
+        if ($state.Filling -or $state.Busy) { return }
+        $state.SkipIntro = $(if ($introBox.Checked) { '1' } else { '0' })
+        $form.BeginInvoke([Action]{ & $run 'intro' }) | Out-Null
+    })
     $combo.Add_SelectedIndexChanged({ & $refresh })
     $unpackBox.Add_CheckedChanged({ if (-not $state.Busy) { & $refresh } })
     $resetBox.Add_CheckedChanged({ if (-not $state.Busy) { & $refresh } })
@@ -1762,7 +1834,7 @@ function Show-InstallerWindow {
         if ($Uninstall) { $form.AcceptButton = $uninstallBtn; $uninstallBtn.Focus() }
         else { $form.AcceptButton = $installBtn; $installBtn.Focus() }
         if ($AutoRun) {
-            $action = if ($Uninstall) { 'uninstall' } elseif ($TexturePack) { 'texture' } elseif ($PackSwitch) { 'packswitch' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
+            $action = if ($Uninstall) { 'uninstall' } elseif ($TexturePack) { 'texture' } elseif ($PackSwitch) { 'packswitch' } elseif ($SkipIntro) { 'intro' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
             & $run $action
         }
     })

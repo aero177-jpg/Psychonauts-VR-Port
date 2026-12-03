@@ -87,6 +87,35 @@ namespace psyvr
                                                                  : "execute",
                                reinterpret_cast<void*>(
                                    r->ExceptionInformation[1]));
+#if defined(_M_IX86)
+                // Registers, and the game's return addresses on the stack
+                // (Psychonauts.exe's code, 0x401000 .. 0x700000): enough to
+                // find the caller when the fault is in code no module owns.
+                if (const CONTEXT* c = info->ContextRecord)
+                {
+                    crash_line("  eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX "
+                               "ebp %08lX esp %08lX", c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi,
+                               c->Edi, c->Ebp, c->Esp);
+                    char line[512] = "  game addresses on the stack:";
+                    size_t len = strlen(line);
+                    const DWORD* sp = reinterpret_cast<const DWORD*>(c->Esp);
+                    int found = 0;
+                    for (int i = 0; i < 512 && found < 16; ++i)
+                    {
+                        DWORD v = 0;
+                        if (IsBadReadPtr(sp + i, 4))
+                            break;
+                        v = sp[i];
+                        if (v >= 0x401000 && v < 0x700000)
+                        {
+                            len += sprintf_s(line + len, sizeof(line) - len, " +%X:%08lX",
+                                             i * 4, v);
+                            ++found;
+                        }
+                    }
+                    crash_line("%s", line);
+                }
+#endif
 
                 // Minidump (dbghelp loaded on demand): it shows what the
                 // log cannot.

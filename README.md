@@ -82,6 +82,9 @@ with a 32-bit OpenXR runtime.
 and troubleshooting. Settings live in `psyvr.ini` beside the game; the full list with comments is
 [`release/psyvr.sample.ini`](release/psyvr.sample.ini).
 
+The installer's *Skip the logo video when the game starts* box renames the Double Fine logo video so
+the game starts straight at the title screen; untick it (or uninstall) to get it back.
+
 ## Astralathe (included)
 
 The zip includes [Astralathe](https://gitlab.com/scrunguscrungus/astralathe) 2.1.1 by

@@ -84,6 +84,10 @@ keep your psyvr.ini instead; then the few settings an update has to change
 are changed once at the next start, except values you chose yourself
 (psyvr.log lists each change).
 
+The installer's "Skip the logo video when the game starts" box renames the
+Double Fine logo video so the game goes straight to the title screen; untick
+it (or uninstall) to get it back.
+
 Each start shows a black console window ("Astralathe Output") for a moment;
 the mod hides it once the game is up. Its messages go to astralathe.log too.
 
