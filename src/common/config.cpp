@@ -224,6 +224,7 @@ namespace psyvr
         c.msaa = read_int(L"graphics", L"msaa", c.msaa);
         c.max_frame_rate = read_int(L"graphics", L"max_frame_rate", c.max_frame_rate);
         c.fast_fades = read_bool(L"graphics", L"fast_fades", c.fast_fades);
+        c.reduce_underwater = read_bool(L"graphics", L"reduce_underwater_effects", c.reduce_underwater);
         c.texture_pack_compat = read_bool(L"graphics", L"texture_pack_compat", c.texture_pack_compat);
         c.game_brightness = read_bool(L"graphics", L"game_brightness", c.game_brightness);
         c.vsync = read_int(L"graphics", L"vsync", c.vsync);
@@ -625,11 +626,9 @@ namespace psyvr
 
     GraphicsPreset config_graphics_preset(const Config& c)
     {
-        if (c.lod_distance == 0.0f && c.prop_distance == 0.0f && c.full_detail &&
-            !c.detail_culling && !c.fast_fades && !c.debug_skip_fullscreen)
+        if (c.lod_distance == 0.0f && c.prop_distance == 0.0f && c.full_detail && !c.detail_culling)
             return GraphicsQuality;
-        if (c.lod_distance == 1.0f && c.prop_distance == 1.0f && !c.full_detail &&
-            c.detail_culling && c.fast_fades && c.debug_skip_fullscreen)
+        if (c.lod_distance == 1.0f && c.prop_distance == 1.0f && !c.full_detail && c.detail_culling)
             return GraphicsPerformance;
         return GraphicsCustom;
     }
@@ -648,8 +647,14 @@ namespace psyvr
             { L"vr", L"prop_distance", { L"0", L"1" } },
             { L"vr", L"full_detail", { L"1", L"0" } },
             { L"vr", L"detail_culling", { L"0", L"1" } },
-            { L"graphics", L"fast_fades", { L"0", L"1" } },
-            { L"debug", L"skip_fullscreen_passes", { L"0", L"1" } },
+            // Fast fades and the screen effects stay as the game draws them
+            // in both (Performance used to turn fast fades on and skip the
+            // effects; fast fades is a debug aid now, 2026-12-08). The keys
+            // are still written so a press undoes an older Performance
+            // choice; changing them is the separate advanced toggles, and
+            // the preset ignores them.
+            { L"graphics", L"fast_fades", { L"0", L"0" } },
+            { L"debug", L"skip_fullscreen_passes", { L"0", L"0" } },
         };
         for (const auto& k : kKeys)
             config_save_setting(k.section, k.key, k.value[preset]);
@@ -774,6 +779,7 @@ namespace psyvr
         LIVE_FLOAT(theatre_aspect)
         LIVE_INT(debug_skip_fullscreen)
         LIVE_INT(fast_fades)
+        LIVE_INT(reduce_underwater)
         LIVE_INT(texture_pack_compat)
         LIVE_INT(loading_screens)
         LIVE_INT(live_popups)

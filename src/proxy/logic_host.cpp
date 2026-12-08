@@ -113,6 +113,7 @@ namespace psyvr
             h.loading_screen = game_loading_screen;
             h.sky_correction = game_sky_correction;
             h.clairvoyance_active = game_clairvoyance_active;
+            h.paused_popup = game_paused_popup;
             return &h;
         }
 

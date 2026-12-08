@@ -360,8 +360,7 @@ TROUBLESHOOTING
    older processor it may not keep up with the headset whatever the settings.
    On the System tab of the settings overlay, try Resolution scale and MSAA
    first: they help the graphics card. Performance (instead of Quality) uses
-   the game's own draw distances, culls far detail and skips the full-screen
-   effects (no glow or telekinesis hand, far props pop in). Use it only if an
+   the game's own draw distances and culls far detail (far props pop in). Use it only if an
    older CPU holds the frame rate well below the headset's; otherwise keep
    Quality, which forces full detail for a sharper image.
  * Things vanish at the edges of your view: raise [vr] cull_fov_degrees.

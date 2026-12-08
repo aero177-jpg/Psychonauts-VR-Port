@@ -1108,6 +1108,9 @@ namespace psyvr
             toggle("Camera shake", c.camera_shake, L"camera", L"camera_shake",
                    "The game's shake on landings and explosions. Uncomfortable in VR. Applies "
                    "at the next level load.");
+            toggle("Reduce underwater effects", c.reduce_underwater, L"graphics", L"reduce_underwater_effects",
+                   "Lair of the Lungfish: a fainter shimmer over the view with the camera out in the water, "
+                   "and a lighter one inside the air bubble. Off: the game's own strength.");
             toggle("First person in view switch", c.controls.first_person_in_cycle, L"controls",
                    L"first_person_in_cycle",
                    "Holding the right stick click switches views: classic, god mode, and first "
@@ -1540,7 +1543,7 @@ namespace psyvr
             ImGui::EndDisabled();
         }
 
-        // [Quality][Performance] Graphics: six of the fine-tuning settings at
+        // [Quality][Performance] Graphics: five of the fine-tuning settings at
         // once (config.h, GraphicsPreset), the one in use lit.
         void graphics_preset_row(const Config& c)
         {
@@ -1548,8 +1551,8 @@ namespace psyvr
             static const char* const kTips[] = {
                 "The default. Everything is shown: full shapes and sharp textures far away, and "
                 "props never fade out.",
-                "The game's own draw distances and screen effects off: no glow or telekinesis "
-                "hand, and far props pop in.",
+                "The game's own draw distances: far props pop in and far shapes are simpler. "
+                "Screen effects stay on (advanced settings can turn them off).",
             };
             const GraphicsPreset now = config_graphics_preset(c);
             ImGui::PushID("graphics_preset");
@@ -1630,9 +1633,9 @@ namespace psyvr
                 toggle("Sharp textures far away", c.full_detail, L"vr", L"full_detail",
                        "Far props keep their close-up textures and lighting, and far animals keep "
                        "moving, as in the game's cutscenes. Costs a little CPU.");
-                toggle("World behind popups (experimental)", c.live_popups, L"vr", L"live_popups",
-                       "Item and tutorial popups show over the paused world instead of a black "
-                       "screen, so you can still look round.");
+                toggle("World behind popups and menus", c.live_popups, L"vr", L"live_popups",
+                       "Item and tutorial popups and the pause notebook show over the paused "
+                       "world instead of a black screen, so you can still look round.");
                 ImGui::SeparatorText("Compatibility");
                 toggle("Texture pack support", c.texture_pack_compat, L"graphics",
                        L"texture_pack_compat",

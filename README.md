@@ -149,9 +149,9 @@ whatever the graphics settings. The System tab has *Resolution scale*, *MSAA* an
 - **Quality** (the default) gives the most detailed image: every mesh at its full level of detail
   however far away, sharp textures and lighting in the distance, no detail culling, and props that
   never fade out.
-- **Performance** uses the game's own draw distances, culls tiny far things, fades more cheaply and
-  skips the full-screen effects, which loses the glow and the telekinesis hand and makes far props
-  pop in. It only helps an older CPU that is holding the frame rate well below the headset's;
+- **Performance** uses the game's own draw distances and culls tiny far things, which makes far
+  props pop in. Screen effects (glow, the telekinesis hand) stay on; *Skip
+  full-screen effects* under advanced settings turns them off. It only helps an older CPU that is holding the frame rate well below the headset's;
   otherwise don't use it.
 
 Each of those settings is also there on its own with advanced settings on. Resolution scale and MSAA

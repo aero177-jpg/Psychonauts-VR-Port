@@ -144,6 +144,12 @@ namespace psyvr
         // the last chase update showed it, so his head is hidden.
         bool g_body_view = false;
         volatile LONG g_body_drawn = 0;
+        // Set by the chase hook when it shows the view as one of ours
+        // (chase_view >= 0), taken by Raz's update each frame. A level
+        // script's camera of its own (Lair of the Lungfish's boss view: a
+        // chase camera the hook does not drive, or one attached to an
+        // entity) leaves it unset while the game draws with it.
+        volatile LONG g_chase_ours = 0;
 
         // A melee gesture's aim (docs/findings.md 2026-12-03, "The ghost
         // arm's drift"): for kMeleeAimMs after a swat or push in first person,
@@ -1162,25 +1168,37 @@ namespace psyvr
             // game + 0x8FA4..0x9004, 0x4FB45B..0x4FB523), and bumps the frame
             // stamp (game + 0x190, written at 0x4FB876) that the entity draws
             // compare with the stamp the cull gave each one. While on, jump
-            // over that block, and keep the stamp.
-            unsigned char* fx = (unsigned char*)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE,
+            // over that block, and keep the stamp. Except the two 2D sprite
+            // pools (game + 0x1A4, FUN_0047D930; + 0x1A8, FUN_0047F320),
+            // still emptied first (docs/findings.md 2026-12-08): the pause
+            // notebook's map page draws every active sprite of + 0x1A4 into
+            // its own target before the paused update's later clear
+            // (0x4FB91C), so with the pool kept it drew the last frame's
+            // whole menu, the map page itself included, nested in the map.
+            unsigned char* fx = (unsigned char*)VirtualAlloc(nullptr, 128, MEM_COMMIT | MEM_RESERVE,
                                                              PAGE_EXECUTE_READWRITE);
             if (!fx)
                 return;
             w = fx;
             unsigned char* keep_lists = w;
             *w++ = 0x80; *w++ = 0x3D; memcpy(w, &flag, 4); w += 4; *w++ = 0x00; // cmp byte [flag], 0
-            *w++ = 0x74; *w++ = 0x05;                    // je orig
+            *w++ = 0x74; *w++ = 0x27;                    // je orig (39 bytes on)
+            *w++ = 0x8B; *w++ = 0x85; *w++ = 0x20; *w++ = 0xFF; *w++ = 0xFF; *w++ = 0xFF; // mov eax, [ebp-0xE0] (game)
+            *w++ = 0x8B; *w++ = 0x88; *w++ = 0xA4; *w++ = 0x01; *w++ = 0x00; *w++ = 0x00; // mov ecx, [eax+0x1A4]
+            *w++ = 0xE8; put_rel32(w, 0x47D930); w += 4; // call FUN_0047D930 (empty the sprite pool)
+            *w++ = 0x8B; *w++ = 0x85; *w++ = 0x20; *w++ = 0xFF; *w++ = 0xFF; *w++ = 0xFF; // mov eax, [ebp-0xE0]
+            *w++ = 0x8B; *w++ = 0x88; *w++ = 0xA8; *w++ = 0x01; *w++ = 0x00; *w++ = 0x00; // mov ecx, [eax+0x1A8]
+            *w++ = 0xE8; put_rel32(w, 0x47F320); w += 4; // call FUN_0047F320 (the second sprite batch)
             *w++ = 0xE9; put_rel32(w, 0x4FB524); w += 4; // jmp past the clears (push 0x13)
             *w++ = 0x8B; *w++ = 0x8D; *w++ = 0x20; *w++ = 0xFF; *w++ = 0xFF; *w++ = 0xFF; // orig: mov ecx, [ebp-0xE0]
             *w++ = 0xE9; put_rel32(w, 0x4FB461); w += 4;
-            w = fx + 32;
+            w = fx + 64;
             unsigned char* keep_stamp = w;
             *w++ = 0x80; *w++ = 0x3D; memcpy(w, &flag, 4); w += 4; *w++ = 0x00; // cmp byte [flag], 0
             *w++ = 0x75; *w++ = 0x06;                    // jne done
             *w++ = 0x89; *w++ = 0x90; *w++ = 0x90; *w++ = 0x01; *w++ = 0x00; *w++ = 0x00; // mov [eax+0x190], edx
             *w++ = 0xC3;                                 // done: ret
-            FlushInstructionCache(GetCurrentProcess(), fx, 64);
+            FlushInstructionCache(GetCurrentProcess(), fx, 128);
 
             static const unsigned char kListsExpect[] = { 0x8B, 0x8D, 0x20, 0xFF, 0xFF, 0xFF };
             static const unsigned char kStampExpect[] = { 0x89, 0x90, 0x90, 0x01, 0x00, 0x00 };
@@ -1427,15 +1445,67 @@ namespace psyvr
         // The seats' frame (GodSeatState::grav) as of the last chase update:
         // update_horizon_lock levels in it.
         float g_lock_grav[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+        // Set by a chase update that placed the seats since the last
+        // update_horizon_lock (g_lock_grav is current).
+        bool g_lock_grav_fresh = false;
+
+        bool read_raz_up(float out[3]);
+
+        // Without a chase update (a level's start, its intro cutscene, a
+        // scripted camera, a load) the seats' frame is stale: identity at a
+        // level's start, so the Milkman Conspiracy, where Raz's up is
+        // (0, 0, 1), was levelled against world up and rolled 90 degrees
+        // until the chase camera took over. Then the frame goes straight to
+        // Raz's up by the shortest turn, as update_gravity does on a cut.
+        void lock_grav_from_raz()
+        {
+            float t[3];
+            if (!read_raz_up(t))
+                return;
+            const float n = sqrtf(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+            if (!(n > 0.5f && n < 1.5f))
+                return;
+            for (float& c : t)
+                c /= n;
+            float(*g)[3] = g_lock_grav;
+            const float u[3] = { g[0][1], g[1][1], g[2][1] };
+            const float c = fminf(fmaxf(u[0] * t[0] + u[1] * t[1] + u[2] * t[2], -1.0f), 1.0f);
+            const float a = acosf(c);
+            if (a < 1e-4f)
+                return;
+            float axis[3] = { u[1] * t[2] - u[2] * t[1], u[2] * t[0] - u[0] * t[2], u[0] * t[1] - u[1] * t[0] };
+            float al = sqrtf(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+            if (al < 1e-6f)
+            {
+                axis[0] = g[0][0];      // straight opposite: about the frame's X
+                axis[1] = g[1][0];
+                axis[2] = g[2][0];
+                al = 1.0f;
+            }
+            const float x = axis[0] / al, y = axis[1] / al, z = axis[2] / al;
+            const float ca = cosf(a), sa = sinf(a), v = 1.0f - ca;
+            const float d[3][3] = { { ca + x * x * v, x * y * v - z * sa, x * z * v + y * sa },
+                                    { y * x * v + z * sa, ca + y * y * v, y * z * v - x * sa },
+                                    { z * x * v - y * sa, z * y * v + x * sa, ca + z * z * v } };
+            float o[3][3];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    o[i][j] = d[i][0] * g[0][j] + d[i][1] * g[1][j] + d[i][2] * g[2][j];
+            memcpy(g_lock_grav, o, sizeof(o));
+        }
 
         void update_horizon_lock()
         {
+            const bool fresh = g_lock_grav_fresh;
+            g_lock_grav_fresh = false;
             float pos[3], q[4];
             if (!horizon_lock_applies() || !game_camera_read(pos, q))
             {
                 vr_set_view_correction(Mat4::identity());
                 return;
             }
+            if (!fresh && horizon_lock_gravity_mode())
+                lock_grav_from_raz();
             const float len = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
             if (!(len > 0.5f && len < 1.5f))
             {
@@ -2056,6 +2126,52 @@ namespace psyvr
             return true;
         }
 
+        // The camera is glued to another entity (Lua AttachCameraToEntity,
+        // 0x56AFA0 -> 0x4CE3D0: entity at +0x210, offset +0x214, rotation
+        // +0x220). After the per-type update the camera update FUN_004CAEF0
+        // (0x4CB80E) puts the camera on that entity's transform, unless
+        // the camera is the active chase camera with +0xA08 bit 0 set. The
+        // chase update still orbits Raz, but its result is replaced. The
+        // Lair of the Lungfish boss shows the lungfish's view this way
+        // (type 2, sub-mode 0), so it has to count as a scripted camera,
+        // not one of ours. docs/findings.md 2026-12-08.
+        bool camera_attached_seh(const char* cam)
+        {
+            __try
+            {
+                const uintptr_t e = *reinterpret_cast<const uintptr_t*>(cam + 0x210);
+                if (!e || !*reinterpret_cast<const uintptr_t*>(e + 0x10))
+                    return false;
+                return !(*reinterpret_cast<const int*>(cam) == 2 && (*reinterpret_cast<const unsigned char*>(cam + 0xA08) & 1));
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        void log_camera_attached(const char* cam, bool attached)
+        {
+            static int told = -1;
+            const int was = told;
+            if (told == (attached ? 1 : 0))
+                return;
+            told = attached ? 1 : 0;
+            unsigned e = 0;
+            __try
+            {
+                e = *reinterpret_cast<const unsigned*>(cam + 0x210);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            if (attached)
+                log("camera: attached to entity %08X by the level script (a scripted view): the game's camera is "
+                    "shown, first person and god mode wait", e);
+            else if (was >= 0)
+                log("camera: no longer attached to an entity");
+        }
+
         // The view this chase camera is shown with now (god_frame.h GodView),
         // or -1 = none of ours (not in VR, the theatre showing (the game's
         // own camera, as classic), the start menu, or not
@@ -2081,6 +2197,10 @@ namespace psyvr
             {
                 return -1;
             }
+            const bool attached = camera_attached_seh(camera);
+            log_camera_attached(camera, attached);
+            if (attached)
+                return -1;
             *first_person = sub == 2;
             if (sub != 0)
                 return kGodViewPlain;
@@ -2203,6 +2323,8 @@ namespace psyvr
                 in.raz_fwd_ok = chase_reset(camera, in.raz_fwd);
             }
             InterlockedExchange(&g_body_drawn, view == kGodViewBody ? 1 : 0);
+            if (view >= 0)
+                InterlockedExchange(&g_chase_ours, 1);
             if (view == kGodViewBody)
                 in.raz_fwd_ok = read_raz_forward(in.raz_fwd);
             if (view < 0 || ((view == kGodViewGod || view == kGodViewBody) && !read_raz(in.raz)) ||
@@ -2243,6 +2365,7 @@ namespace psyvr
                 return;
             }
             memcpy(g_lock_grav, g_seat.grav, sizeof(g_lock_grav));
+            g_lock_grav_fresh = true;
             apply_writes(camera);
             // A plain view on its own leaves the draws to the game camera.
             if (!g_out.seat)
@@ -2573,9 +2696,113 @@ namespace psyvr
             radii[1] = fade;
         }
 
+        // Full-screen masks that a level script lays over the view: on a
+        // flat screen they frame the shot, in VR they float in front of the
+        // eyes. The Lair of the Lungfish boss's view (Lungfish.lua, state 1
+        // of its point-of-view function) does
+        // self.camMask = AddSpriteHandle("textures/leveltextures/ll_lungfishlair/ll_lungfish_view.dds", 60, -10, 0.5, 1.4, 0.95)
+        // and RemoveSprite(self.camMask) on leaving it. AddSpriteHandle's
+        // wrapper 0x5A7E50 (cdecl, lua_State*; real native 0x5A7EB0) adds a
+        // 0x58-byte record to the sprite list (manager *(game + 0x8C7C),
+        // list node {next, prev, record}, tail at manager + 0x14); the HUD's
+        // sprite pass FUN_00558B80 skips a record whose texture (+0x00) is
+        // 0, and RemoveSprite does not read it. So the new record's texture
+        // is cleared in VR. The texture object has no name: it is matched
+        // by the Lua string argument (lua_tostring 0x6AF410).
+        // docs/findings.md 2026-12-08.
+        using PFN_LuaNative = int(__cdecl*)(void* L);
+        PFN_LuaNative g_add_sprite_handle = nullptr;
+        using PFN_LuaToString = const char*(__cdecl*)(void* L, int index);
+
+        bool hidden_mask_name(const char* s)
+        {
+            static const char* const kMasks[] = { "ll_lungfish_view" };
+            char low[260];
+            size_t i = 0;
+            for (; s[i] && i + 1 < sizeof(low); ++i)
+                low[i] = (char)((s[i] >= 'A' && s[i] <= 'Z') ? s[i] - 'A' + 'a' : s[i]);
+            low[i] = 0;
+            for (const char* m : kMasks)
+                if (strstr(low, m))
+                    return true;
+            return false;
+        }
+
+        uintptr_t sprite_list_tail_seh()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t mgr = game ? *reinterpret_cast<const uintptr_t*>(game + 0x8C7C) : 0;
+                return mgr ? *reinterpret_cast<const uintptr_t*>(mgr + 0x14) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0;
+            }
+        }
+
+        bool mask_requested_seh(void* L, char* name, size_t name_size)
+        {
+            __try
+            {
+                const char* s = reinterpret_cast<PFN_LuaToString>(0x6AF410)(L, 1);
+                if (!s || !hidden_mask_name(s))
+                    return false;
+                strncpy_s(name, name_size, s, _TRUNCATE);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        bool hide_sprite_seh(uintptr_t node, unsigned* id)
+        {
+            __try
+            {
+                const uintptr_t rec = *reinterpret_cast<const uintptr_t*>(node + 8);
+                if (!rec)
+                    return false;
+                *id = *reinterpret_cast<const unsigned*>(rec + 4);
+                *reinterpret_cast<uintptr_t*>(rec) = 0;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        int __cdecl add_sprite_handle_detour(void* L)
+        {
+            char name[160] = {};
+            const bool mask = vr_ready() && mask_requested_seh(L, name, sizeof(name));
+            const uintptr_t before = mask ? sprite_list_tail_seh() : 0;
+            const int r = g_add_sprite_handle(L);
+            if (mask)
+            {
+                const uintptr_t after = sprite_list_tail_seh();
+                unsigned id = 0;
+                if (after && after != before && hide_sprite_seh(after, &id))
+                    log("hud: the level's screen mask %s (sprite %u) hidden: it would float in front of the eyes",
+                        name, id);
+                else
+                    log("hud: the level's screen mask %s: its sprite was not found, left as it is", name);
+            }
+            return r;
+        }
+
         void detail_install()
         {
             lod_install();
+            // push ebp; mov ebp, esp; sub esp, 8
+            static const unsigned char kAddSpriteHandleBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 };
+            if (!g_add_sprite_handle)
+                hook_install(reinterpret_cast<void*>(0x5A7E50), reinterpret_cast<void*>(&add_sprite_handle_detour),
+                             reinterpret_cast<void**>(&g_add_sprite_handle), kAddSpriteHandleBytes,
+                             sizeof(kAddSpriteHandleBytes), "AddSpriteHandle (level screen masks)");
             // push ebp; mov ebp, esp; sub esp, 0xC0
             static const unsigned char kStreamBytes[] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xC0, 0x00, 0x00, 0x00 };
             if (!g_stream_update)
@@ -4079,7 +4306,8 @@ namespace psyvr
             {
                 const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
                 const char* cam = game ? *reinterpret_cast<char* const*>(game + 0x8C98) : nullptr;
-                return cam && *reinterpret_cast<const int*>(cam) == 2 && *reinterpret_cast<const int*>(cam + 0x908) == 0;
+                return cam && *reinterpret_cast<const int*>(cam) == 2 && *reinterpret_cast<const int*>(cam + 0x908) == 0 &&
+                       !camera_attached_seh(cam);
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
@@ -4547,8 +4775,27 @@ namespace psyvr
                 body_hide_head_seh();
                 g_diag.head_pending = true;
             }
-            g_ghost.allowed = !body_view;
-            if (body_view)
+            // Not in a cutscene or a scripted dialog shot either (the script
+            // camera, or the game's controls paused): the gloves (or the
+            // ghost hands) floated in front of Raz there, still following
+            // the controllers (user 2026-12-08). Nor while a level's own
+            // camera shows the view (the chase hook has not shown one of ours
+            // for 10 of Raz's updates in a row, so not a long frame: the
+            // Lair of the Lungfish's boss view, user 2026-12-08).
+            static unsigned not_ours = 0;
+            not_ours = InterlockedExchange(&g_chase_ours, 0) ? 0 : not_ours + 1;
+            const bool level_camera = not_ours >= 10;
+            const bool scripted = active_camera_type() == 1 || game_controls_paused() || level_camera;
+            {
+                static int last_scripted = -1;
+                if (int(scripted) != last_scripted)
+                    log("hands: %s (camera type %d, controls %s%s)", scripted ? "hidden for a scripted shot" : "shown again",
+                        active_camera_type(), game_controls_paused() ? "paused" : "free",
+                        level_camera ? ", not the mod's view" : "");
+                last_scripted = scripted;
+            }
+            g_ghost.allowed = !body_view && !scripted;
+            if (body_view || scripted)
                 g_ghost.ready = false;
         }
 

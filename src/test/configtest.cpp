@@ -202,14 +202,20 @@ int main()
     load_config();
     CHECK(config().prop_distance == 20.0f);
     // The Quality / Performance buttons: the defaults are Quality, each
-    // writes its six keys, and any other mix is Custom.
+    // writes its keys, and any other mix is Custom. Fast fades and screen
+    // effects stay as the game draws them in both, and changing them by hand
+    // keeps the preset.
     CHECK(config_graphics_preset(Config{}) == GraphicsQuality);
     config_select_graphics_preset(GraphicsPerformance);
     load_config();
     CHECK(config_graphics_preset(config()) == GraphicsPerformance);
     CHECK(config().lod_distance == 1.0f && config().prop_distance == 1.0f);
     CHECK(!config().full_detail && config().detail_culling);
-    CHECK(config().fast_fades && config().debug_skip_fullscreen);
+    CHECK(!config().fast_fades && !config().debug_skip_fullscreen);
+    config_save_setting(L"debug", L"skip_fullscreen_passes", L"1");
+    config_save_setting(L"graphics", L"fast_fades", L"1");
+    load_config();
+    CHECK(config_graphics_preset(config()) == GraphicsPerformance);
     config_save_setting(L"vr", L"prop_distance", L"3");
     load_config();
     CHECK(config_graphics_preset(config()) == GraphicsCustom);
@@ -227,6 +233,13 @@ int main()
     write_ini("[graphics]\r\nfast_fades=1\r\n");
     load_config();
     CHECK(!config().fast_fades);
+    // [graphics] reduce_underwater_effects: on by default, 0 turns it off.
+    write_ini("[graphics]\r\n");
+    load_config();
+    CHECK(config().reduce_underwater);
+    write_ini("[graphics]\r\nreduce_underwater_effects=0\r\n");
+    load_config();
+    CHECK(!config().reduce_underwater);
     // [graphics] texture_pack_compat: on by default, 0 turns it off.
     write_ini("[graphics]\r\n");
     load_config();

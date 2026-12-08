@@ -104,6 +104,12 @@ namespace psyvr
         // each (stereo.cpp, "Fading objects"). Off by default; 0 = the
         // game's own way.
         bool fast_fades = false;
+        // [graphics] reduce_underwater_effects (live, default on): the Lair
+        // of the Lungfish's underwater warp (stereo.cpp, plan_underwater_warp)
+        // laid over at kWarpReducedOpacity with the camera outside the
+        // bubble and at kWarpInsideAlpha of its alpha inside it. Off:
+        // kWarpOpacity outside, the game's own inside.
+        bool reduce_underwater = true;
         // [graphics] texture_pack_compat (live): allow for texture packs that
         // replace the game's textures with larger ones (Shibanauts HD), where
         // the mod recognises a draw by its texture's size. Each such rule says
@@ -166,11 +172,12 @@ namespace psyvr
         // 1 = they go to the headset too; 2 = auto: 1, except on the OpenXR
         // Simulator, whose window makes the loader thread's submit deadlock.
         int loading_screens = 2;
-        // [vr] live_popups (live, experimental): under the game's popups
-        // (item and tutorial boxes, menus over a paused game) the world keeps
-        // being drawn, frozen, instead of the game's flat copy of the last
-        // frame (which the mod shows as black): the head still looks round.
-        bool live_popups = false;
+        // [vr] live_popups (live, on by default since 2026-12-08): under the
+        // game's popups (item and tutorial boxes, menus over a paused game)
+        // the world keeps being drawn, frozen, instead of the game's flat
+        // copy of the last frame (which the mod shows as black): the head
+        // still looks round.
+        bool live_popups = true;
         // [vr] horizon_lock: the eyes keep the game camera's position and yaw;
         // its pitch and roll are dropped (the head supplies them). In the ini
         // "off", "auto" or "on" (or 0, 1, 2; the old 1 = on reads as auto).
@@ -473,16 +480,17 @@ namespace psyvr
     // The preset in use back to the mod's values.
     void config_reset_body_preset();
 
-    // The overlay's Quality / Performance buttons: six keys ([vr]
-    // lod_distance, prop_distance, full_detail, detail_culling, [graphics]
-    // fast_fades, [debug] skip_fullscreen_passes). Quality, the default,
-    // shows everything; Performance is the game's own distances, its detail
-    // culling, fast fades and no full-screen passes. Nothing else records the
-    // choice: any other mix of the six is Custom. Resolution scale and MSAA
-    // are not part of it.
+    // The overlay's Quality / Performance buttons: four keys ([vr]
+    // lod_distance, prop_distance, full_detail, detail_culling). Quality, the
+    // default, shows everything; Performance is the game's own distances and
+    // its detail culling. Both also turn fast fades off and the full-screen
+    // passes on ([graphics] fast_fades = 0, [debug] skip_fullscreen_passes =
+    // 0), which the preset otherwise ignores. Nothing else records the
+    // choice: any other mix of the four is Custom. Resolution scale and MSAA are not
+    // part of it.
     enum GraphicsPreset { GraphicsQuality = 0, GraphicsPerformance = 1, GraphicsCustom = 2 };
     GraphicsPreset config_graphics_preset(const Config& c);
-    // Writes the six keys (Custom writes nothing) and asks for a live reload.
+    // Writes the keys (Custom writes nothing) and asks for a live reload.
     void config_select_graphics_preset(GraphicsPreset preset);
 
     // Reads psyvr.ini, writing any missing keys back with their defaults so

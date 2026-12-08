@@ -125,6 +125,74 @@ namespace psyvr
         }
         D3DVIEWPORT9 g_vp{ 0, 0, 0, 0, 0.0f, 1.0f };
         unsigned g_scene_copy_stages = 0;
+
+        // LLLL's underwater warp (docs/findings.md 2026-12-08). The level
+        // draws its bubble's surfaces into a full-size layer of their own
+        // (per eye, against a depth pre-pass), then a screen pass warps a
+        // 640 x 480 copy of the frame into a half-size target with a map on
+        // stage 0 and the copy on stage 1, laid back over the frame. With the
+        // camera inside the bubble the map is that layer, so the warp shows
+        // only on the bubble. Outside it the game first fills the layer with
+        // a plain ripple texture (a full-screen draw, blend off) and gives
+        // the warp that texture as its map, so it covers the whole frame,
+        // one flat picture across both eyes, stuck to the face. In VR that
+        // warp is drawn per eye (plan 1, each eye's half of its target),
+        // each from a copy of that eye's half of the back buffer put into
+        // the game's 640 x 480 copy just before (stereo_begin_eye), so each
+        // eye gets its own frame and the whole map; its composite (its
+        // target over the back buffer) is drawn at kWarpOpacity (plan 10,
+        // blend factor instead of its alpha). Inside the bubble nothing
+        // changes. (Drawing it with the layer as its map instead blurred the
+        // whole view.) g_warp_out: the warp's target this frame.
+        const float kWarpOpacity = 0.5f;
+        // reduce_underwater_effects: inside the bubble the composite's alpha
+        // times kWarpInsideAlpha; outside it at kWarpReducedOpacity (fainter
+        // ripple lines). A flat map instead of the ripple (no lines) made
+        // the warp flicker with camera movement and pulse, drawn once or per
+        // eye (user 2026-12-08): the shader uses its map for more than the
+        // offset.
+        const float kWarpInsideAlpha = 0.75f;
+        const float kWarpReducedOpacity = 0.25f;
+        // Outside the bubble the composite's colour (c2, the game's blue
+        // (0.1, 0.5, 0.8)) times this, for a bluer tint.
+        const float kWarpTint[3] = { 0.6f, 0.8f, 1.0f };
+        // Diagnostics: the frames the warp was drawn inside / outside the
+        // bubble, and how often that changed, logged every 5 s while it runs.
+        int g_warp_last_mode = -1;
+        unsigned g_warp_mode_flips = 0, g_warp_mode_frames[2] = {};
+        ULONGLONG g_warp_mode_since = 0;
+        void warp_mode_note(int mode)
+        {
+            if (g_warp_last_mode >= 0 && mode != g_warp_last_mode)
+                ++g_warp_mode_flips;
+            g_warp_last_mode = mode;
+            ++g_warp_mode_frames[mode];
+            const ULONGLONG now = GetTickCount64();
+            if (!g_warp_mode_since)
+                g_warp_mode_since = now;
+            if (now - g_warp_mode_since >= 5000)
+            {
+                if (g_warp_mode_flips)
+                    log("stereo: underwater warp: %u frames inside the bubble, %u outside, %u changes in %.1f s",
+                        g_warp_mode_frames[0], g_warp_mode_frames[1], g_warp_mode_flips,
+                        (now - g_warp_mode_since) / 1000.0);
+                g_warp_mode_flips = 0;
+                g_warp_mode_frames[0] = g_warp_mode_frames[1] = 0;
+                g_warp_mode_since = now;
+            }
+        }
+        const void* g_warp_out = nullptr;
+        float warp_opacity()
+        {
+            return config().reduce_underwater ? kWarpReducedOpacity : kWarpOpacity;
+        }
+        DWORD g_warp_copy_stage = 0;    // the stage with the 640 x 480 copy
+        bool g_warp_eye = false;        // this draw: the warp, per eye
+        bool g_warp_blend = false;      // this draw: its composite
+        bool g_warp_blend_set = false;
+        bool g_warp_inside = false;     // g_warp_out: the warp on the bubble (camera inside it)
+        bool g_warp_half_alpha = false; // this draw: the composite inside, at half its alpha
+        DWORD g_warp_rs[3] = {};        // SRCBLEND, DESTBLEND, BLENDFACTOR as the game had them
         // Any render-target texture bound (any size): a 2D draw sampling one
         // is a screen effect (glow, distortion), not HUD art.
         unsigned g_rt_tex_stages = 0;
@@ -521,6 +589,7 @@ namespace psyvr
         g_frame_scene = false;
         g_drawn_count = 0;
         g_fade_rt = nullptr;
+        g_warp_out = nullptr;
         if (!g_reticle_this_frame && g_reticle_was_on)
         {
             g_reticle_was_on = false;
@@ -852,6 +921,34 @@ namespace psyvr
     void stereo_before_single_draw(IDirect3DDevice9* device)
     {
         set_game_wvp(device);
+        // The underwater warp's composite (plan 10): at kWarpOpacity.
+        // stereo_end puts the game's blend back.
+        if (g_warp_blend)
+        {
+            g_warp_blend = false;
+            device->GetRenderState(D3DRS_SRCBLEND, &g_warp_rs[0]);
+            device->GetRenderState(D3DRS_DESTBLEND, &g_warp_rs[1]);
+            device->GetRenderState(D3DRS_BLENDFACTOR, &g_warp_rs[2]);
+            const DWORD k = (DWORD)(warp_opacity() * 255.0f + 0.5f);
+            device->SetRenderState(D3DRS_BLENDFACTOR, D3DCOLOR_ARGB(k, k, k, k));
+            device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_BLENDFACTOR);
+            device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVBLENDFACTOR);
+            g_warp_blend_set = true;
+            const float c2[4] = { g_c[2][0] * kWarpTint[0], g_c[2][1] * kWarpTint[1], g_c[2][2] * kWarpTint[2],
+                                  g_c[2][3] };
+            device->SetVertexShaderConstantF(2, c2, 1);
+            g_patched_bb |= 1ull << 2;
+        }
+        // Its composite inside the bubble with reduce_underwater_effects
+        // (plan 10): half the alpha of its colour (c2.w); stereo_end puts
+        // the game's c2 back.
+        if (g_warp_half_alpha)
+        {
+            g_warp_half_alpha = false;
+            float c2[4] = { g_c[2][0], g_c[2][1], g_c[2][2], g_c[2][3] * kWarpInsideAlpha };
+            device->SetVertexShaderConstantF(2, c2, 1);
+            g_patched_bb |= 1ull << 2;
+        }
         // The power slots (plan 9): their corner over the whole of their
         // texture. stereo_end puts the game's c10 / c11 back.
         if (g_kind == KindPower)
@@ -1028,8 +1125,81 @@ namespace psyvr
         return 1.0f;
     }
 
+    // LLLL's underwater warp outside the bubble (g_warp_out above): 3 = the
+    // warp with a plain map, left out; 0 = anything else.
+    int plan_underwater_warp()
+    {
+        if (!g_rt_stereo || !g_rt_texture || !g_tex0_ptr || config().debug_skip_fullscreen)
+            return 0;
+        // The warp: into a half-size target, with a render target that is
+        // not scene-shaped (the 640 x 480 copy of the frame, stage 2; stage 1
+        // still holds a blur target) on a later stage, and its map on stage
+        // 0.
+        const unsigned copies = g_rt_tex_stages & ~g_scene_copy_stages & 0xEu;
+        if (g_rt_w * 2 != g_back_w || g_rt_h * 2 != g_back_h || !copies)
+            return 0;
+        const bool reduce = config().reduce_underwater;
+        // Inside the bubble: the map is the bubble's layer (a full-size
+        // render target). Drawn as the game does; with
+        // reduce_underwater_effects its composite at half its alpha.
+        if ((g_scene_copy_stages & 1u) && g_tex0_w == g_back_w && g_tex0_h == g_back_h)
+        {
+            warp_mode_note(0);
+            if (!reduce)
+                return 0;
+            g_warp_out = g_rt_texture;
+            g_warp_inside = true;
+            static unsigned told = 0;
+            if (told++ < 2)
+                log("stereo: underwater warp on the bubble (camera inside it): laid over at %.0f %% of its alpha "
+                    "(reduce_underwater_effects)",
+                    kWarpInsideAlpha * 100.0f);
+            return 0;
+        }
+        // Outside it: a plain square texture (not a render target) as the
+        // map, over the whole frame.
+        if ((g_rt_tex_stages & 1u) || g_tex0_w < 256 || g_tex0_w != g_tex0_h)
+            return 0;
+        g_warp_out = g_rt_texture;
+        g_warp_inside = false;
+        warp_mode_note(1);
+        g_kind = KindScreen;
+        g_warp_copy_stage = 1;
+        while (!(copies & (1u << g_warp_copy_stage)))
+            ++g_warp_copy_stage;
+        g_warp_eye = true;
+        static unsigned told[2] = {};
+        if (told[reduce ? 1 : 0]++ < 2)
+            log("stereo: underwater warp over the whole frame (%ux%u map, camera outside the bubble): drawn per "
+                "eye from each eye's own copy (stage %lu), laid over at %.0f %%%s",
+                g_tex0_w, g_tex0_h, g_warp_copy_stage, warp_opacity() * 100.0f,
+                reduce ? " (reduce_underwater_effects)" : "");
+        return 1;
+    }
+
+    // The warp's composite: its target over the back buffer.
+    bool underwater_warp_composite()
+    {
+        return g_warp_out && g_tex0_ptr == g_warp_out && !g_rt_texture && g_rt_w == g_back_w && g_rt_h == g_back_h;
+    }
+
     int plan_game_draw()
     {
+        if (const int warp = plan_underwater_warp())
+            return warp;
+        if (underwater_warp_composite())
+        {
+            g_warp_out = nullptr;
+            g_kind = KindScreen;
+            // Inside: kWarpInsideAlpha of the alpha it draws with (c2.w,
+            // Sprite.vsh's colour; stereo_end puts it back). Outside: at
+            // kWarpOpacity.
+            if (g_warp_inside)
+                g_warp_half_alpha = true;
+            else
+                g_warp_blend = true;
+            return 10;
+        }
         if (!g_rt_stereo)
             g_kind = KindMono;
         else if (g_have_vs && g_vs.reads_wvp)
@@ -1056,7 +1226,22 @@ namespace psyvr
 
         // Only the full-size target carries the HUD; 2D on smaller
         // scene-shaped targets is an intermediate image.
-        if (g_kind == Kind2D && (g_rt_w != g_back_w || g_rt_tex_stages != 0))
+        // Except menu art drawn from a small render target of its own while
+        // the game is paused: Oleander's photo viewer rolls its photos as
+        // Sprite.vsh quads sampling 128 x 128 blurred copies (draw log
+        // roll_hold1, docs/findings.md 2026-12-08). As screen-space they were
+        // spread over the whole side-by-side buffer, huge in front of the
+        // eyes; on the HUD screen they roll inside the viewer's frame. The
+        // pause notebook's map page is drawn the same way: the page (tabs,
+        // banner, map, marker) into a 1024 x 1024 target, then that target
+        // as one quad (draw log map_page, draw 576). Square targets only:
+        // the glow passes' 1280 x 960 composite is not menu art.
+        const bool menu_art_from_target =
+            g_kind == Kind2D && g_rt_tex_stages != 0 && g_rt_w == g_back_w && g_rt_h == g_back_h && g_have_vs &&
+            !g_vs.reads_wvp && g_vs.reads_c10 && fabsf(g_c[10][0]) > 1e-6f && fabsf(g_c[10][1]) > 1e-6f &&
+            !(fabsf(g_c[10][0]) >= 1.99f && fabsf(g_c[10][1]) >= 1.99f) && g_tex0_w > 0 &&
+            g_tex0_w == g_tex0_h && g_tex0_w <= 1024 && game_paused_popup();
+        if (g_kind == Kind2D && (g_rt_w != g_back_w || g_rt_tex_stages != 0) && !menu_art_from_target)
             g_kind = KindScreen;
         // The lock-on reticle while locked on: per eye, at the target.
         if (g_kind == Kind2D && g_box_ok && reticle_candidate() && plan_reticle())
@@ -1220,6 +1405,34 @@ namespace psyvr
         vp.Width = g_vp.Width / 2;
         device->SetViewport(&vp);
 
+        // The underwater warp per eye: this eye's half of the back buffer
+        // into the game's 640 x 480 copy of the frame first.
+        if (g_warp_eye)
+        {
+            IDirect3DBaseTexture9* base = nullptr;
+            IDirect3DSurface9* bb = nullptr;
+            if (SUCCEEDED(device->GetTexture(g_warp_copy_stage, &base)) && base &&
+                base->GetType() == D3DRTYPE_TEXTURE &&
+                SUCCEEDED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb)
+            {
+                IDirect3DSurface9* copy = nullptr;
+                if (SUCCEEDED(static_cast<IDirect3DTexture9*>(base)->GetSurfaceLevel(0, &copy)) && copy)
+                {
+                    const RECT src = { (LONG)(eye * (g_back_w / 2)), 0, (LONG)((eye + 1) * (g_back_w / 2)),
+                                       (LONG)g_back_h };
+                    const HRESULT hr = device->StretchRect(bb, &src, copy, nullptr, D3DTEXF_LINEAR);
+                    static unsigned told = 0;
+                    if (FAILED(hr) && told++ < 4)
+                        log("stereo: underwater warp: copying eye %d failed (0x%08lX)", eye, (unsigned long)hr);
+                    copy->Release();
+                }
+            }
+            if (bb)
+                bb->Release();
+            if (base)
+                base->Release();
+        }
+
         if (g_kind == KindReticle)
         {
             device->SetVertexShaderConstantF(10, &g_reticle_c[eye][0][0], 2);
@@ -1259,6 +1472,14 @@ namespace psyvr
 
     void stereo_end(IDirect3DDevice9* device)
     {
+        g_warp_eye = false;
+        if (g_warp_blend_set)
+        {
+            g_warp_blend_set = false;
+            device->SetRenderState(D3DRS_SRCBLEND, g_warp_rs[0]);
+            device->SetRenderState(D3DRS_DESTBLEND, g_warp_rs[1]);
+            device->SetRenderState(D3DRS_BLENDFACTOR, g_warp_rs[2]);
+        }
         if (g_patched_wvp)
         {
             device->SetVertexShaderConstantF(6, &g_wvp[0][0], 4);

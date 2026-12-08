@@ -80,6 +80,8 @@ namespace psyvr
     // 9 = a draw of the power slots ([hud] power_slots): into their own
     // texture (hud_power_draw), with c10 / c11 set by
     // stereo_before_single_draw so their corner fills it; stereo_end after.
+    // 10 = once, with state set by stereo_before_single_draw that
+    // stereo_end puts back (LLLL's underwater warp composite, stereo.cpp).
     int stereo_plan_draw();
     void stereo_begin_eye(IDirect3DDevice9* device, int eye);
     void stereo_end(IDirect3DDevice9* device);
@@ -135,6 +137,13 @@ namespace psyvr
         {
             stereo_before_single_draw(device);
             return hud_draw(device, draw);
+        }
+        if (plan == 10)
+        {
+            stereo_before_single_draw(device);
+            const HRESULT r = draw();
+            stereo_end(device);
+            return r;
         }
         if (plan == 9)
         {

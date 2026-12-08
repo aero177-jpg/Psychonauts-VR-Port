@@ -74,6 +74,11 @@ namespace psyvr
         return g_host->clairvoyance_active();
     }
 
+    bool game_paused_popup()
+    {
+        return g_host->paused_popup();
+    }
+
     Mat4 vr_eye_projection(int eye, float near_z, float far_z)
     {
         Mat4 m = Mat4::identity();
