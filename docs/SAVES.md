@@ -11,6 +11,7 @@ harness knows; `$TestSaves` in `tools\drive.ps1` lists them.
 | `gpc` | Whispering Rock: GPC & Wilderness, by the gate | `ca.CAGP` | the default: smoke test, stereo checks, head sweeps |
 | `reception` | Whispering Rock: Reception Area, outdoors among the trees | `ca.CARE` | outdoor rendering, god mode rendering, culling problems |
 | `lake` | Whispering Rock: Boathouse and Beach, every power already given and mapped | `ca.CABH` | powers, targeting, player actions, water reflections |
+| `asylum` | Thorney Towers: Point of No Return (late game) | `as.ASLB` | late-game Raz: the first-person body bug outside minds |
 
 The `lake` save already has its powers and slot mapping: tests must not give powers or remap slots by script (`GivePower`, `MapPowerToButton`, Level select's All powers), or the slots differ from the player's game. The old `circus` save is gone.
 

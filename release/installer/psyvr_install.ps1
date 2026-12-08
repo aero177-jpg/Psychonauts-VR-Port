@@ -27,7 +27,11 @@
 #   -SkipIntro 1|0     skip (1) or play again (0) the logo video at the game's start, by renaming
 #                      it (<name>.bik.psyvr-off), instead of installing. In the window: the
 #                      tick box. Uninstall puts the video back.
-#   -AutoRun          (internal) the window runs its action at once: the elevated restart
+#   -PatchTextures 1|0 patch (1) or put back (0) the broken textures of the installed texture
+#                      packs (see "texture pack patch"), instead of installing. With
+#                      -TexturePack: whether the new pack is patched (default 1). In the
+#                      window: the "Patch broken HD textures" tick box.
+#   -AutoRun         (internal) the window runs its action at once: the elevated restart
 #
 # Psychonauts.exe, psyvr.ini, psyvr.log and saves (profiles\) are never
 # modified or deleted (a settings reset only renames psyvr.ini). DisplaySettings.ini is changed by the mod itself at its
@@ -51,6 +55,7 @@ param(
     [string]$TexturePack = '',
     [string]$PackSwitch = '',
     [ValidateSet('', '0', '1')][string]$SkipIntro = '',
+    [ValidateSet('', '0', '1')][string]$PatchTextures = '',
     [switch]$AutoRun
 )
 
@@ -77,6 +82,11 @@ $IntroOff = '.psyvr-off'
 $PackageRoot = Split-Path $PSScriptRoot
 if (-not $Source) { $Source = Join-Path $PackageRoot 'Game files' }
 $AstraSource = Join-Path $PackageRoot 'Astralathe'
+# A diagnostic package (unpublished, for one player's report) carries
+# psyvr-diagnostic.txt: Install then first removes every earlier copy of the
+# mod, Astralathe and the files it made, resets psyvr.ini (renamed) and
+# writes psyvr_diag.txt (the folder, the exe, the OpenXR runtime and layers).
+$DiagBuild = Test-Path -LiteralPath (Join-Path $PackageRoot 'psyvr-diagnostic.txt') -PathType Leaf
 $Version = ''
 $verFile = Join-Path $PackageRoot 'VERSION.txt'
 if (Test-Path -LiteralPath $verFile -PathType Leaf) { $Version = ([IO.File]::ReadAllText($verFile)).Trim() }
@@ -152,12 +162,16 @@ function Find-SteamGames {
             $libs += $m.Groups[1].Value.Replace('\\', '\')
         }
     }
+    # A library Steam still lists on a drive that is gone (removed disk) makes
+    # Join-Path throw in PowerShell 5.1, which stopped the whole search: skip it.
     foreach ($lib in $libs) {
-        $acf = Join-Path $lib ('steamapps\appmanifest_' + $AppId + '.acf')
-        if (-not (Test-Path -LiteralPath $acf -PathType Leaf)) { continue }
-        $m = [regex]::Match([IO.File]::ReadAllText($acf), '"installdir"\s+"([^"]+)"')
-        if (-not $m.Success) { continue }
-        $out += Join-Path $lib ('steamapps\common\' + $m.Groups[1].Value)
+        try {
+            $acf = Join-Path $lib ('steamapps\appmanifest_' + $AppId + '.acf')
+            if (-not (Test-Path -LiteralPath $acf -PathType Leaf)) { continue }
+            $m = [regex]::Match([IO.File]::ReadAllText($acf), '"installdir"\s+"([^"]+)"')
+            if (-not $m.Success) { continue }
+            $out += Join-Path $lib ('steamapps\common\' + $m.Groups[1].Value)
+        } catch { continue }
     }
     return $out
 }
@@ -444,6 +458,13 @@ function Get-Checks([string]$GameDir, [bool]$WantUnpack, [bool]$ResetSettings) {
             $c += @{ Level = 'info'; Text = ('Texture pack "' + $p.Name + '" is installed but turned off (tick it in the texture pack list below to turn it on).') }
         } else {
             $c += @{ Level = 'ok'; Text = ('Texture pack installed and on: ' + $p.Name + '.') }
+        }
+    }
+    foreach ($p in @(Get-TexturePatchStates $GameDir)) {
+        if ($p.Off) {
+            $c += @{ Level = 'info'; Text = ('Texture pack "' + $p.Name + '": "Patch broken HD textures" is off, its broken textures are left as they are.') }
+        } elseif ($p.Patched.Count) {
+            $c += @{ Level = 'ok'; Text = ('Texture pack "' + $p.Name + '": ' + $p.Patched.Count + ' broken texture(s) patched (a temporary fix until the pack is updated).') }
         }
     }
     # A pack put in ModData (Astralathe's own data folder) is never loaded.
@@ -945,7 +966,163 @@ function Split-PackSwitch([string]$Text) {
     return $null
 }
 
-function Install-TexturePack([string]$GameDir, [string]$Text, [bool]$DoUnpack) {
+# ----------------------------------------------------- texture pack patch
+# Some pack textures are uncompressed 32-bit RGB with no alpha channel
+# (X8R8G8B8, the unused byte 0). The game loads them as if that byte were
+# alpha, so they draw as fully see-through and the sky shows magenta: in
+# Shibanauts HD Mod Final 1.1, AS_Asylum\AS_Skybox_clouds01/02 turn the
+# Asylum sky purple (docs/findings.md, 2026-12-08). The patch rewrites such a
+# file as A8R8G8B8 with alpha 255, the same picture ("X" means opaque), only
+# for the files the game loads (all of them while native_assets is not
+# unpacked). It is exact both ways: only files whose unused byte is 0
+# everywhere are patched, and putting one back sets it to 0 again, so no copy
+# is kept. psyvr-patched-textures.txt in the pack's folder lists what was
+# patched; psyvr-patch-off.txt there means the player turned the patch off
+# for that pack (Update / repair then leaves it alone). A temporary fix until
+# the pack is updated; uninstall leaves the pack as it is.
+$PatchList = 'psyvr-patched-textures.txt'
+$PatchOffMark = 'psyvr-patch-off.txt'
+$DdsSource = @'
+using System;
+using System.IO;
+using System.Collections.Generic;
+public static class PsyVrDds {
+    // 1: 32-bit RGB with no alpha channel (X8R8G8B8); 2: the same layout with
+    // an alpha channel (A8R8G8B8); 0: anything else.
+    public static int Kind(byte[] h) {
+        if (h.Length < 128 || h[0] != 0x44 || h[1] != 0x44 || h[2] != 0x53 || h[3] != 0x20) return 0;
+        uint fl = BitConverter.ToUInt32(h, 80);
+        if ((fl & 0x4) != 0 || (fl & 0x40) == 0 || BitConverter.ToUInt32(h, 88) != 32) return 0;
+        if (BitConverter.ToUInt32(h, 92) != 0xff0000u || BitConverter.ToUInt32(h, 96) != 0xff00u ||
+            BitConverter.ToUInt32(h, 100) != 0xffu) return 0;
+        uint a = BitConverter.ToUInt32(h, 104);
+        if ((fl & 0x1) == 0 && a == 0) return 1;
+        if ((fl & 0x1) != 0 && a == 0xff000000u) return 2;
+        return 0;
+    }
+    public static string[] FindNoAlpha(string dir) {
+        List<string> list = new List<string>();
+        if (!Directory.Exists(dir)) return list.ToArray();
+        byte[] h = new byte[128];
+        foreach (string f in Directory.EnumerateFiles(dir, "*.dds", SearchOption.AllDirectories)) {
+            try {
+                using (FileStream s = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                    if (s.Read(h, 0, 128) == 128 && Kind(h) == 1) list.Add(f);
+                }
+            } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+        return list.ToArray();
+    }
+    // Writes src to dst as A8R8G8B8 with alpha 255 (toOpaque) or back as
+    // X8R8G8B8 with the byte 0. False, and nothing written, when src is not in
+    // the expected state (another format, or a pixel's fourth byte not 0 / 255).
+    public static bool Convert(string src, string dst, bool toOpaque) {
+        byte[] d = File.ReadAllBytes(src);
+        if (Kind(d) != (toOpaque ? 1 : 2) || (d.Length - 128) % 4 != 0) return false;
+        byte want = toOpaque ? (byte)0 : (byte)255;
+        byte put = toOpaque ? (byte)255 : (byte)0;
+        for (int i = 131; i < d.Length; i += 4) if (d[i] != want) return false;
+        for (int i = 131; i < d.Length; i += 4) d[i] = put;
+        uint fl = BitConverter.ToUInt32(d, 80);
+        fl = toOpaque ? (fl | 1u) : (fl & ~1u);
+        Array.Copy(BitConverter.GetBytes(fl), 0, d, 80, 4);
+        Array.Copy(BitConverter.GetBytes(toOpaque ? 0xff000000u : 0u), 0, d, 104, 4);
+        File.WriteAllBytes(dst, d);
+        return true;
+    }
+}
+'@
+
+function Initialize-DdsTool {
+    if (-not ('PsyVrDds' -as [type])) { Add-Type -TypeDefinition $DdsSource -Language CSharp }
+}
+
+# Each installed pack: @{ Name; Dir; Off (the player turned the patch off);
+# Patched (paths under textures\ this installer patched) }. Only reads the two
+# small files, so the window can show it at every refresh.
+function Get-TexturePatchStates([string]$GameDir) {
+    $out = @()
+    foreach ($d in @(Get-TexturePacks $GameDir)) {
+        $list = Join-Path $d.FullName $PatchList
+        $patched = @()
+        if (Test-Path -LiteralPath $list -PathType Leaf) { $patched = @([IO.File]::ReadAllLines($list) | Where-Object { $_ -ne '' }) }
+        $out += [pscustomobject]@{
+            Name = $d.Name; Dir = $d.FullName; Patched = $patched
+            Off = Test-Path -LiteralPath (Join-Path $d.FullName $PatchOffMark) -PathType Leaf
+        }
+    }
+    return $out
+}
+
+# The pack's textures still without alpha (paths under textures\), among those
+# the game loads. Reads every header: a few seconds for a 10,000-file pack
+# (over 10 s when the disk has not read them lately), so only when patching.
+function Find-BrokenTextures([string]$GameDir, [string]$PackDir) {
+    Initialize-DdsTool
+    $nat = Join-Path $GameDir 'native_assets\textures'
+    $hasNat = Test-Path -LiteralPath $nat -PathType Container
+    $tex = Join-Path $PackDir 'textures'
+    $broken = @()
+    foreach ($f in [PsyVrDds]::FindNoAlpha($tex)) {
+        $rel = $f.Substring($tex.Length).TrimStart('\')
+        if ($hasNat -and -not (Test-Path -LiteralPath (Join-Path $nat $rel) -PathType Leaf)) { continue }
+        $broken += $rel
+    }
+    return $broken
+}
+
+# Patches ($On) or puts back the broken textures of every installed pack, or
+# of the one named. Putting back also marks the pack as turned off. -Auto
+# (Update / repair): only packs the patch is not turned off for, and quiet
+# when there is nothing to patch.
+function Set-TexturePatch([string]$GameDir, [bool]$On, [string]$Only = '', [switch]$Auto) {
+    foreach ($p in @(Get-TexturePatchStates $GameDir)) {
+        if ($Only -and $p.Name -cne $Only) { continue }
+        if ($Auto -and $p.Off) { continue }
+        $tex = Join-Path $p.Dir 'textures'
+        $list = Join-Path $p.Dir $PatchList
+        $mark = Join-Path $p.Dir $PatchOffMark
+        $done = New-Object System.Collections.Generic.List[string]
+        foreach ($r in $p.Patched) { if (-not $done.Contains($r)) { $done.Add($r) } }
+        $n = 0
+        try {
+            if ($On) {
+                if (Test-Path -LiteralPath $mark) { Remove-Item -LiteralPath $mark -Force }
+                Say ('Checking texture pack "' + $p.Name + '" for broken textures (can take a few seconds)...')
+                $broken = @(Find-BrokenTextures $GameDir $p.Dir)
+                foreach ($r in $broken) {
+                    $f = Join-Path $tex $r
+                    $tmp = $f + '.psyvr-tmp'
+                    if ([PsyVrDds]::Convert($f, $tmp, $true)) {
+                        Move-Item -LiteralPath $tmp -Destination $f -Force
+                        if (-not $done.Contains($r)) { $done.Add($r) }
+                        $n++
+                    } else { Say ('  not patched (not the expected content): ' + $r) }
+                }
+                if ($n) { Say ('Texture pack "' + $p.Name + '": patched ' + $n + ' broken texture(s) (saved without an alpha channel, like the purple Asylum sky in Shibanauts HD Mod). A temporary fix until the pack is updated.') }
+                elseif (-not $broken.Count) { Say ('  none to patch' + $(if ($done.Count) { ' (' + $done.Count + ' patched earlier).' } else { '.' })) }
+            } else {
+                [IO.File]::WriteAllText($mark, ("Psychonauts VR installer: ""Patch broken HD textures"" is off for this pack.`r`n" +
+                    "Tick it in the installer (or delete this file and run Update / repair) to patch again.`r`n"))
+                foreach ($r in @($done)) {
+                    $f = Join-Path $tex $r
+                    $tmp = $f + '.psyvr-tmp'
+                    if ((Test-Path -LiteralPath $f -PathType Leaf) -and [PsyVrDds]::Convert($f, $tmp, $false)) {
+                        Move-Item -LiteralPath $tmp -Destination $f -Force
+                        $n++
+                    } else { Say ('  left as it is (changed since it was patched): ' + $r) }
+                    [void]$done.Remove($r)
+                }
+                Say ('Texture pack "' + $p.Name + '": patch off' + $(if ($n) { ', ' + $n + ' texture(s) put back as the pack has them.' } else { '.' }))
+            }
+        } finally {
+            if ($done.Count) { [IO.File]::WriteAllLines($list, $done.ToArray()) }
+            elseif (Test-Path -LiteralPath $list) { Remove-Item -LiteralPath $list -Force }
+        }
+    }
+}
+
+function Install-TexturePack([string]$GameDir, [string]$Text, [bool]$DoUnpack, [bool]$Patch = $true) {
     $plan = Get-PackPlan $GameDir $Text
     if ($plan.Error) { Say ('Texture pack not installed: ' + $plan.Error); return $false }
     $info = $plan.Info
@@ -997,6 +1174,7 @@ function Install-TexturePack([string]$GameDir, [string]$Text, [bool]$DoUnpack) {
     Say ('  turned on in Astralathe''s mod list (astralathe_mods.txt: ' + $info.Name + ',1)')
     $n = @(Get-ChildItem -LiteralPath (Join-Path $plan.Target 'textures') -Recurse -File -Filter '*.dds' -Force).Count
     Say ('  Installed: ' + $n + ' textures in ' + $plan.Target)
+    try { Set-TexturePatch $GameDir $Patch $info.Name } catch { Say ('  (patching the pack''s broken textures failed: ' + $_.Exception.Message + ')') }
     if ((Get-UnpackState $GameDir) -ne 'unpacked') {
         if ($DoUnpack) { [void](Invoke-Unpack $GameDir) }
         else { Say '  The game''s files are not unpacked yet, which texture packs need: click "Unpack for texture packs".' }
@@ -1020,12 +1198,95 @@ function Restore-DisplaySettings([string]$GameDir) {
     if (Test-Path -LiteralPath $mk -PathType Leaf) { Remove-Item -LiteralPath $mk -Force }
 }
 
+# Diagnostic package: everything of the mod's and Astralathe's goes, so the
+# install that follows starts from a stock game folder (saves, Psychonauts.exe
+# and other Astralathe mods stay; with other mods Astralathe stays too).
+function Invoke-CleanSlate([string]$GameDir) {
+    Say 'Diagnostic build: removing every earlier copy of the VR mod and Astralathe first.'
+    $mf = Read-Manifest $GameDir
+    foreach ($n in $KnownFiles) {
+        $p = Join-Path $GameDir $n
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        if ($n -eq 'd3d9.dll' -and -not (Test-OurDll $p)) { Say '  kept: d3d9.dll (not this mod''s)'; continue }
+        Remove-Item -LiteralPath $p -Force
+        Say ('  removed: ' + $n)
+    }
+    $astra = Join-Path $GameDir $AstraDir
+    if (Test-Path -LiteralPath $astra -PathType Container) { Remove-Item -LiteralPath $astra -Recurse -Force; Say ('  removed: ' + $AstraDir) }
+    Restore-DisplaySettings $GameDir
+    [void](Set-IntroSkip $GameDir $false)
+    $others = @(Get-OtherAstraMods $GameDir)
+    if ($others.Count) {
+        Say ('  kept: Astralathe, because ModResource has other mods: ' + ($others -join ', '))
+    } elseif (Test-Path -LiteralPath $AstraSource -PathType Container) {
+        $srcRoot = (Resolve-Path -LiteralPath $AstraSource).Path.TrimEnd('\')
+        foreach ($f in @(Get-ChildItem -LiteralPath $srcRoot -Recurse -File -Force)) {
+            $p = Join-Path $GameDir $f.FullName.Substring($srcRoot.Length + 1)
+            if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Item -LiteralPath $p -Force }
+        }
+        foreach ($n in $AstraMadeFiles) {
+            $p = Join-Path $GameDir $n
+            if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Item -LiteralPath $p -Force }
+        }
+        foreach ($n in $AstraMadeDirs) {
+            $p = Join-Path $GameDir $n
+            if (Test-Path -LiteralPath $p -PathType Container) { Remove-Item -LiteralPath $p -Recurse -Force }
+        }
+        foreach ($n in @('WidescreenResource', 'ModResource')) { Remove-EmptyDirs (Join-Path $GameDir $n) }
+        Say '  removed: Astralathe and the files it made (a fresh copy is installed next)'
+    }
+    $manifestPath = Join-Path $GameDir $ManifestName
+    if (Test-Path -LiteralPath $manifestPath) { Remove-Item -LiteralPath $manifestPath -Force }
+    # The d3d9.dll and dsound.dll another mod had before ours stay remembered.
+    return $mf
+}
+
+# Diagnostic package: what the player's folder and VR setup look like, for
+# the report (psyvr_diag.txt beside the game).
+function Write-DiagReport([string]$GameDir) {
+    $out = @('Psychonauts VR diagnostic report', ('package: ' + $Version), ('date: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')))
+    $b = Test-SupportedBuild $GameDir
+    $out += ('Psychonauts.exe: stamp ' + $b.Shown + ', ' + $b.Kind + ', code sites matching: ' + (Get-CodeMatch (Join-Path $GameDir 'Psychonauts.exe')) + ' of ' + $CodeFingerprint.Count)
+    $out += ''; $out += 'Game folder (top level):'
+    foreach ($i in @(Get-ChildItem -LiteralPath $GameDir -Force | Sort-Object Name)) {
+        if ($i.PSIsContainer) { $out += ('  [' + $i.Name + ']') }
+        else { $out += ('  {0}  {1:N0} bytes  {2:yyyy-MM-dd HH:mm}' -f $i.Name, $i.Length, $i.LastWriteTime) }
+    }
+    $mr = Join-Path $GameDir 'ModResource'
+    if (Test-Path -LiteralPath $mr -PathType Container) {
+        $out += ''; $out += 'ModResource:'
+        foreach ($d in @(Get-ChildItem -LiteralPath $mr -Force)) { $out += ('  ' + $d.Name) }
+    }
+    foreach ($n in @('DisplaySettings.ini', 'astralathe.ini')) {
+        $p = Join-Path $GameDir $n
+        if (Test-Path -LiteralPath $p -PathType Leaf) { $out += ''; $out += ($n + ':'); $out += @(Get-Content -LiteralPath $p | ForEach-Object { '  ' + $_ }) }
+    }
+    $out += ''; $out += 'OpenXR (the game is 32-bit: the WOW6432Node entries are the ones it uses):'
+    foreach ($root in @('HKLM:\SOFTWARE\Khronos\OpenXR\1', 'HKLM:\SOFTWARE\WOW6432Node\Khronos\OpenXR\1', 'HKCU:\SOFTWARE\Khronos\OpenXR\1')) {
+        try { $rt = (Get-ItemProperty -LiteralPath $root -ErrorAction Stop).ActiveRuntime; if ($rt) { $out += ('  ' + $root + ' ActiveRuntime = ' + $rt) } } catch { }
+        foreach ($kind in @('Implicit', 'Explicit')) {
+            try {
+                $k = Get-Item -LiteralPath ($root + '\ApiLayers\' + $kind) -ErrorAction Stop
+                foreach ($v in $k.GetValueNames()) { $out += ('  ' + $kind + ' layer: ' + $v + ' = ' + $k.GetValue($v) + ' (0 = on)') }
+            } catch { }
+        }
+    }
+    $file = Join-Path $GameDir 'psyvr_diag.txt'
+    Set-Content -LiteralPath $file -Value $out -Encoding UTF8
+    Say ('Diagnostic report written: ' + $file)
+}
+
 function Invoke-Install([string]$GameDir, [bool]$DoUnpack, [bool]$ResetSettings) {
     if (-not (Test-Path -LiteralPath $Source -PathType Container)) {
         throw ('The "Game files" folder was not found at "' + $Source + '". Unzip the whole package first.')
     }
     $payload = @(Get-ChildItem -LiteralPath $Source -File)
     if ($payload.Count -eq 0) { throw ('"' + $Source + '" is empty.') }
+    $cleanManifest = $null
+    if ($DiagBuild) {
+        $cleanManifest = Invoke-CleanSlate $GameDir
+        $ResetSettings = $true
+    }
 
     # Settings reset: the old file is renamed, never deleted; the mod writes
     # the commented defaults at its next start.
@@ -1039,6 +1300,7 @@ function Invoke-Install([string]$GameDir, [bool]$DoUnpack, [bool]$ResetSettings)
     }
 
     $oldManifest = Read-Manifest $GameDir
+    if ($cleanManifest) { $oldManifest = $cleanManifest }
     $backupName = ''
     $d3d9Path = Join-Path $GameDir 'd3d9.dll'
     if ((Test-Path -LiteralPath $d3d9Path -PathType Leaf) -and -not (Test-OurDll $d3d9Path)) {
@@ -1113,7 +1375,11 @@ function Invoke-Install([string]$GameDir, [bool]$DoUnpack, [bool]$ResetSettings)
             New-Item -ItemType Directory -Force -Path (Join-Path $GameDir 'native_assets') | Out-Null
             Say '  Texture-pack unpack skipped (run the installer again to do it later).'
         }
+        # Installed packs the player has not turned the patch off for.
+        try { Set-TexturePatch $GameDir $true -Auto } catch { Say ('  (patching texture packs failed: ' + $_.Exception.Message + ')') }
     }
+
+    if ($DiagBuild) { try { Write-DiagReport $GameDir } catch { Say ('  (diagnostic report failed: ' + $_.Exception.Message + ')') } }
 
     Say ''
     Say 'Installed. How to play:'
@@ -1229,7 +1495,7 @@ function Invoke-Uninstall([string]$GameDir) {
 }
 
 # ------------------------------------------------------------- elevation
-function Restart-Elevated([string]$GameDir, [string]$Action, [bool]$WithUnpack, [bool]$ResetSettings, [string]$Pack = '') {
+function Restart-Elevated([string]$GameDir, [string]$Action, [bool]$WithUnpack, [bool]$ResetSettings, [string]$Pack = '', [string]$Patch = '') {
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $PSCommandPath + '"'),
                  '-Game', ('"' + $GameDir + '"'))
     if ($Action -eq 'uninstall') { $argList += '-Uninstall' }
@@ -1237,7 +1503,9 @@ function Restart-Elevated([string]$GameDir, [string]$Action, [bool]$WithUnpack, 
     if ($Action -eq 'texture') { $argList += @('-TexturePack', ('"' + $Pack + '"')) }
     if ($Action -eq 'packswitch') { $argList += @('-PackSwitch', ('"' + $Pack + '"')) }
     if ($Action -eq 'intro') { $argList += @('-SkipIntro', $Pack) }
-    if ($WithUnpack) { $argList += '-Unpack' }
+    # -PatchTextures: the action 'texpatch', or how 'texture' treats the new pack.
+    if ($Patch) { $argList += @('-PatchTextures', $Patch) }
+    if ($WithUnpack){ $argList += '-Unpack' }
     if (-not $ResetSettings) { $argList += '-KeepSettings' }
     if ($Force) { $argList += '-Force' }
     if ($Source) { $argList += @('-Source', ('"' + $Source + '"')) }
@@ -1285,14 +1553,14 @@ function Invoke-TextMode {
     if (-not (Test-Writable $gameDir)) {
         if ($NoPrompt -or (Test-Admin)) { Stop-With ('The game folder is not writable: ' + $gameDir) }
         Write-Host 'The game folder needs administrator rights; asking Windows for them...'
-        $action = if ($Uninstall) { 'uninstall' } elseif ($TexturePack) { 'texture' } elseif ($PackSwitch) { 'packswitch' } elseif ($SkipIntro) { 'intro' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
-        try { exit (Restart-Elevated $gameDir $action $Unpack.IsPresent (-not $KeepSettings) $(if ($PackSwitch) { $PackSwitch } elseif ($SkipIntro) { $SkipIntro } else { $TexturePack })) }
+        $action = if ($Uninstall) { 'uninstall' } elseif ($TexturePack) { 'texture' } elseif ($PackSwitch) { 'packswitch' } elseif ($SkipIntro) { 'intro' } elseif ($PatchTextures) { 'texpatch' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
+        try { exit (Restart-Elevated $gameDir $action $Unpack.IsPresent (-not $KeepSettings) $(if ($PackSwitch) { $PackSwitch } elseif ($SkipIntro) { $SkipIntro } else { $TexturePack }) $PatchTextures) }
         catch { Stop-With 'The game folder is not writable. Right-click Install.bat and choose "Run as administrator".' }
     }
     try {
         if ($Uninstall) { Invoke-Uninstall $gameDir }
         elseif ($TexturePack) {
-            if (-not (Install-TexturePack $gameDir $TexturePack $Unpack.IsPresent)) { Wait-Enter; exit 1 }
+            if (-not (Install-TexturePack $gameDir $TexturePack $Unpack.IsPresent ($PatchTextures -ne '0'))) { Wait-Enter; exit 1 }
         }
         elseif ($PackSwitch) {
             $sw = Split-PackSwitch $PackSwitch
@@ -1302,6 +1570,10 @@ function Invoke-TextMode {
         elseif ($SkipIntro) {
             [void](Set-IntroSkip $gameDir ($SkipIntro -eq '1'))
             Say ('Start-up logo video: ' + (Get-IntroState $gameDir))
+        }
+        elseif ($PatchTextures) {
+            if (-not @(Get-TexturePacks $gameDir).Count) { Say 'No texture pack is installed: nothing to patch.' }
+            else { Set-TexturePatch $gameDir ($PatchTextures -eq '1') }
         }
         elseif ($UnpackOnly) {
             if (-not (Test-AstraInstalled $gameDir)) { Stop-With 'Astralathe is not installed; install the mod first.' }
@@ -1436,7 +1708,7 @@ function Show-InstallerWindow {
     $packLayout.Dock = 'Fill'
     $packLayout.AutoSize = $true
     $packLayout.ColumnCount = 1
-    $packLayout.RowCount = 6
+    $packLayout.RowCount = 7
     $packGroup.Controls.Add($packLayout)
 
     $packLink = New-Object System.Windows.Forms.LinkLabel
@@ -1506,6 +1778,15 @@ function Show-InstallerWindow {
     $packList.Dock = 'Fill'
     $packList.Visible = $false
     $packLayout.Controls.Add($packList, 0, 5)
+
+    # On by default. With packs installed it takes effect when ticked or
+    # unticked; otherwise it says how the next pack is installed.
+    $patchBox = New-Object System.Windows.Forms.CheckBox
+    $patchBox.Text = 'Patch broken HD textures (temporary fix until the pack''s author updates it: the purple Asylum sky)'
+    $patchBox.AutoSize = $true
+    $patchBox.Checked = $PatchTextures -ne '0'
+    $patchBox.Margin = New-Object System.Windows.Forms.Padding(3, 6, 3, 2)
+    $packLayout.Controls.Add($patchBox, 0, 6)
     $layout.Controls.Add($packGroup, 0, 6)
 
     # Only when a psyvr.ini is there (an update or a reinstall).
@@ -1570,7 +1851,7 @@ function Show-InstallerWindow {
     # Confirmed: the elevated restart's first action was already confirmed
     # in the window that started it.
     # Filling: the pack list is being refilled (its ItemCheck is not a click).
-    $state = @{ Blocked = $true; Busy = $false; Confirmed = $AutoRun.IsPresent; Filling = $false; PackSwitch = $PackSwitch; SkipIntro = $SkipIntro }
+    $state = @{ Blocked = $true; Busy = $false; Confirmed = $AutoRun.IsPresent; Filling = $false; PackSwitch = $PackSwitch; SkipIntro = $SkipIntro; Patch = $PatchTextures }
 
     $currentGame = {
         if ($combo.SelectedItem) { return [string]$combo.SelectedItem }
@@ -1628,6 +1909,13 @@ function Show-InstallerWindow {
         $state.Filling = $true
         try { $introBox.Checked = $intro -eq 'skipped' } finally { $state.Filling = $false }
         $introBox.Enabled = -not (Test-Running)
+        # Ticked unless the player turned the patch off for an installed pack.
+        $patchStates = @(Get-TexturePatchStates $g)
+        if ($patchStates.Count) {
+            $state.Filling = $true
+            try { $patchBox.Checked = -not @($patchStates | Where-Object { $_.Off }).Count } finally { $state.Filling = $false }
+        }
+        $patchBox.Enabled = -not (Test-Running)
         $packList.Height = [Math]::Min(4, [Math]::Max(1, $packs.Count)) * $packList.ItemHeight + 6
         $packList.Visible = $packs.Count -gt 0
         $packListLabel.Visible = $packs.Count -gt 0
@@ -1690,7 +1978,8 @@ function Show-InstallerWindow {
             if (Test-Admin) { Say ('The game folder is not writable: ' + $g); return }
             Say 'The game folder needs administrator rights; asking Windows for them...'
             try {
-                $code = Restart-Elevated $g $Action $unpackBox.Checked $resetBox.Checked $(if ($Action -eq 'packswitch') { $state.PackSwitch } elseif ($Action -eq 'intro') { $state.SkipIntro } else { $packBox.Text })
+                $patchArg = $(if ($Action -eq 'texpatch') { $state.Patch } elseif ($Action -eq 'texture') { $(if ($patchBox.Checked) { '1' } else { '0' }) } else { '' })
+                $code = Restart-Elevated $g $Action $unpackBox.Checked $resetBox.Checked $(if ($Action -eq 'packswitch') { $state.PackSwitch } elseif ($Action -eq 'intro') { $state.SkipIntro } else { $packBox.Text }) $patchArg
                 Say $(if ($code -eq 0) { 'Done (in the administrator window).' } else { 'The administrator run reported a problem (exit code ' + $code + ').' })
             } catch { Say 'Administrator rights were not given; nothing was changed.' }
             & $refresh
@@ -1698,14 +1987,15 @@ function Show-InstallerWindow {
         }
         $state.Busy = $true
         $lockable = @($installBtn, $uninstallBtn, $unpackBtn, $browse, $combo, $pasteBox, $pasteUse, $resetBox,
-                      $packBox, $packFile, $packFolder, $packBtn, $unpackBox, $packList, $introBox)
+                      $packBox, $packFile, $packFolder, $packBtn, $unpackBox, $packList, $introBox, $patchBox)
         foreach ($b in $lockable) { $b.Enabled = $false }
         $dropZone.AllowDrop = $false
         $form.Cursor = 'WaitCursor'
         try {
             if ($Action -eq 'install') { Invoke-Install $g $unpackBox.Checked $resetBox.Checked }
             elseif ($Action -eq 'uninstall') { Invoke-Uninstall $g }
-            elseif ($Action -eq 'texture') { if (Install-TexturePack $g $packBox.Text $unpackBox.Checked) { $packBox.Text = '' } }
+            elseif ($Action -eq 'texture') { if (Install-TexturePack $g $packBox.Text $unpackBox.Checked $patchBox.Checked) { $packBox.Text = '' } }
+            elseif ($Action -eq 'texpatch') { Set-TexturePatch $g ($state.Patch -eq '1') }
             elseif ($Action -eq 'packswitch') {
                 $sw = Split-PackSwitch $state.PackSwitch
                 if ($sw) { [void](Set-PackState $g $sw.Name $sw.On) }
@@ -1717,7 +2007,7 @@ function Show-InstallerWindow {
         } finally {
             $form.Cursor = 'Default'
             $state.Busy = $false
-            foreach ($b in @($browse, $combo, $pasteBox, $pasteUse, $resetBox, $packBox, $packFile, $packFolder, $packList, $introBox)) { $b.Enabled = $true }
+            foreach ($b in @($browse, $combo, $pasteBox, $pasteUse, $resetBox, $packBox, $packFile, $packFolder, $packList, $introBox, $patchBox)) { $b.Enabled = $true }
             $dropZone.AllowDrop = $true
             Say ''
             & $refresh
@@ -1803,6 +2093,13 @@ function Show-InstallerWindow {
         $state.SkipIntro = $(if ($introBox.Checked) { '1' } else { '0' })
         $form.BeginInvoke([Action]{ & $run 'intro' }) | Out-Null
     })
+    $patchBox.Add_CheckedChanged({
+        if ($state.Filling -or $state.Busy) { return }
+        $g = & $currentGame
+        if (-not $g -or -not @(Get-TexturePacks $g).Count) { return }
+        $state.Patch = $(if ($patchBox.Checked) { '1' } else { '0' })
+        $form.BeginInvoke([Action]{ & $run 'texpatch' }) | Out-Null
+    })
     $combo.Add_SelectedIndexChanged({ & $refresh })
     $unpackBox.Add_CheckedChanged({ if (-not $state.Busy) { & $refresh } })
     $resetBox.Add_CheckedChanged({ if (-not $state.Busy) { & $refresh } })
@@ -1834,7 +2131,7 @@ function Show-InstallerWindow {
         if ($Uninstall) { $form.AcceptButton = $uninstallBtn; $uninstallBtn.Focus() }
         else { $form.AcceptButton = $installBtn; $installBtn.Focus() }
         if ($AutoRun) {
-            $action = if ($Uninstall) { 'uninstall' } elseif ($TexturePack) { 'texture' } elseif ($PackSwitch) { 'packswitch' } elseif ($SkipIntro) { 'intro' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
+            $action = if ($Uninstall) { 'uninstall' } elseif ($TexturePack) { 'texture' } elseif ($PackSwitch) { 'packswitch' } elseif ($SkipIntro) { 'intro' } elseif ($PatchTextures) { 'texpatch' } elseif ($UnpackOnly) { 'unpack' } else { 'install' }
             & $run $action
         }
     })

@@ -406,7 +406,8 @@ namespace psyvr
         // Menus and loading screens (2D with no 3D scene behind it) have
         // their own distance, width and shape ([hud] menu_*); the gameplay
         // HUD uses distance / width_degrees.
-        const bool menu = !stereo_last_frame_had_scene();
+        // A popup over the paused world ([vr] live_popups) is a menu too.
+        const bool menu = !stereo_last_frame_had_scene() || game_paused_popup();
         g_last_menu = menu;
         const float distance = menu ? config().hud_menu_distance : config().hud_distance;
         const float width_degrees = menu ? config().hud_menu_width_degrees

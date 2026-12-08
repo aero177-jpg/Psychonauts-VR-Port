@@ -22,6 +22,7 @@
 #include <cstdlib>
 
 #include <windows.h>
+#include <psapi.h>
 #include <cstring>
 #include <cstdio>
 #include <cstdarg>
@@ -112,6 +113,8 @@ namespace psyvr
         void detail_install();  // screen-size detail culling correction, below
         void pointer_install(); // the menu pointer's mouse movement, below
         void movie_install();   // video playback, for the theatre, below
+        void live_popups_install();
+        void live_popups_frame();
         void body_install();    // the first-person body's entity update hook, at the end
         void swat_frame();      // the swat gesture (melee), at the end
         void float_frame();     // the raised hand holding the float button, at the end
@@ -794,8 +797,44 @@ namespace psyvr
         void levels_frame();
     }
 
+    namespace
+    {
+        // For reports from players: the DLLs in the game that are not
+        // Windows' own (overlays, injectors and other mods patch the game's
+        // code too), the user folder shown as %USERPROFILE%.
+        void log_foreign_modules()
+        {
+            log("build: %s %s", __DATE__, __TIME__);
+            HMODULE mods[512];
+            DWORD bytes = 0;
+            if (!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &bytes))
+                return;
+            wchar_t windir[MAX_PATH]{}, profile[MAX_PATH]{};
+            GetWindowsDirectoryW(windir, MAX_PATH);
+            GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
+            const size_t wlen = wcslen(windir), plen = wcslen(profile);
+            const unsigned n = bytes / sizeof(HMODULE);
+            unsigned shown = 0;
+            for (unsigned i = 0; i < n && i < 512; ++i)
+            {
+                wchar_t path[MAX_PATH]{};
+                if (!GetModuleFileNameW(mods[i], path, MAX_PATH))
+                    continue;
+                if (wlen && _wcsnicmp(path, windir, wlen) == 0)
+                    continue;
+                if (plen && _wcsnicmp(path, profile, plen) == 0)
+                    log("modules: %%USERPROFILE%%%S", path + plen);
+                else
+                    log("modules: %S", path);
+                ++shown;
+            }
+            log("modules: %u loaded, %u of them not from Windows (listed)", n, shown);
+        }
+    }
+
     void game_apply_patches()
     {
+        log_foreign_modules();
         // [debug] autosave = 0 (test runs): the level-load autosave writes
         // the profile's slot 0, and tests use the player's profile.
         if (!config().debug_autosave)
@@ -823,6 +862,7 @@ namespace psyvr
         {
             pointer_install();
             movie_install();
+            live_popups_install();
         }
         first_person_patch_check();
     }
@@ -1042,6 +1082,149 @@ namespace psyvr
                        "videos at the headset's rate (redraw while BinkWait waits)");
         }
 
+        // [vr] live_popups (docs/findings.md 2026-12-05). Under a popup the
+        // per-frame init (FUN_004FBDA0) sets bit 0 of game + 0x9036 and runs
+        // the paused update (vtable + 0x10, FUN_004FB420), which skips the
+        // cull; the render (FUN_004FEDA0) then sees the bit and calls the
+        // paused render (vtable + 0x18, FUN_004FECD0: a flat copy of the last
+        // frame and the 2D). Two changes, both off while the flag is 0:
+        // the render reads the bit as clear, so the world is drawn; and the
+        // clear of the mesh-fragment lists (FUN_00446330, thiscall, no stack
+        // arguments) is skipped while the bit is set, so the draw lists the
+        // last full update made are kept (at 0x4FB92D in the paused update,
+        // and at 0x4FB2E0 in FUN_004FB2D0, which the level load calls too).
+        unsigned char* g_live_popups_flag = nullptr;
+
+        void live_popups_install()
+        {
+            static bool done = false;
+            if (done)
+                return;
+            done = true;
+            unsigned char* cave = (unsigned char*)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE,
+                                                               PAGE_EXECUTE_READWRITE);
+            if (!cave)
+                return;
+            unsigned char* flag = cave + 60;
+            *flag = 0;
+            const uintptr_t kClearLists = 0x446330, kGame = 0x78BC20;
+
+            // The clear, skipped while the flag is on and the game is paused.
+            unsigned char* w = cave;
+            unsigned char* skip_clear = w;
+            *w++ = 0x80; *w++ = 0x3D; memcpy(w, &flag, 4); w += 4; *w++ = 0x00; // cmp byte [flag], 0
+            *w++ = 0x74; *w++ = 0x16;                    // je go
+            *w++ = 0x50;                                 // push eax
+            *w++ = 0xA1; memcpy(w, &kGame, 4); w += 4;   // mov eax, [0x78BC20]
+            *w++ = 0x85; *w++ = 0xC0;                    // test eax, eax
+            *w++ = 0x74; *w++ = 0x0B;                    // je popgo
+            *w++ = 0xF6; *w++ = 0x80; *w++ = 0x36; *w++ = 0x90; *w++ = 0x00; *w++ = 0x00; *w++ = 0x01; // test byte [eax+0x9036], 1
+            *w++ = 0x58;                                 // pop eax
+            *w++ = 0x74; *w++ = 0x02;                    // jz go
+            *w++ = 0xC3;                                 // ret (paused: keep the lists)
+            *w++ = 0x58;                                 // popgo: pop eax
+            *w++ = 0xE9; put_rel32(w, kClearLists); w += 4; // go: jmp 0x446330
+
+            // The render's read of the pause bit, bit 0 dropped while on.
+            w = cave + 40;
+            unsigned char* read_bit = w;
+            *w++ = 0x8A; *w++ = 0x88; *w++ = 0x36; *w++ = 0x90; *w++ = 0x00; *w++ = 0x00; // mov cl, [eax+0x9036]
+            *w++ = 0x80; *w++ = 0x3D; memcpy(w, &flag, 4); w += 4; *w++ = 0x00; // cmp byte [flag], 0
+            *w++ = 0x74; *w++ = 0x03;                    // je +3
+            *w++ = 0x80; *w++ = 0xE1; *w++ = 0xFE;       // and cl, 0xFE
+            *w++ = 0xC3;                                 // ret
+            FlushInstructionCache(GetCurrentProcess(), cave, 64);
+
+            static const unsigned char kReadExpect[] = { 0x8A, 0x88, 0x36, 0x90, 0x00, 0x00 };
+            unsigned char read_call[6] = { 0xE8, 0, 0, 0, 0, 0x90 };
+            put_rel32(read_call + 1, (uintptr_t)read_bit, 0x4FEDB7 + 1);
+            static const unsigned char kClear1Expect[] = { 0xE8, 0x4B, 0xB0, 0xF4, 0xFF };
+            static const unsigned char kClear2Expect[] = { 0xE8, 0xFE, 0xA9, 0xF4, 0xFF };
+            unsigned char clear1[5] = { 0xE8 }, clear2[5] = { 0xE8 };
+            put_rel32(clear1 + 1, (uintptr_t)skip_clear, 0x4FB2E0 + 1);
+            put_rel32(clear2 + 1, (uintptr_t)skip_clear, 0x4FB92D + 1);
+            // All three or none: check them all before writing any.
+            if (memcmp((void*)0x4FEDB7, kReadExpect, 6) || memcmp((void*)0x4FB2E0, kClear1Expect, 5) ||
+                memcmp((void*)0x4FB92D, kClear2Expect, 5))
+            {
+                log("patch: world behind popups skipped (not the expected build)");
+                return;
+            }
+            patch_code(0x4FB2E0, kClear1Expect, 5, clear1, 5, "world behind popups (keep draw lists, 1)");
+            patch_code(0x4FB92D, kClear2Expect, 5, clear2, 5, "world behind popups (keep draw lists, 2)");
+            patch_code(0x4FEDB7, kReadExpect, 6, read_call, 6, "world behind popups (render)");
+            g_live_popups_flag = flag;
+
+            // Effects (water, particles, auras: docs/findings.md 2026-12-06).
+            // Their per-frame lists are not the fragment lists: the paused
+            // update FUN_004FB420 empties them too (FUN_004FB2D0's pools at
+            // 0x4FB461, the glare flags, then the five entity lists at
+            // game + 0x8FA4..0x9004, 0x4FB45B..0x4FB523), and bumps the frame
+            // stamp (game + 0x190, written at 0x4FB876) that the entity draws
+            // compare with the stamp the cull gave each one. While on, jump
+            // over that block, and keep the stamp.
+            unsigned char* fx = (unsigned char*)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE,
+                                                             PAGE_EXECUTE_READWRITE);
+            if (!fx)
+                return;
+            w = fx;
+            unsigned char* keep_lists = w;
+            *w++ = 0x80; *w++ = 0x3D; memcpy(w, &flag, 4); w += 4; *w++ = 0x00; // cmp byte [flag], 0
+            *w++ = 0x74; *w++ = 0x05;                    // je orig
+            *w++ = 0xE9; put_rel32(w, 0x4FB524); w += 4; // jmp past the clears (push 0x13)
+            *w++ = 0x8B; *w++ = 0x8D; *w++ = 0x20; *w++ = 0xFF; *w++ = 0xFF; *w++ = 0xFF; // orig: mov ecx, [ebp-0xE0]
+            *w++ = 0xE9; put_rel32(w, 0x4FB461); w += 4;
+            w = fx + 32;
+            unsigned char* keep_stamp = w;
+            *w++ = 0x80; *w++ = 0x3D; memcpy(w, &flag, 4); w += 4; *w++ = 0x00; // cmp byte [flag], 0
+            *w++ = 0x75; *w++ = 0x06;                    // jne done
+            *w++ = 0x89; *w++ = 0x90; *w++ = 0x90; *w++ = 0x01; *w++ = 0x00; *w++ = 0x00; // mov [eax+0x190], edx
+            *w++ = 0xC3;                                 // done: ret
+            FlushInstructionCache(GetCurrentProcess(), fx, 64);
+
+            static const unsigned char kListsExpect[] = { 0x8B, 0x8D, 0x20, 0xFF, 0xFF, 0xFF };
+            static const unsigned char kStampExpect[] = { 0x89, 0x90, 0x90, 0x01, 0x00, 0x00 };
+            static const unsigned char kAfterExpect[] = { 0x6A, 0x13 };
+            unsigned char lists_jmp[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
+            put_rel32(lists_jmp + 1, (uintptr_t)keep_lists, 0x4FB45B + 1);
+            unsigned char stamp_call[6] = { 0xE8, 0, 0, 0, 0, 0x90 };
+            put_rel32(stamp_call + 1, (uintptr_t)keep_stamp, 0x4FB876 + 1);
+            if (memcmp((void*)0x4FB45B, kListsExpect, 6) || memcmp((void*)0x4FB876, kStampExpect, 6) ||
+                memcmp((void*)0x4FB524, kAfterExpect, 2))
+            {
+                log("patch: effects behind popups skipped (not the expected build)");
+                return;
+            }
+            patch_code(0x4FB876, kStampExpect, 6, stamp_call, 6, "effects behind popups (frame stamp)");
+            patch_code(0x4FB45B, kListsExpect, 6, lists_jmp, 6, "effects behind popups (keep effect lists)");
+        }
+
+        void live_popups_frame()
+        {
+            if (!g_live_popups_flag)
+                return;
+            *g_live_popups_flag = config().live_popups ? 1 : 0;
+            // A paused frame starting or ending, for the log (tests read it).
+            static int last = 0;
+            int paused = 0;
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                paused = game ? (*reinterpret_cast<const unsigned char*>(game + 0x9036) & 1) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            if (paused != last)
+            {
+                static unsigned told = 0;
+                if (told++ < 200)
+                    log("popups: game %s%s", paused ? "paused (a popup or menu)" : "running again",
+                        paused ? (config().live_popups ? ": the world stays drawn" : ": the game's frozen copy") : "");
+                last = paused;
+            }
+        }
+
         void movie_install()
         {
             // push ebp; mov ebp, esp; sub esp, 0xBC
@@ -1076,10 +1259,25 @@ namespace psyvr
             const bool cutscene = type == 1;
             const bool loader = vr_submit_ready() && GetCurrentThreadId() != vr_submit_thread();
             static unsigned loading_hold = 0;
+            // The hold ends at once on the main thread's first frame with a
+            // 3D scene: that is gameplay, and the theatre showed its first
+            // frames shrunk onto the screen for ~0.1 s (the hold, then the
+            // settle).
+            bool load_over = false;
             if (loader)
                 loading_hold = kTheatreAfterLoadingFrames;
             else if (loading_hold)
-                --loading_hold;
+            {
+                if (stereo_last_frame_had_scene())
+                {
+                    log("theatre: the main thread drew a 3D scene %u frame(s) after the load",
+                        kTheatreAfterLoadingFrames + 1 - loading_hold);
+                    loading_hold = 0;
+                    load_over = true;
+                }
+                else
+                    --loading_hold;
+            }
             // Loading screens and videos are flat pictures: always on the
             // theatre's screen, whatever the mode (mode 0 left them filling
             // the view).
@@ -1098,7 +1296,7 @@ namespace psyvr
                 pending = 0;
                 return;
             }
-            if (!mode_changed && !(want && (loader || movie)) && ++pending < kTheatreSettleFrames)
+            if (!mode_changed && !load_over && !(want && (loader || movie)) && ++pending < kTheatreSettleFrames)
                 return;
             pending = 0;
             if (want)
@@ -1664,6 +1862,23 @@ namespace psyvr
             float scale = 1.0f;
         };
         GodShared g_god;
+        // The last chase update's seat, kept for frames paused under a popup
+        // ([vr] live_popups): the game runs no chase update then but still
+        // draws the world, and first person fell back to the chase camera
+        // behind Raz. The pause bit is set at the start of the frame after
+        // the last Present, so the seat is read back at draw time.
+        GodShared g_god_last;
+        const void* active_camera();
+
+        // g_god, or under such a pause the last seat while the same camera
+        // draws. Callers hold g_god_lock (shared is enough).
+        GodShared god_current_locked()
+        {
+            if (g_god.ran || !g_god_last.ran || !config().live_popups || !game_paused_popup() ||
+                g_god_last.camera != active_camera())
+                return g_god;
+            return g_god_last;
+        }
 
         bool read_vec3(uintptr_t at, float out[3])
         {
@@ -2048,7 +2263,7 @@ namespace psyvr
         bool god_seat_source(Mat4* seat_to_view, float* scale)
         {
             AcquireSRWLockShared(&g_god_lock);
-            const GodShared s = g_god;
+            const GodShared s = god_current_locked();
             ReleaseSRWLockShared(&g_god_lock);
             float cam_pos[3], cam_rot[3][3];
             if (!s.ran || !read_vec3((uintptr_t)s.camera + 0x08, cam_pos) || !read_camera_rot(s.camera, cam_rot))
@@ -2070,12 +2285,36 @@ namespace psyvr
                 vr_set_view_seat(&god_seat_source);
         }
 
+        // The camera the game draws with, *(game + 0x8C98), or null.
+        const void* active_camera()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                return game ? *reinterpret_cast<void* const*>(game + 0x8C98) : nullptr;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return nullptr;
+            }
+        }
+
         // At Present: the next frame's draws use the seat only if its chase
-        // update places it again.
+        // update places it again. Under a popup with [vr] live_popups the
+        // game runs no chase update but still draws the world: the last seat
+        // is kept while the same camera draws (first person stayed in Raz's
+        // head instead of falling back to the chase camera behind him).
         void god_present()
         {
+            const bool paused = config().live_popups && game_paused_popup();
             AcquireSRWLockExclusive(&g_god_lock);
-            const bool was = g_god.ran;
+            bool was = g_god.ran;
+            if (g_god.ran)
+                g_god_last = g_god;
+            else if (paused && g_god_last.ran)
+                was = true;                 // held (god_current_locked)
+            else
+                g_god_last.ran = false;
             g_god.ran = false;
             ReleaseSRWLockExclusive(&g_god_lock);
             static bool last = false;
@@ -2372,7 +2611,7 @@ namespace psyvr
         bool sky_anchor(float anchor[3][3], float cam[3][3])
         {
             AcquireSRWLockShared(&g_god_lock);
-            const GodShared s = g_god;
+            const GodShared s = god_current_locked();
             ReleaseSRWLockShared(&g_god_lock);
             if (s.ran)
             {
@@ -2513,6 +2752,7 @@ namespace psyvr
     void game_frame()
     {
         sky_frame();
+        live_popups_frame();
         god_present();
         // [camera] start_menu_zoom: nearer the start menu's 3D scene.
         start_menu_zoom_frame();
@@ -2702,8 +2942,8 @@ namespace psyvr
     // --- Raz's skeleton (docs/findings.md, 2026-11-27 "Raz's skeleton") -----
     //
     // The player entity *(game + 0x818C) is an EMeshEntity: its mesh instance
-    // (ETriggerA8) at + 0xA8, through + 0x08 when that links to another
-    // (not 0 or -1). The mesh's joints at + 0x54 (count = dword >> 5, data
+    // (ETriggerA8) at + 0xA8 (through its + 0x08 link only when it has no
+    // skeletons of its own). The mesh's joints at + 0x54 (count = dword >> 5, data
     // + 0x5C): one EJoint per skeleton, + 0x00 its info (name at + 0x00),
     // + 0x08 the root bone, + 0x14 the skeleton's scale. A bone (0xB0 bytes,
     // one array per skeleton, parents first): + 0x00 skeleton-space matrix,
@@ -2726,9 +2966,17 @@ namespace psyvr
                 uintptr_t mesh = raz ? *reinterpret_cast<const uintptr_t*>(raz + 0xA8) : 0;
                 if (mesh <= 1)
                     return 0;
-                const uintptr_t link = *reinterpret_cast<const uintptr_t*>(mesh + 0x08);
-                if (link != 0 && link != (uintptr_t)-1)
-                    mesh = link;
+                // His own instance is the one animated and drawn, also when it
+                // links to another: in the late game (Thorney Towers) his
+                // level instance links to the main menu's, which nothing
+                // animates, and editing that one left first person with his
+                // whole body and no arms. The link only when his has no skeleton.
+                if ((*reinterpret_cast<const unsigned*>(mesh + 0x54) >> 5) == 0)
+                {
+                    const uintptr_t link = *reinterpret_cast<const uintptr_t*>(mesh + 0x08);
+                    if (link != 0 && link != (uintptr_t)-1)
+                        mesh = link;
+                }
                 return mesh;
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
@@ -2767,6 +3015,8 @@ namespace psyvr
         struct BodyCache
         {
             uintptr_t mesh = 0;
+            int body_j = -1;            // which of the mesh's skeletons is the body
+            int hat_j = -1, pack_j = -1;
             uintptr_t body_bones = 0;   // the body skeleton's bone array
             unsigned body_count = 0;
             int neck = -1;              // neckRoot_1 (top of the spine): where they collapse to
@@ -2829,6 +3079,41 @@ namespace psyvr
             return *reinterpret_cast<const char* const*>(infos + i * 0x60 + 0x5C);
         }
 
+        // Every skeleton on a mesh instance, into the log (diagnostics: a
+        // player's camp drew a whole Raz none of our bone edits reached).
+        void log_skeletons_seh(uintptr_t mesh, const char* what)
+        {
+            __try
+            {
+                const unsigned nj = *reinterpret_cast<const unsigned*>(mesh + 0x54) >> 5;
+                const uintptr_t* jdata = *reinterpret_cast<const uintptr_t* const*>(mesh + 0x5C);
+                log("body: %s %08X: %u skeletons (link + 0x08 %08X)", what, (unsigned)mesh, nj,
+                    *reinterpret_cast<const unsigned*>(mesh + 0x08));
+                for (unsigned j = 0; j < nj && j < 8 && jdata; ++j)
+                {
+                    const uintptr_t root = *reinterpret_cast<const uintptr_t*>(jdata[j] + 0x08);
+                    if (!root)
+                    {
+                        log("body:   %u: no root", j);
+                        continue;
+                    }
+                    const uintptr_t skel = *reinterpret_cast<const uintptr_t*>(root + 0xA8);
+                    const uintptr_t data = *reinterpret_cast<const uintptr_t*>(skel + 0x00);
+                    const uintptr_t bones = *reinterpret_cast<const uintptr_t*>(skel + 0x10);
+                    const unsigned count = *reinterpret_cast<const unsigned*>(data + 0x08);
+                    bool neck = false;
+                    for (unsigned i = 0; i < count && i < 256; ++i)
+                        neck = neck || _stricmp(bone_name_seh(skel, i), "neckJA_1") == 0;
+                    log("body:   %u: root %.40s, %u bones at %08X%s", j, count ? bone_name_seh(skel, 0) : "?", count,
+                        (unsigned)bones, neck ? ", has neckJA_1" : "");
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                log("body: %s %08X: unreadable", what, (unsigned)mesh);
+            }
+        }
+
         bool body_cache_seh(uintptr_t mesh)
         {
             __try
@@ -2858,12 +3143,14 @@ namespace psyvr
                     const char* root_name = bone_name_seh(skel, 0);
                     if (_stricmp(root_name, "hatRoot_1") == 0)
                     {
+                        c.hat_j = (int)j;
                         c.hat_bones = bones;
                         c.hat_count = count;
                         continue;
                     }
                     if (_stricmp(root_name, "PackRootJ_1") == 0)
                     {
+                        c.pack_j = (int)j;
                         c.pack_bones = bones;
                         c.pack_count = count;
                         continue;
@@ -2885,7 +3172,7 @@ namespace psyvr
                                 c.shoulder[s] = (int)i;
                         finger_name_match(c, n, (int)i);
                     }
-                    if (head < 0 || neck < 0)
+                    if (head < 0 || neck < 0 || config().debug_break_body == 2)
                         continue;
                     // Parents from the tree links, then the head's subtree.
                     int parent[256];
@@ -2938,6 +3225,7 @@ namespace psyvr
                             }
                         c.wrist_only[i] = !under_hand;
                     }
+                    c.body_j = (int)j;
                     c.body_bones = bones;
                     c.body_count = count;
                     c.neck = neck;
@@ -2946,6 +3234,44 @@ namespace psyvr
                     return false;
                 g_body = c;
                 return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // Skeleton j's bone array now (0 if none).
+        uintptr_t skel_bones_now(uintptr_t mesh, int j)
+        {
+            if (j < 0)
+                return 0;
+            const unsigned nj = *reinterpret_cast<const unsigned*>(mesh + 0x54) >> 5;
+            const uintptr_t* jdata = *reinterpret_cast<const uintptr_t* const*>(mesh + 0x5C);
+            if (!jdata || (unsigned)j >= nj)
+                return 0;
+            const uintptr_t root = *reinterpret_cast<const uintptr_t*>(jdata[j] + 0x08);
+            if (!root)
+                return 0;
+            const uintptr_t skel = *reinterpret_cast<const uintptr_t*>(root + 0xA8);
+            return skel ? *reinterpret_cast<const uintptr_t*>(skel + 0x10) : 0;
+        }
+
+        // Whether the cache still describes Raz's mesh. The mesh object can
+        // outlive a level load (a player's log: one address from the menu
+        // on), while his skeletons are made anew: a cache kept by the mesh
+        // address alone hid and moved bones nobody drew (in the camp: head
+        // shown, arms still, and every check of those stale bones passed).
+        bool body_cache_current_seh(uintptr_t mesh)
+        {
+            const BodyCache& c = g_body;
+            if (c.mesh != mesh || !c.body_bones)
+                return false;
+            __try
+            {
+                return skel_bones_now(mesh, c.body_j) == c.body_bones &&
+                       skel_bones_now(mesh, c.hat_j) == c.hat_bones &&
+                       skel_bones_now(mesh, c.pack_j) == c.pack_bones;
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
@@ -3104,7 +3430,8 @@ namespace psyvr
         // by dy units in skeleton space (y up), in + 0x00 only: the bone
         // positions the game asks for (the psi blast's start, joint world
         // positions), not what is drawn (+ 0x40, folded away in hands only).
-        // The animation rebuilds + 0x00 every frame, so nothing builds up.
+        // Nothing builds up: the bones are put back before his next update
+        // (body_restore_seh), whether or not the animation rebuilds them.
         void body_raise_head_seh(float dy)
         {
             if (!(dy > 0.5f || dy < -0.5f))
@@ -3558,13 +3885,147 @@ namespace psyvr
         }
 
         // The arms to the controllers (body_ik.h), in the body view.
+        // --- Diagnostics: a first-person body that fails on a player's machine
+        // (docs/findings.md 2026-12-04, head drawn and arms still). Counted
+        // per step and logged every 10 s while the body view is on: Raz's
+        // updates, the arms' inputs and result, and at the first draw of his
+        // body after each update whether the head is still folded away and
+        // the right hand still where the arms put it (or the game redid them
+        // between his update and the draw).
+        struct BodyDiag
+        {
+            unsigned updates = 0, view_updates = 0, cache_fail = 0, cam_other = 0;
+            int cam_mode = -1;
+            unsigned arms_calls = 0, no_seat = 0, no_read = 0, hand_ok[2] = {}, logic_fail = 0, applied = 0;
+            unsigned checks = 0, head_folded = 0, hand_kept = 0;
+            unsigned solved[2] = {}, rereads = 0, restores = 0, left = 0, raz_frags = 0, own_frags = 0, other_frags = 0;
+            bool head_pending = false, hand_pending = false;
+            float hand_written[16] = {};
+            ULONGLONG since = 0;
+            unsigned reports = 0;
+        };
+        BodyDiag g_diag;
+
+        int chase_camera_mode_seh()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const char* cam = game ? *reinterpret_cast<char* const*>(game + 0x8C98) : nullptr;
+                if (!cam)
+                    return -1;
+                return *reinterpret_cast<const int*>(cam) == 2 ? *reinterpret_cast<const int*>(cam + 0x908) : 100;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return -2;
+            }
+        }
+
+        void body_diag_hand_saved_seh()
+        {
+            __try
+            {
+                const BodyCache& c = g_body;
+                g_diag.hand_pending = false;
+                if (c.arm[1][3] < 0)
+                    return;
+                memcpy(g_diag.hand_written, reinterpret_cast<const void*>(c.body_bones + c.arm[1][3] * 0xB0 + 0x40), 64);
+                g_diag.hand_pending = true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        // At his body's draw, before body_arms_fix moves anything.
+        void body_diag_draw_seh()
+        {
+            if (!g_diag.head_pending && !g_diag.hand_pending)
+                return;
+            __try
+            {
+                const BodyCache& c = g_body;
+                ++g_diag.checks;
+                if (g_diag.head_pending)
+                    for (unsigned i = 0; i < c.body_count; ++i)
+                        if (c.hide[i])
+                        {
+                            const float* m = reinterpret_cast<const float*>(c.body_bones + i * 0xB0 + 0x40);
+                            bool folded = true;
+                            for (int k = 0; k < 12; ++k)
+                                folded = folded && m[k] == 0.0f;
+                            g_diag.head_folded += folded ? 1 : 0;
+                            break;
+                        }
+                if (g_diag.hand_pending && c.arm[1][3] >= 0)
+                    g_diag.hand_kept += memcmp(g_diag.hand_written,
+                                               reinterpret_cast<const void*>(c.body_bones + c.arm[1][3] * 0xB0 + 0x40),
+                                               64) == 0 ? 1 : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            g_diag.head_pending = false;
+            g_diag.hand_pending = false;
+        }
+
+        // The body skeleton's bone array as the game has it now (0 if none).
+        uintptr_t live_body_bones_seh()
+        {
+            __try
+            {
+                return g_body.mesh ? skel_bones_now(g_body.mesh, g_body.body_j) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0;
+            }
+        }
+
+        // From Raz's update: every 10 s while the body view is chosen
+        // (every 60 s after the first 30 reports).
+        void body_diag_report()
+        {
+            const ULONGLONG now = GetTickCount64();
+            if (!g_diag.since)
+                g_diag.since = now;
+            if (now - g_diag.since < (g_diag.reports < 30 ? 10000u : 60000u))
+                return;
+            if (g_body_view || g_body_drawn || g_diag.view_updates)
+            {
+                ++g_diag.reports;
+                const Config& cfg = config();
+                log("body diag: %.0f s: Raz updates %u, in the body view %u (view chosen %d, eyes in body %d, "
+                    "camera mode %d, %u updates with another camera), skeleton not found %u; arms (mode %d) "
+                    "%u: no seat %u, unread %u, hands tracked L %u R %u, logic failed %u, applied %u; "
+                    "draws checked %u: head folded %u, right hand as placed %u; arms solved L %u R %u; "
+                    "skeleton %08X (game's now %08X, mesh %08X), read again %u; bones checked %u, not rebuilt by the game (put back) %u; his fragments drawn %u: from his own instance (not the one edited) %u, from another %u",
+                    (now - g_diag.since) / 1000.0, g_diag.updates, g_diag.view_updates, g_body_view ? 1 : 0,
+                    g_body_drawn ? 1 : 0, g_diag.cam_mode, g_diag.cam_other, g_diag.cache_fail, cfg.body_arms,
+                    g_diag.arms_calls, g_diag.no_seat, g_diag.no_read, g_diag.hand_ok[0], g_diag.hand_ok[1],
+                    g_diag.logic_fail, g_diag.applied, g_diag.checks, g_diag.head_folded, g_diag.hand_kept,
+                    g_diag.solved[0], g_diag.solved[1], (unsigned)g_body.body_bones, (unsigned)live_body_bones_seh(),
+                    (unsigned)g_body.mesh, g_diag.rereads, g_diag.restores, g_diag.left, g_diag.raz_frags, g_diag.own_frags, g_diag.other_frags);
+            }
+            const unsigned reports = g_diag.reports;
+            g_diag = BodyDiag();
+            g_diag.since = now;
+            g_diag.reports = reports;
+        }
+
         void body_arms_frame()
         {
             static BodyArmsIn in;
             static BodyArmsOut out;
             memset(&in, 0, sizeof(in));
+            ++g_diag.arms_calls;
+            g_diag.no_seat += g_out.seat ? 0 : 1;
             if (!g_out.seat || !body_arms_read_seh(&in))
+            {
+                g_diag.no_read += g_out.seat ? 1 : 0;
                 return;
+            }
             memcpy(in.seat_pos, g_out.pos, sizeof(in.seat_pos));
             memcpy(in.seat_rot, g_out.rot, sizeof(in.seat_rot));
             in.seat_scale = g_out.scale;
@@ -3577,10 +4038,19 @@ namespace psyvr
             if (config().body_raz_height && config().body_eye_height > 1.0f)
                 in.hand_scale *= kRazEyeHeight / config().body_eye_height;
             for (int s = 0; s < 2; ++s)
+            {
                 in.arm[s].hand_ok = vr_hand_in_room_metres(s, &in.arm[s].hand_room);
+                g_diag.hand_ok[s] += in.arm[s].hand_ok ? 1 : 0;
+            }
             if (!logic_body_arms(in, out))
+            {
+                ++g_diag.logic_fail;
                 return;
+            }
             body_arms_apply_seh(out);
+            ++g_diag.applied;
+            for (int s = 0; s < 2; ++s)
+                g_diag.solved[s] += out.arm[s].ok ? 1 : 0;
             g_body_fix.entity = in.raz_world;
             g_body_fix.pending = true;
             if (config().body_finger_curl)
@@ -3598,6 +4068,7 @@ namespace psyvr
                 if (cfg.body_raise_head && !cfg.body_raz_height)
                     body_raise_head_seh(cfg.body_eye_height - kRazEyeHeight);
             }
+            body_diag_hand_saved_seh();
         }
 
         // The camera the game draws with is the chase camera (type 2) in its
@@ -3775,8 +4246,77 @@ namespace psyvr
             }
         }
 
+        // Diagnostics: Raz's main-pass fragments (item + 0x18 == Raz), and
+        // those drawn from a mesh instance whose bones we do not edit.
+        void raz_draw_diag_seh(const char* item)
+        {
+            uintptr_t other = 0;
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                if (!raz || *reinterpret_cast<const uintptr_t*>(item + 0x18) != raz ||
+                    *reinterpret_cast<const int*>(game + 0x228) != 0)
+                    return;
+                ++g_diag.raz_frags;
+                const uintptr_t inst = *reinterpret_cast<const uintptr_t*>(item + 0x14);
+                if (inst == g_body.mesh)
+                    return;
+                // His own instance when we edit the one it links to (+ 0x08):
+                // the drawn bones would then not be the ones we edit.
+                if (inst == *reinterpret_cast<const uintptr_t*>(raz + 0xA8))
+                {
+                    ++g_diag.own_frags;
+                    static uintptr_t own_told[4] = {};
+                    static unsigned own_n = 0;
+                    for (unsigned i = 0; i < own_n; ++i)
+                        if (own_told[i] == inst)
+                            return;
+                    if (own_n < 4)
+                    {
+                        own_told[own_n++] = inst;
+                        log("body: Raz drawn from his instance %08X (+ 0x08 %08X) while the edited mesh is %08X "
+                            "(cached skeleton %08X)",
+                            (unsigned)inst, *reinterpret_cast<const unsigned*>(inst + 0x08), (unsigned)g_body.mesh,
+                            (unsigned)g_body.body_bones);
+                        other = inst;
+                    }
+                    else
+                        return;
+                }
+                else
+                {
+                    ++g_diag.other_frags;
+                    other = inst;
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return;
+            }
+            static uintptr_t told[6] = {};
+            static unsigned n = 0;
+            for (unsigned i = 0; i < n; ++i)
+                if (told[i] == other)
+                    return;
+            if (n < 6 && other > 1)
+            {
+                told[n++] = other;
+                log_skeletons_seh(other, "a fragment of Raz drawn from instance");
+            }
+        }
+
         void __fastcall item_draw_detour(char* item)
         {
+            // [vr] live_popups: in first person his arms would hang frozen in
+            // front of the eyes under a popup; leave his body out until play
+            // resumes (the hat and pack stay, outside the view anyway).
+            if (g_body_drawn && config().live_popups && raz_body_item_seh(item) && game_paused_popup())
+                return;
+            if (g_body_drawn)
+                raz_draw_diag_seh(item);
+            if ((g_diag.head_pending || g_diag.hand_pending) && raz_body_item_seh(item))
+                body_diag_draw_seh();
             body_arms_fix(item);
             g_item_draw(item);
             unsigned stamp = 0;
@@ -3797,30 +4337,216 @@ namespace psyvr
             ghost_swap_seh(keep, false);
         }
 
+        // Raz's bones (+ 0x00 and + 0x40 of each) as his update left them,
+        // put back before his next update if the game has not rebuilt them
+        // since. Our writes assumed the animation rebuilds every bone each
+        // frame (in the simulator it does, between his draw and his next
+        // update); a player's camp did not: the hands-only hand matrix,
+        // scaled, compounded until his hand bones met at one point within a
+        // few frames, arms dead from then on.
+        struct BoneSnapshot
+        {
+            const char* entity = nullptr;
+            uintptr_t at[3] = {};
+            unsigned count[3] = {};
+            unsigned char data[3][256][0x80];
+            unsigned char ours[0x80] = {};  // the right hand bone after our writes
+            int hand = -1;
+            bool held = false;
+            // [debug] break_body 3 / 4: the body bones as we left them.
+            unsigned char left[256][0x80];
+            bool left_held = false;
+        };
+        BoneSnapshot g_snap;
+
+        void body_snapshot_seh(const char* entity)
+        {
+            g_snap.held = false;
+            __try
+            {
+                const BodyCache& c = g_body;
+                const uintptr_t at[3] = { c.body_bones, c.hat_bones, c.pack_bones };
+                const unsigned count[3] = { c.body_count, c.hat_count, c.pack_count };
+                for (int a = 0; a < 3; ++a)
+                {
+                    g_snap.at[a] = at[a];
+                    g_snap.count[a] = at[a] && count[a] <= 256 ? count[a] : 0;
+                    for (unsigned i = 0; i < g_snap.count[a]; ++i)
+                        memcpy(g_snap.data[a][i], reinterpret_cast<const void*>(at[a] + i * 0xB0), 0x80);
+                }
+                g_snap.entity = entity;
+                g_snap.hand = c.arm[1][3];
+                g_snap.held = true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        // After our writes: the right hand bone, to tell at the restore
+        // whether the game rebuilt it.
+        void body_snapshot_ours_seh()
+        {
+            __try
+            {
+                if (g_snap.held && g_snap.hand >= 0)
+                    memcpy(g_snap.ours, reinterpret_cast<const void*>(g_snap.at[0] + g_snap.hand * 0xB0), 0x80);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        void body_restore_seh()
+        {
+            g_snap.held = false;
+            __try
+            {
+                // Only into the skeleton it came from (a level load makes new ones).
+                uintptr_t raz = 0;
+                const uintptr_t mesh = raz_mesh_seh(&raz);
+                if (reinterpret_cast<const char*>(raz) != g_snap.entity || !body_cache_current_seh(mesh) ||
+                    g_body.body_bones != g_snap.at[0])
+                    return;
+                // The right hand bone still as we wrote it: the game did not
+                // rebuild his bones. Rebuilt, they are left alone (putting
+                // back last frame's pose over a new one would freeze him).
+                ++g_diag.restores;
+                if (g_snap.hand < 0 ||
+                    memcmp(g_snap.ours, reinterpret_cast<const void*>(g_snap.at[0] + g_snap.hand * 0xB0), 0x80) != 0)
+                    return;
+                ++g_diag.left;
+                for (int a = 0; a < 3; ++a)
+                    for (unsigned i = 0; i < g_snap.count[a]; ++i)
+                        memcpy(reinterpret_cast<void*>(g_snap.at[a] + i * 0xB0), g_snap.data[a][i], 0x80);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
+        // The body skeleton's bones (+ 0x00 and + 0x40) to `buf`, or back from it.
+        bool body_bones_copy_seh(unsigned char (*buf)[0x80], bool back)
+        {
+            __try
+            {
+                const BodyCache& c = g_body;
+                for (unsigned i = 0; i < c.body_count; ++i)
+                {
+                    void* bone = reinterpret_cast<void*>(c.body_bones + i * 0xB0);
+                    if (back)
+                        memcpy(bone, buf[i], 0x80);
+                    else
+                        memcpy(buf[i], bone, 0x80);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
         void __fastcall entity_update_detour(char* entity, void* edx, float dt)
         {
+            const int brk = config().debug_break_body;
+            if (g_snap.held && entity == g_snap.entity)
+            {
+                // [debug] break_body 3 / 4: the game did not rebuild his bones
+                // since our writes (in the simulator it does, between his
+                // draw and his next update): they get back what we left.
+                if (brk >= 3 && g_snap.left_held && g_body.body_bones == g_snap.at[0])
+                    body_bones_copy_seh(g_snap.left, true);
+                g_snap.left_held = false;
+                if (brk == 4)
+                    g_snap.held = false;
+                else
+                    body_restore_seh();
+            }
             g_entity_update(entity, edx, dt);
             uintptr_t raz = 0;
             const uintptr_t mesh = raz_mesh_seh(&raz);
             if (!mesh || reinterpret_cast<uintptr_t>(entity) != raz)
                 return;
-            if (g_body.mesh != mesh && !body_cache_seh(mesh))
+            static uintptr_t seen = 0;
+            if (seen != mesh)
+            {
+                seen = mesh;
+                log("body: the entity update hook sees Raz (mesh %08X)", (unsigned)mesh);
+            }
+            ++g_diag.updates;
+            body_diag_report();
+            const bool stale = g_body.mesh == mesh && !body_cache_current_seh(mesh);
+            const uintptr_t stale_bones = g_body.body_bones;
+            g_diag.rereads += stale ? 1 : 0;
+            if ((g_body.mesh != mesh || stale) && body_cache_seh(mesh) && stale)
+                log("body: Raz's skeleton was made anew (bones %08X -> %08X, mesh %08X kept): read again",
+                    (unsigned)stale_bones, (unsigned)g_body.body_bones, (unsigned)mesh);
+            if (g_body.mesh != mesh || !body_cache_current_seh(mesh))
+            {
+                // Nothing may touch the old bones (the ghost hands read them too).
+                g_body.mesh = 0;
+                g_body.body_bones = g_body.hat_bones = g_body.pack_bones = 0;
+                g_body.body_count = g_body.hat_count = g_body.pack_count = 0;
+                ++g_diag.cache_fail;
+                // Once per mesh: without this a model mod's Raz failed with no
+                // trace (eyes in his head, head drawn, arms still).
+                static uintptr_t told = 0;
+                if (told != mesh)
+                {
+                    told = mesh;
+                    log("body: Raz's skeleton (mesh %08X) has no neckJA_1 / neckRoot_1 bones: first person in "
+                        "his body cannot hide his head or move his arms (a mod replacing Raz's model?)%s",
+                        (unsigned)mesh, config().debug_break_body == 2 ? " [debug] break_body = 2" : "");
+                }
                 return;
+            }
+            static uintptr_t skel_logged = 0;
+            if (skel_logged != g_body.body_bones)
+            {
+                skel_logged = g_body.body_bones;
+                log("body: skeletons read (body %08X, %u bones; hat %u, pack %u bones)", (unsigned)g_body.body_bones,
+                    g_body.body_count, g_body.hat_count, g_body.pack_count);
+                log_skeletons_seh(mesh, "Raz's mesh");
+                uintptr_t own = 0;
+                __try
+                {
+                    own = *reinterpret_cast<const uintptr_t*>(raz + 0xA8);
+                }
+                __except (EXCEPTION_EXECUTE_HANDLER)
+                {
+                }
+                if (own > 1 && own != mesh)
+                    log_skeletons_seh(own, "his own instance (+ 0xA8)");
+            }
             const bool body_view = g_body_drawn && chase_camera_normal_seh();
+            if (g_body_drawn)
+            {
+                g_diag.cam_mode = chase_camera_mode_seh();
+                g_diag.cam_other += body_view ? 0 : 1;
+            }
+            g_diag.view_updates += body_view ? 1 : 0;
             g_fp_strafe = body_view && config().body_turn_raz ? 1 : 0;
             static bool was_body_view = false;
             if (body_view)
             {
+                body_snapshot_seh(entity);
                 body_pose_frame(!was_body_view);
                 if (config().body_arms)
                     body_arms_frame();
                 body_seat_keep();
+                body_snapshot_ours_seh();
+                if (config().debug_break_body >= 3 && g_body.body_count <= 256)
+                    g_snap.left_held = body_bones_copy_seh(g_snap.left, false);
             }
             else
                 g_body_fix.seat_pending = false;
             was_body_view = body_view;
             if (body_view)
+            {
                 body_hide_head_seh();
+                g_diag.head_pending = true;
+            }
             g_ghost.allowed = !body_view;
             if (body_view)
                 g_ghost.ready = false;
@@ -3938,7 +4664,9 @@ namespace psyvr
             fp_strafe_install();
             // push ebp; mov ebp, esp; sub esp, 0x50
             static const unsigned char kEntityUpdateBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x50 };
-            if (!g_entity_update)
+            if (config().debug_break_body == 1)
+                log("hook: entity update (first-person body) NOT installed -- [debug] break_body = 1");
+            else if (!g_entity_update)
                 hook_install(reinterpret_cast<void*>(0x43D300), reinterpret_cast<void*>(&entity_update_detour),
                              reinterpret_cast<void**>(&g_entity_update), kEntityUpdateBytes,
                              sizeof(kEntityUpdateBytes), "entity update (first-person body)");
@@ -3957,7 +4685,20 @@ namespace psyvr
         // not the theatre or the start menu. The settings panel leaves them
         // shown, so their opacity can be set while looking at them.
         return config().show_hands == 2 && g_ghost.allowed && vr_ready() && !game_theatre_showing() &&
-               !in_start_menu();
+               !in_start_menu() && !game_paused_popup();
+    }
+
+    bool game_paused_popup()
+    {
+        __try
+        {
+            const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+            return game && (*reinterpret_cast<const unsigned char*>(game + 0x9036) & 1) != 0;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
     }
 
     namespace
@@ -4773,7 +5514,8 @@ namespace psyvr
         // the theatre (cutscenes, videos) or with the settings panel open.
         bool gestures_allowed()
         {
-            return vr_ready() && !overlay_open() && !game_theatre_showing() && !in_start_menu();
+            return vr_ready() && !overlay_open() && !game_theatre_showing() && !in_start_menu() &&
+                   !game_paused_popup();
         }
 
         // --- Firestarting without a button: the left arm held out ----------

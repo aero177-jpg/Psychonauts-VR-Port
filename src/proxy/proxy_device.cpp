@@ -598,6 +598,42 @@ namespace psyvr
         stereo_note_vertex_box(any ? box : nullptr);
     }
 
+    // The game clears only depth and stencil on the back buffer (flags 0x6),
+    // never its colour: its levels are closed, so the sky or the walls cover
+    // every pixel. God mode's camera can leave the level (Waterloo, looking
+    // up from above the walls), and there the pixels nothing covers kept the
+    // last frame's image, copies of copies. The frame's first depth clear of
+    // the back buffer clears its colour too, to black (docs/findings.md
+    // 2026-12-05).
+    HRESULT ProxyDevice::Clear(DWORD Count, CONST D3DRECT* pRects, DWORD Flags, D3DCOLOR Color, float Z,
+                               DWORD Stencil)
+    {
+        trace("clear n=%lu flags=0x%lx", Count, Flags);
+        if ((Flags & D3DCLEAR_ZBUFFER) && !(Flags & D3DCLEAR_TARGET) && _void_cleared_frame != _frames &&
+            stereo_active() && g_dls.rt0)
+        {
+            IDirect3DSurface9* bb = nullptr;
+            if (SUCCEEDED(_device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb)
+            {
+                if (bb == g_dls.rt0)
+                {
+                    _void_cleared_frame = _frames;
+                    Flags |= D3DCLEAR_TARGET;
+                    Color = D3DCOLOR_XRGB(0, 0, 0);
+                    static bool told = false;
+                    if (!told)
+                    {
+                        told = true;
+                        log("stereo: the game's first depth clear of the back buffer each frame clears its "
+                            "colour too (black outside the level)");
+                    }
+                }
+                bb->Release();
+            }
+        }
+        return _device->Clear(Count, pRects, Flags, Color, Z, Stencil);
+    }
+
     void ProxyDevice::frame_boundary()
     {
         stereo_new_frame();

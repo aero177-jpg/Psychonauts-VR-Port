@@ -2,6 +2,162 @@
 
 Newest first. See docs/shaders.md for the shader register layout.
 
+## 2026-12-08 — Purple Asylum sky with Shibanauts HD Mod: two X8R8G8B8 cloud textures
+
+**Reproduced** in the `asylum` test save (level as.ASLB) with Shibanauts HD Mod Final 1.1: the lower sky is solid magenta, trees black against it. It also happens with our `d3d9.dll`, `d3d9_dxvk.dll` and `psyvr_logic.dll` removed (stock D3D9, flat), so it is not the VR mod or the DXVK fork. It is gone with the pack off.
+
+**Not the `?:ErrorTexture` fallback:** there are no "Texture preload error" or "Out of memory, reducing texture" lines, and the address space is about 1.2 of 2 GB.
+
+**Bisect** by moving pack files aside: `AS_Asylum\AS_Skybox_clouds01.dds` and `AS_Skybox_clouds02.dds` each paint magenta quads; `AS_Skybox_midsky_UV.dds` is not involved. The game loads four Asylum sky textures (as_skybox_clouds01/02, as_skybox_midsky_uv, as_skybox_topsky_uv); the pack replaces the first three.
+
+**Cause.** The two pack files are 2048x1024 uncompressed X8R8G8B8 (pixel-format flags 0x40, alpha mask 0), one mip, with the fourth byte 0 in every pixel; the originals are 512x256 DXT1 with mips. The sky draws bind them as A8R8G8B8 (D3D format 21), so alpha reads 0 and the layer shows magenta. Setting only the DDPF_ALPHAPIXELS flag changes nothing; flag + alpha mask 0xFF000000 + alpha 255 in every pixel fixes it (the clouds draw normally). Of the pack's 28 X8R8G8B8 files only these two are paths the game loads; the other 26 (other AS_ sky drafts, NI_, BB_, WW_, LO_ skies) match no game file. The pack's other loaded sky replacements are A8R8G8B8 with real alpha.
+
+**Fix (installer, a temporary one until the pack is updated).** Option "Patch broken HD textures" in `release/installer/psyvr_install.ps1`, on by default (`-PatchTextures 1|0` in text mode). It rewrites a pack's X8R8G8B8 textures that the game loads (paths present in `native_assets\textures`; all of them if not unpacked) as A8R8G8B8 with alpha 255, only when the fourth byte is 0 everywhere, so putting it back (untick) is exact and no copies are kept. `<pack>\psyvr-patched-textures.txt` lists the patched files; `<pack>\psyvr-patch-off.txt` marks a pack the player turned it off for. It runs on Install pack and Update / repair; the header scan over 9,962 files takes about 2 s warm and over 10 s cold, so it runs only during those actions, not in the window's refresh. Simulator: the asylum sky is teal with the cloud faces after the patch.
+
+**Installer game search (same day).** The search stopped entirely when Steam's `libraryfolders.vdf` still lists a library on a removed drive: `Join-Path` throws DriveNotFoundException in Windows PowerShell 5.1 for a missing drive letter, and with `$ErrorActionPreference = 'Stop'` that aborted `Find-SteamGames`, so the window stayed on "Looking for Psychonauts..." / "not found". Each library is now tried on its own.
+
+## 2026-12-05 — The world behind popups (`[vr] live_popups`, experimental)
+
+**Symptom.** Item and tutorial popups showed the parchment on black. The game does not draw the world under them: the frame is a full-screen copy of the last 2560 x 1400 frame (FUN_005163B0 "Blit Texture"), a tint and the 2D. The copy is one flat picture across both eyes (and dark with skip_fullscreen_passes). The item wheel's backdrop got the same treatment on 2026-11-15 (it is drawn black); popups are a different mechanism, so they needed their own fix.
+
+**How the game pauses.** The per-frame init FUN_004FBDA0 sets bit 0 of game + 0x9036 (game = *(0x78BC20)) and calls vtable + 0x10, the paused update FUN_004FB420, instead of the normal one. The render FUN_004FEDA0 (vtable + 0x14; the vtable is at 0x70ABBC) tests that bit at 0x4FEDB7 and then calls vtable + 0x18, FUN_004FECD0 (the copy and the 2D).
+
+**Skipping the test is not enough.** Skipping that test alone gave the normal render but no world draws. The scene renderer FUN_00515610 draws from mesh-fragment lists at *(game + 0x1B0) (+4 + slot x 0x3330, counts at + 0xCCC4 + slot x 4). FUN_00446330 (thiscall, no stack arguments) clears them every update; the cull (FUN_00437CA0 -> FUN_004462C0) refills them only in the normal update. The paused update clears them (0x4FB92D, and via FUN_004FB2D0 at 0x4FB2E0) but does not cull, so the lists were empty.
+
+**The mod now** (game_psy.cpp `live_popups_install` / `live_popups_frame`). The 6-byte read at 0x4FEDB7 calls a cave that drops bit 0 while the setting is on. The two calls to 0x446330 go to a cave that returns without clearing while the setting is on and the bit is set. FUN_004FB2D0 is also called by the level load (FUN_00500100); with the bit clear it clears as before. All three sites are checked before any is written. A flag byte in the cave follows the setting each frame (live). The log says `popups: game paused (a popup or menu): the world stays drawn` and `popups: game running again`. The setting is `[vr] live_popups` in the ini (default 0) and "World behind popups (experimental)" in the overlay. Logic ABI 59 (Config field).
+
+**Results** (simulator, `gpc` save, the Dowsing Rod item popup). Under the popup there are 1678 camera draws per eye (before: 0; 5 draws, all 2D). The eyes are byte-identical 3 s apart (the simulation is frozen). With the head turned 40 degrees the scene turns (the head still looks round). B closes the popup and the game runs again (Raz walks). The pause notebook (Start) is the same pause: the world is now drawn behind it too (1517 camera draws), clean. Run-Smoke with it on: 8/8 PASS.
+
+**Popups count as menus; first person holds its seat (2026-12-06; headset report, then simulator).** On the headset, with the world drawn, popups showed the ghost hands, had no menu laser pointer, the parchment drifted slightly left and right and in and out with the head, and first person jumped to behind Raz. The first three have one cause: the HUD picks the menu screen when the last frame had no camera draw (`stereo_last_frame_had_scene`, hud.cpp `hud_composite`). With the world drawn, a popup took the gameplay HUD branch, which is body-locked (it follows head translation and keeps the recentre yaw), and menu_pointer.cpp shows the pointer only on the menu screen. Now `game_paused_popup()` (game_psy.cpp; bit 0 of game + 0x9036) also makes a frame a menu in `hud_composite`, and turns off `game_ghost_hands_wanted` and `gestures_allowed`. Stereo's own scene flag is unchanged (the world is drawn). The jump has another cause: the god-mode and body-view seat is placed only in the chase update hook (0x4DB540 detour), which the paused update does not run. `god_present` clears `ran` every Present, so `god_seat_source` returned false and the eyes fell back to the game camera. The pause bit is set at the start of the frame after the last Present, so it cannot be tested at that Present. Now `god_present` keeps a copy of the last seat (`g_god_last`), and `god_current_locked` returns it at draw time while live_popups is on, the game is paused and the same camera (*(game + 0x8C98)) draws; `sky_anchor` uses the same. This also covers god mode and the horizon-lock seat under popups. Simulator (`gpc`, body view, Dowsing Rod popup): world landmarks sit at identical pixels before and under the popup (block match dx 0, dy 0), and there is no `god: seat off` at the pause. With the head turned 30 degrees the world turns and the parchment stays fixed in the room; with the head moved 0.3 m right or forward the parchment shifts and grows like the world. `pointer: on the menu screen` at the pause and `pointer: off the menus` after; the hands are hidden. The pause notebook behaves the same (menu screen, pointer). B closes the popup and play continues in the body view. Run-Smoke passes 8/8 with live_popups on.
+
+**Raz's body hidden in first person under a popup (2026-12-06).** `item_draw_detour` (game_psy.cpp) returns early for Raz's body fragment (`raz_body_item_seh`) when `g_body_drawn` (the first-person body view), `live_popups` and the pause (`game_paused_popup()`) are all on, so his frozen arms no longer hang in front of the eyes under a popup. The hat and pack are still drawn. Simulator (2026-12-06, first-person body view, Cobweb Duster popup): the arms are gone under the popup and back after B.
+
+**Effects (water, particles, auras) kept under popups (2026-12-06; Ghidra research, then simulator-tested).** Water is not drawn from the scene renderer's fragment lists but from a per-frame entity list in the game object at game + 0x8FBC (head + 0x8FCC), filled only by the entity prepare FUN_0043E4B0 (0x43EF4E..0x43EF93: fragments with flag +4 & 0x20000, when game + 0x65 is set). Its consumers are "Draw Water" FUN_0048A2F0 (called from FUN_00515610 at 0x515D3A; stencil through FUN_004470A0 and the stencil list at game + 0x8FEC) and "Reflections" FUN_0050FE80 (0x4FEE8A in the normal render). Sibling lists: 0x8FA4 (shadows), 0x8FD4 (auras, FUN_0050F1B0), 0x8FEC (water stencil entities), 0x9004 (late-draw entities, FUN_00446E00). Two causes empty them under a pause. (1) The paused update FUN_004FB420 clears them all: FUN_004FB2D0 at 0x4FB461 (particle emitter pool game + 0x1B4, sprites + 0x1A4, + 0x1A8, + 0x1BC, splines + 0x1D0, patches + 0x1D4, depth-sorted + 0x1D8), the glare, bloom and aura flags (0x4FB477..0x4FB4CF), and FUN_006A5090 on the five lists (0x4FB4DB..0x4FB51F). (2) It bumps the frame stamp game + 0x190 (0x4FB867..0x4FB876), and the entity draws (FUN_004470A0, FUN_00446E00 and siblings) draw an item only if item + 0x1C equals that stamp, which the cull (FUN_004462C0) wrote; the big fragment lists do not check the stamp, which is why the rest of the world already showed. Water time (game + 0x150) only advances in the normal update, so kept water is frozen on its own. The patch (`live_popups_install`, a second cave, active only while the live_popups flag is set): 0x4FB45B (`8B 8D 20 FF FF FF`, mov ecx,[ebp-0xE0]) becomes a jmp to a cave that, while on, jumps to 0x4FB524 (`6A 13`) and so skips 0x4FB45B..0x4FB523; and 0x4FB876 (`89 90 90 01 00 00`, mov [eax+0x190],edx) becomes a call to a cave that skips the store while on. The expected bytes at all three places are checked before writing. Not taken: the second sprite and + 0x1A8 clears later in the paused update (0x4FB91C FUN_0047D930, 0x4FB93E FUN_0047F320) stay, so sprites still vanish after the first paused frame. Risks for the first test: the popup's own 3D item preview with a frozen stamp; the cull's early-out at 0x437E6C compares the stamp (the paused update does not cull, so expected harmless); stale entity pointers if a script destroys entities while still paused (the same exposure as the fragment-list keep). Level unloads clear the lists elsewhere (FUN_00508260 0x50894A..0x50898E; FUN_004F8F60 0x4F9B8D..0x4F9BFB), and the level load calls FUN_004FB2D0 directly, not through the skipped block. Simulator results (2026-12-06): both patches (0x4FB876 frame stamp, 0x4FB45B keep effect lists) apply at startup. Lake save (level CABH), head turned toward the lake, Dowsing Rod popup given through Psy-Lua: water, dock and sky are drawn under the popup and the parchment (text, icon, B Exit) is correct; two shots 3 s apart are byte-identical (frozen); the water-shader draw count equals a normal frame (65) and billboard draws are present (22 vs 20). After B: `game running again`, the water animates again, no crash. Run-Smoke with live_popups=1: 8/8 PASS. For testers: the same item popup cannot be repeated without a relaunch (removeFromInventory raises a Lua error), so give a different item for each popup in one run.
+
+**Not covered, and limits.** The item wheel is a different mechanism (the bit is not set): it keeps the black backdrop of 2026-11-15, with Raz and the wheel drawn. Turning the setting off and on while a popup is open leaves that popup black (the lists were cleared while off); the next popup draws the world. `hud_menu` in the control pipe's status can read 0 with a popup up; bit 0 of game + 0x9036 is the reliable signal. Under a popup the effects keep only what the second cave below saves (sprites still vanish after the first paused frame). Not tried: a popup that opens during a level load, and the headset (the body hiding and the effects keep are simulator-tested only).
+
+## 2026-12-04 — First person: head drawn and arms still (a player report)
+
+A player saw the inside of Raz's mouth in first person, and the arms did not
+follow the controllers. Changing runtime (SteamVR to VDXR) did not help. Both
+come from one place: `entity_update_detour` (the hook on 0x43D300, after the
+game updates Raz) hides the head and moves the arms, while the eyes go into
+his head from `g_body_view` without it. So if that function stops early, the
+eyes are still in his head, the head is drawn, and the arms stay still. It can
+stop early in two ways:
+
+1. The hook is refused: something else patched the function's prologue
+   first. The log has `hook: entity update (first-person body) NOT
+   installed`, and the installer's build check (on the exe file) passes.
+2. `body_cache_seh` finds no `neckJA_1` / `neckRoot_1` in Raz's skeleton,
+   e.g. a mod replacing his model. This used to log nothing; it now logs
+   `body: Raz's skeleton (mesh ...) has no neckJA_1 / neckRoot_1 bones`,
+   once per mesh.
+
+`[debug] break_body = 1 / 2` forces each case (start-up only). Both were
+reproduced in the simulator on the lake save, where the view showed the
+floating mouth and tongue with the goggles below. With 0 the head is hidden
+and the hands follow the controllers.
+
+For the report: `psyvr.log` now has the build time, the DLLs loaded that are
+not Windows' own (`modules:`), the first time the hook sees Raz, and a
+`body diag:` line every 10 s while the body view is chosen. That line counts
+Raz's updates, the camera mode, the arms' inputs (seat, tracked hands, logic)
+and, at the first draw of his body after each update, whether the head is
+still folded and the right hand still where the arms put it. With those, the
+log shows which step fails. A package with `psyvr-diagnostic.txt` at its top
+level (not published) makes the installer start from a stock folder: our
+files, Astralathe and what it made are removed, and psyvr.ini is renamed. The
+installer also writes `psyvr_diag.txt` with the folder listing, the exe
+check, and the OpenXR runtimes and API layers.
+
+**The player's first diagnostic log (2026-12-05).** He reported that it
+happens only outside minds. Every hook was installed, the skeleton was found
+and nothing foreign was loaded (Astralathe and the Virtual Desktop runtime
+only). Raz's mesh kept one address from the menu (STMU) through CABU, CAJA,
+WWMA, CAGP and BBA1. In the camp, both arms logged `arm animated (no controller
+or no solution)` 0.15 s after the body view came on, on both visits; in WWMA
+and BBA1 they followed. Every counter passed (tracked = applied, head folded
+= draws checked), but those checks read the cached bone array. So the first
+suspect is a cache that has gone stale: it was keyed by the mesh address
+only, and if the game makes Raz's skeleton anew while keeping the mesh, the
+head hide and the arms go to bones nobody draws. The cache now checks every
+update that each skeleton's bone array is still the one it read, and reads
+again otherwise (`body: Raz's skeleton was made anew ...`). The simulator did
+not reproduce this (STMU -> CAGP -> CABU -> CAJA -> WWMA with loadNewLevel
+kept the same bones), so it is unconfirmed. The second diagnostic build adds
+two things. The `body diag:` line now ends with arms solved per side and the
+cached bones beside the game's current ones. `body: <side> arm not solved:
+<reason>` gives the reason, with the bone and controller values when the
+hand frame is degenerate.
+
+**The cause (his second log, 2026-12-06).** The cache was not stale: the
+cached and live bone arrays were the same. Instead, 0.25 s into the body view
+in CAJA, both hands logged `hand bones degenerate`, with wrist, hand, index and
+pinky at one point. Arms solved L 5 R 5, then 0 for the rest of the session.
+Our writes assumed the animation rebuilds every bone each frame; in our
+simulator it does, between Raz's draw and his next update. His camp did not,
+so our writes compounded. In hands only, the hand bones' + 0x00 is
+multiplied by a matrix scaled by the hand scale (1.28 * 107 / 176) and
+inverted rigidly, so the hand shrinks each frame to a point. With the hands
+gone, "the motion controls don't work", although his swats still
+registered. Why his game skips the rebuild is not known; the simulator with
+the HD pack off and default settings rebuilds normally. The mouth he describes
+is not explained either: the head fold is in place at every draw, and with the
+failure emulated the head stays hidden.
+
+Fix: before Raz's update the mod checks whether the right hand bone is still
+exactly as we wrote it. If it is, the game did not rebuild, and every body,
+hat and pack bone gets back the copy taken just after his previous update. A
+rebuilt skeleton is left alone, because putting back last frame's pose would
+freeze him. `[debug] break_body = 3` emulates a game that does not rebuild:
+our bones are copied back before his update, with the fix on. `= 4` is the same
+with the fix off. In the simulator, 4 reproduces his log exactly (solved 5,
+degenerate at 0.24 s, then 0, hands gone). 3 solves every update, with every
+update put back and normal hands. Normal hands only and full body solve every
+update with 0 put back. The `body diag:` line ends with `bones checked N, not
+rebuilt by the game (put back) M`. An earlier emulation froze the bones
+around `g_entity_update` and reproduced nothing. That run went through a
+subagent whose setting may never have reached the game, so it does not show
+that the rebuild happens outside the update. The 2026-11-27 entries put the
+animation inside it.
+
+**His third report (2026-12-06), and a better suspect.** In Ford's Sanctuary
+(and the Asylum, as he remembers it), first person draws Raz's whole body.
+He sees the head from inside and no hands, and the Hands only / Full body
+choice changes nothing. Third person and god mode are fine. None of our
+bone edits reach what is drawn, while the bones we edit are neither
+animated (log 2) nor shown with the head (the fold checked at each draw).
+So the drawn Raz is not the skeleton we edit. The mod edits the mesh that
+Raz's instance (`+ 0xA8`) links to through `+ 0x08`, whenever such a link
+exists. In our saves there is none, so it is his instance. If his late-game
+save has one, we edit a shared copy nothing animates, while his own instance
+is drawn. That fits everything: the head, no hands, the setting ignored, the
+static bones, gestures still read from the controllers, and one mesh
+address from the menu through every level. Not confirmed. The diag4 build logs
+every skeleton of the edited mesh and of his own instance when they
+differ, and counts his main-pass fragments by instance (`his fragments drawn
+N: from his own instance (not the one edited) A, from another B`).
+
+**Confirmed and fixed (2026-12-08, simulator, a Thorney Towers save).** A
+late-game save (Asylum, "Point of No Return", level `as.ASLB`, now the test
+save `asylum`) reproduces it: no hands, the mouth drawn, the hand bones
+all zero within seconds (already in god mode). On the main menu (STMU) Raz's
+instance has no link. In ASLB the level's instance (`+ 0xA8`, its own
+3 skeletons, 95 / 22 / 19 bones) links through `+ 0x08` to the menu's
+instance, which nothing animates or draws any more; every fragment of Raz
+was drawn from his own instance. In CAGP (our `gpc` save) the level's
+instance has no link, so all our early saves worked. Note: the skeleton
+listing that said "link 00000000" was logged on the menu's instance before
+the level loaded, which first looked like a disproof. Fix (`raz_mesh_seh`):
+use `+ 0xA8` itself, and its link only when it has no skeletons (`+ 0x54`
+count 0). This also corrects everything else read through it (Raz's turn
+with the head, the ghost hands, the bones put back). After the fix the
+asylum save solves both arms every frame in Hands only and Full body, with
+the head folded and no fragment from another instance; the smoke test in
+`gpc` passes. The diag3 put-back guard and the per-instance draw counts stay
+as cheap guards.
+
 ## 2026-12-03 — First person: swings kept the old facing after a head turn
 
 **Symptom (a player, then the user, 0.3.0 over Steam Link; Hands only and Full body).** Turned
@@ -862,7 +1018,7 @@ Also seen: `Run-Smoke` on `gpc` fails "disparity sign" (band shifts -61, 32, 3, 
 **Texture packs without mod.json; installer drop box (2026-12-02).** Correction to the 0.1.1 steps: Astralathe does not need a `mod.json`. In its V2.1.1 source (Astralathe/ModFS.cpp, `LoadAllModData`) a ModResource folder without one (nor one in a direct subfolder) is registered as a "legacy" mod whose ID and name are the folder name ("Warning: Couldn't find a mod JSON at ..."), and `InitLoadOrder` turns on and appends to `astralathe_mods.txt` every mod not yet listed there ("Adding new mod: ..."). The file is `<folder>,1|0` per line, in load order, keyed by folder name (case-sensitive). A folder in `ModData` is never loaded: that is Astralathe's own data folder (`./ModData/`), and a pack put there was the cause of a "textures don't load" report. Shibanauts HD Mod (Nexus Mods, psychonauts mod 21) Final 1.1 is a solid LZMA2 7z, 2.7 GB packed and 10.2 GB unpacked, holding one folder `Shibanauts HD Mod\textures\...` (9,962 .dds plus a few .psd / .tga / desktop.ini) and no mod.json. The installer's new HD texture packs box (drop, paste, File... / Folder..., or `-TexturePack <path>` in text mode) looks for the single folder that holds a `textures` folder with .dds files, at the top or up to two folders down. Archives are read with Windows' own tar.exe (bsdtar 3.8 on Windows 11 reads 7z, rar and zip; listing the 7z takes under a second), falling back to 7-Zip. The pack is extracted to a staging folder in the game folder and then moved into `ModResource\<its folder name>`. Copies in the game folder (ModData) are moved, and folders elsewhere are copied with robocopy. An earlier copy is removed first: same folder name, same mod.json id, or both names starting with "shibanauts", which catches the old hand-made `ShibanautsHD`. Then its `astralathe_mods.txt` line is set to `,1`. No mod.json is written. Tested on a fake game folder: zip, 7z, a 7z with textures at the top (named from the archive up to " - "), a wrapper folder, a ModData folder, already in place, two packs (refused), no textures (refused), and the game folder (refused). Detection on the real download gives `Shibanauts HD Mod`, 9,962 textures, with both tar and 7-Zip. A full 10 GB extraction and a game start with the legacy-loaded pack were not run.
 
 **Purple sky with Shibanauts HD Mod: what the pack's skies are (2026-12-02; not reproduced yet).** Users of the released 0.2.0 report a purple sky with the pack; not seen here with the earlier pack build, and the Final 1.1 build has not been started in VR yet. Format scan of Final 1.1 (9,962 DDS): 2,525 DXT1, 3,209 DXT3, 4,151 DXT5, 48 A8R8G8B8, 28 X8R8G8B8 and 1 RXGB (`BV_onewaysign`); no DX10/BC7 headers, so nothing the game cannot parse by type. Nearly all sky textures are uncompressed 2048 x 2048 (or 2048 x 1024) with **one mip level**, 16 MB each, replacing DXT1/DXT5 originals of 256 or 512 with full mip chains (for example `BB_BasicBraining\skydome_clouds.dds`, `SA_SashaBrain\SA_skybox_*.dds`, `CA_Campgrounds\CA_Skybox_NIGHT_midsky.dds`). Some are X8R8G8B8 with the unused byte 0 (`AS_Asylum\AS_Skybox_clouds01/02`, DXT1 in the game); several A8R8G8B8 ones are alpha 0 throughout (`SA_skybox_2`, `SA_skybox_back`, `CA_Skybox_NIGHT_middlelayer`, `ca_clouds03`). About 40% of the pack's sky files match no game path and are never loaded. The game's texture loader (`FUN_0047fcc0`) returns a built-in fallback, `*(game + 0x8144)` (string `?:ErrorTexture`), whenever creating a texture fails, and the game prints `Texture preload error: '%s' <%s>` and `Out of memory, reducing texture at run time: %s` (both reach astralathe.log as `Game:` lines). Candidates for the purple: that fallback texture (its colour not checked yet), or a sky layer drawn see-through because of alpha 0 showing the clear colour behind it. Our own sky code keys on the draw's WVP, not its texture, and the full-screen tint rule only takes Sprite.vsh quads. Next: a user's astralathe.log / psyvr.log and level, or a simulator run of the pack's sky levels.
-Simulator with the pack (same day; Final 1.1 installed into the Steam copy by the installer's `-TexturePack`, `native_assets` left empty as the installer's "skip" leaves it, `skip_fullscreen_passes = 1` as in every harness run): Astralathe loaded it as a legacy mod (`No mod.json found` ... `Mod Shibanauts HD Mod (Shibanauts HD Mod) enabled!`, `Mounting mod`), confirming the no-mod.json reading. CARE: sky normal (yellow-green clouds, head pitched 45 deg both ways), address space 1,084 / 2,048 MB. BBA1 starts inside the recruiting tent (no sky). LOMA hung in the simulator's xrEndFrame (NVIDIA driver) after the level's scripts ran, like the known BVRB / SACU simulator hangs. ASGR starts with the lungfish cutscene on the theatre screen (its sky teal). No `Texture preload error` or `Out of memory, reducing texture` lines in any run. Not reproduced. Left untried: the full-screen passes on (the players' setting), and a level reached in play where the pack's alpha-0 X8R8G8B8 sky layers (`AS_Skybox_clouds01/02`) are drawn.
+Simulator with the pack (same day; Final 1.1 installed into the Steam copy by the installer's `-TexturePack`, `native_assets` left empty as the installer's "skip" leaves it, `skip_fullscreen_passes = 1` as in every harness run): Astralathe loaded it as a legacy mod (`No mod.json found` ... `Mod Shibanauts HD Mod (Shibanauts HD Mod) enabled!`, `Mounting mod`), confirming the no-mod.json reading. CARE: sky normal (yellow-green clouds, head pitched 45 deg both ways), address space 1,084 / 2,048 MB. BBA1 starts inside the recruiting tent (no sky). LOMA hung in the simulator's xrEndFrame (NVIDIA driver) after the level's scripts ran, like the known BVRB / SACU simulator hangs. ASGR starts with the lungfish cutscene on the theatre screen (its sky teal). No `Texture preload error` or `Out of memory, reducing texture` lines in any run. Not reproduced. Left untried: the full-screen passes on (the players' setting), and a level reached in play where the pack's alpha-0 X8R8G8B8 sky layers (`AS_Skybox_clouds01/02`) are drawn. Resolved 2026-12-08: see "Purple Asylum sky with Shibanauts HD Mod" at the top of this file.
 
 **Vsync off in VR by default: `[graphics] vsync = -1` is now "auto" (2026-12-02).** The user found the game's vsync on and costing frame rate. The game creates its device with `PresentationInterval = 0` (`D3DPRESENT_INTERVAL_DEFAULT`, i.e. one vblank), and until now `-1` passed that through, so every VR session waited for the monitor on the desktop window's Present, on top of xrWaitFrame's pacing by the headset. `-1` now means: IMMEDIATE while VR runs (`vr_ready()`, decided in Direct3DCreate9 before the device exists), the game's own value when it runs flat, where vsync keeps the frame rate down (some reports say the game is unstable at very high rates). `0` and `1` force off / on as before. Applied at CreateDevice and at every Reset (the game's Options VSync resets the device); `src/proxy/vsync.h`. Existing psyvr.ini files already hold `vsync = -1`, so they get it with no change. Simulator: `game asked ... interval=0x0`, `present interval forced to IMMEDIATE by [graphics] vsync = -1 (auto: off in VR)`, created with `interval=0x80000000`. Not yet measured in the headset.
 
@@ -907,3 +1063,5 @@ Timings: RTX 3070 Laptop and i7-10875H, `lake` shore facing the water, `resoluti
 **Videos at the headset's rate; the installer can skip the logo video (2026-12-03; simulator).** The user: prerendered videos dropped the headset to 30 fps, the video's own rate. The movie loop in FUN_00488D30 (loop head 0x489056) calls BinkWait (import 0x700434; the Bink handle is at [ebp-0x0C]) first. While the next frame is not due, BinkWait returns non-zero and the jnz at 0x489074 goes to 0x48926B, which only calls 0x465460 (messages, quit test) and loops. So the game presents once per video frame, and only those frames reach the headset. A new frame goes BinkDoFrame (0x700438), locks the texture and BinkCopyToBuffer (0x70043C), then works out the video clock (0x48912C: FrameNum x the frame time into [ebp-0x28]), draws (0x48914E: begin scene 0x67E5E0, a callback [GameApp+0x28] given clock minus last clock, the movie quad 0x5163B0 with Astralathe's MoviesHook at 0x4891EF, the 2D 0x47D510, end scene 0x67E630, Present 0x67E680), tests for the last frame (0x489233: FrameNum, bink + 0x0C, against Frames, + 0x08), calls BinkNextFrame (0x700448), and sets the last clock to [ebp-0x28] (0x489265). Now (game_psy.cpp `movie_pacing_install`, in VR only) the wait branch goes to a small cave. Once a frame has been shown (FrameNum > 1), the cave sets a flag and jumps to 0x48914E: the same picture is drawn and presented again, and since the clock is not updated, the callback gets a step of 0. A jmp at 0x489233 sends a flagged pass back to the wait path, so it skips the last-frame test and BinkNextFrame. The Present waits in xrWaitFrame, which now paces the loop. This is the Underworld VR mod's fix (`install_movie_pacing`: its movie player spins on BinkWait the same way). Simulator, the Double Fine logo at startup: 87 fps over the 5 s that held the video (90 after), from 30; the video ran its usual ~9 s and shows on the theatre screen. Smoke passes. A first build crashed on the first redraw: the two patch jumps had been encoded relative to the buffer they were built in, not 0x489074 / 0x489233. The crash log now also prints the registers and the game return addresses on the stack, because that fault was in code no module owns. Not covered: loading screens (a loader thread presents them at its own rate; on the simulator their frames are not submitted). Not yet seen in the headset.
 
 The installer has a "Skip the logo video when the game starts" tick box (text mode `-SkipIntro 1|0`). It renames `WorkResource\Cutscenes\Prerendered\DFLogo.bik` (and `MajescoLogo.bik`, which plays instead with Astralathe's `[For Fun] Majesco`) to `<name>.bik.psyvr-off`, and the game skips a video it cannot find. Unticking it, or Uninstall, renames them back. Astralathe 2.1.1 has no skip option of its own (its ini and readme have none; the DLL names the two files only for the Majesco swap). The box shows only when one of the files exists. Tested in text mode on a fake folder and on the Steam copy; the window's tick box has not been clicked yet.
+
+**Outside the level showed copies of old frames: the game never clears colour (2026-12-05; trace in WWMA, god mode; the fix not yet seen out of bounds).** A one-frame trace shows the game clearing the back buffer with flags 0x6 (depth and stencil) only, never D3DCLEAR_TARGET: its levels are closed, so the sky or the walls cover every pixel. God mode's camera can rise above Waterloo's walls, and where nothing is drawn the back buffer kept the last frame's image, a hall-of-mirrors smear. `ProxyDevice::Clear` (shim) now adds a colour clear to black to the first depth clear of the back buffer each frame while stereo is active (log: `the game's first depth clear of the back buffer each frame clears its colour too`). The other targets (the 2560 x 1400 copy at 232AFC20 in the trace, effect targets) are untouched.

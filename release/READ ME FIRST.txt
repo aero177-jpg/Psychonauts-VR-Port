@@ -142,12 +142,21 @@ To turn a pack off without removing it, run Install.bat again and untick it
 in the "Installed texture packs" list (close the game first); tick it to turn
 it back on. Its files stay in ModResource.
 
+"Patch broken HD textures" (on by default, in the same box) is a temporary
+fix until the pack's author updates it. Two Shibanauts HD Mod textures, the
+Asylum's sky clouds, were saved without an alpha channel and show as a
+bright purple sky in the game, with or without VR. The installer rewrites
+such textures with a solid alpha channel (the same picture) when it
+installs the pack and at Update / repair. Untick the box to put them back
+exactly as the pack has them; tick it to patch again.
+
 No mod.json is needed: Astralathe loads a folder without one (its mod menu
 then shows "no mod JSON" for the pack, which is fine).
 
 Text mode: Install.bat -NoPrompt -TexturePack "path to the .7z or folder"
 [-Unpack]; Install.bat -NoPrompt -PackSwitch "Shibanauts HD Mod,0" turns a
-pack off (,1 back on). Extracting a .7z needs Windows 11 or 7-Zip; otherwise extract it
+pack off (,1 back on); -PatchTextures 0 or 1 turns the texture patch off
+or on (with -TexturePack: for the new pack). Extracting a .7z needs Windows 11 or 7-Zip; otherwise extract it
 yourself and give the folder.
 
 Things to know:

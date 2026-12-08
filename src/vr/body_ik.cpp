@@ -4,6 +4,7 @@
 #include "../common/log.h"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace psyvr
@@ -97,6 +98,9 @@ namespace psyvr
             return translation(-p[0], -p[1], -p[2]) * rot * translation(p[0], p[1], p[2]);
         }
 
+        // Why each arm's last solve failed (logged when it changes).
+        char g_why[2][256] = {};
+
         // Room metres (left-handed, +z forward) -> world, through the seat
         // (as god_head_aim): flip z, turn by the seat, scale for a point.
         void room_dir_to_world(const BodyArmsIn& in, const float r[3], float out[3])
@@ -119,7 +123,10 @@ namespace psyvr
         {
             const BodyArmIn& a = in.arm[side];
             if (!a.ok || !a.hand_ok)
+            {
+                sprintf_s(g_why[side], "%s", !a.ok ? "arm bones missing" : "controller not tracked");
                 return false;
+            }
 
             // The controller in Raz's skeleton space.
             float fwd_w[3], up_w[3], grip_w[3];
@@ -155,7 +162,17 @@ namespace psyvr
             dir_mul(across_s, wrist_inv, across_l);
             float fl[3][3], ft[3][3];
             if (!frame_of(along_l, across_l, fl) || !frame_of(along_t, across_t, ft))
+            {
+                // The values, for a log (a player's camp: arms still, no reason).
+                sprintf_s(g_why[side], 256,
+                          "%s: wrist (%.2f %.2f %.2f) hand (%.2f %.2f %.2f) index (%.2f %.2f %.2f) "
+                          "pinky (%.2f %.2f %.2f); controller fwd (%.2f %.2f %.2f) up (%.2f %.2f %.2f)",
+                          !frame_of(along_l, across_l, fl) ? "hand bones degenerate" : "controller frame degenerate",
+                          W[0], W[1], W[2], a.hand_pos[0], a.hand_pos[1], a.hand_pos[2], a.index_pos[0],
+                          a.index_pos[1], a.index_pos[2], a.pinky_pos[0], a.pinky_pos[1], a.pinky_pos[2], fwd[0],
+                          fwd[1], fwd[2], up[0], up[1], up[2]);
                 return false;
+            }
             // v_local * R = v_target for the frame's rows: R = fl^T * ft.
             auto rotation_to = [&fl](const float t[3][3]) {
                 Mat4 r = Mat4::identity();
@@ -262,7 +279,10 @@ namespace psyvr
             }
             float E2[3], W2[3];
             if (!solve_two_bone_arm(S, fake_e, fake_w, target, E2, W2))
+            {
+                sprintf_s(g_why[side], "%s", "no two-bone solution");
                 return false;
+            }
 
             float from[3], to[3];
             for (int k = 0; k < 3; ++k)
@@ -443,6 +463,26 @@ namespace psyvr
             }
         }
         static bool told[2] = {};
+        static unsigned why_told[2] = {};
+        for (int side = 0; side < 2; ++side)
+        {
+            // The reason when its kind (up to the ':') changes, at most 20 times.
+            if (out.arm[side].ok)
+            {
+                why_told[side] = 0;
+                continue;
+            }
+            unsigned h = 2166136261u;
+            for (const char* p = g_why[side]; *p && *p != ':'; ++p)
+                h = (h ^ (unsigned char)*p) * 16777619u;
+            static unsigned count = 0;
+            if (h != why_told[side] && count < 20)
+            {
+                why_told[side] = h;
+                ++count;
+                log("body: %s arm not solved: %s", side == 0 ? "left" : "right", g_why[side]);
+            }
+        }
         for (int side = 0; side < 2; ++side)
             if (out.arm[side].ok != told[side])
             {

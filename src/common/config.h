@@ -166,6 +166,11 @@ namespace psyvr
         // 1 = they go to the headset too; 2 = auto: 1, except on the OpenXR
         // Simulator, whose window makes the loader thread's submit deadlock.
         int loading_screens = 2;
+        // [vr] live_popups (live, experimental): under the game's popups
+        // (item and tutorial boxes, menus over a paused game) the world keeps
+        // being drawn, frozen, instead of the game's flat copy of the last
+        // frame (which the mod shows as black): the head still looks round.
+        bool live_popups = false;
         // [vr] horizon_lock: the eyes keep the game camera's position and yaw;
         // its pitch and roll are dropped (the head supplies them). In the ini
         // "off", "auto" or "on" (or 0, 1, 2; the old 1 = on reads as auto).
@@ -436,6 +441,14 @@ namespace psyvr
         // writes the profile's slot 0). 0 = never, for test runs, which use
         // the player's profile. Start-up only.
         bool debug_autosave = true;
+        // [debug] break_body: reproduces a first-person body that fails on
+        // a player's machine (eyes in Raz's head, head drawn, arms still).
+        // 1 = the entity update hook refused (another mod patched it first),
+        // 2 = Raz's skeleton not recognised (a model mod). 0 = off. Start-up only.
+        // 3 = the game does not rebuild Raz's bones in his update (as in a
+        // player's camp: his bones are put back as they were before it);
+        // 4 = the same without our restore of the bones (the old failure).
+        int debug_break_body = 0;
     };
 
     // Raz's eyes above his feet, in game units ([body] raz_height).

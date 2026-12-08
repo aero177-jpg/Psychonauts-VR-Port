@@ -47,6 +47,8 @@ namespace psyvr
         IDirect3D9* _parent;
         volatile LONG _ref;
         unsigned _frames = 0;
+        // The frame number whose back buffer had its colour cleared (Clear).
+        unsigned _void_cleared_frame = ~0u;
         unsigned _draws = 0;
         unsigned _draws_last = 0;
 
@@ -187,7 +189,7 @@ namespace psyvr
         STDMETHOD(GetDepthStencilSurface)(THIS_ IDirect3DSurface9** ppZStencilSurface) { return _device->GetDepthStencilSurface(ppZStencilSurface); }
         STDMETHOD(BeginScene)(THIS) { return _device->BeginScene(); }
         STDMETHOD(EndScene)(THIS) { return _device->EndScene(); }
-        STDMETHOD(Clear)(THIS_ DWORD Count, CONST D3DRECT* pRects, DWORD Flags, D3DCOLOR Color, float Z, DWORD Stencil) { trace("clear n=%lu flags=0x%lx", Count, Flags); return _device->Clear(Count, pRects, Flags, Color, Z, Stencil); }
+        STDMETHOD(Clear)(THIS_ DWORD Count, CONST D3DRECT* pRects, DWORD Flags, D3DCOLOR Color, float Z, DWORD Stencil);
         STDMETHOD(SetTransform)(THIS_ D3DTRANSFORMSTATETYPE State, CONST D3DMATRIX* pMatrix) { return _device->SetTransform(State, pMatrix); }
         STDMETHOD(GetTransform)(THIS_ D3DTRANSFORMSTATETYPE State, D3DMATRIX* pMatrix) { return _device->GetTransform(State, pMatrix); }
         STDMETHOD(MultiplyTransform)(THIS_ D3DTRANSFORMSTATETYPE State, CONST D3DMATRIX* pMatrix) { return _device->MultiplyTransform(State, pMatrix); }

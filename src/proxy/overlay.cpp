@@ -1630,6 +1630,9 @@ namespace psyvr
                 toggle("Sharp textures far away", c.full_detail, L"vr", L"full_detail",
                        "Far props keep their close-up textures and lighting, and far animals keep "
                        "moving, as in the game's cutscenes. Costs a little CPU.");
+                toggle("World behind popups (experimental)", c.live_popups, L"vr", L"live_popups",
+                       "Item and tutorial popups show over the paused world instead of a black "
+                       "screen, so you can still look round.");
                 ImGui::SeparatorText("Compatibility");
                 toggle("Texture pack support", c.texture_pack_compat, L"graphics",
                        L"texture_pack_compat",

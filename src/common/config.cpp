@@ -240,6 +240,7 @@ namespace psyvr
         c.full_detail = read_bool(L"vr", L"full_detail", c.full_detail);
         c.loading_screens = read_int(L"vr", L"loading_screens", c.loading_screens);
         limit_int("[vr] loading_screens", c.loading_screens, 0, 2);
+        c.live_popups = read_bool(L"vr", L"live_popups", c.live_popups);
         c.horizon_lock = read_choice(L"vr", L"horizon_lock", kHorizonLockNames, 3,
                                      Config::HorizonAuto);
         read_string(L"vr", L"horizon_lock_off_levels", c.horizon_lock_off_levels,
@@ -376,6 +377,7 @@ namespace psyvr
         c.debug_control_pipe = read_bool(L"debug", L"control_pipe", c.debug_control_pipe);
         c.debug_astralathe_console = read_bool(L"debug", L"show_astralathe_console", c.debug_astralathe_console);
         c.debug_autosave = read_bool(L"debug", L"autosave", c.debug_autosave);
+        c.debug_break_body = read_int(L"debug", L"break_body", c.debug_break_body);
 
         // Sensible ranges: a typo should not become a 100000 m HUD or a
         // negative window.
@@ -774,6 +776,7 @@ namespace psyvr
         LIVE_INT(fast_fades)
         LIVE_INT(texture_pack_compat)
         LIVE_INT(loading_screens)
+        LIVE_INT(live_popups)
         LIVE_FLOAT(world_scale)
         LIVE_FLOAT(cull_fov_degrees)
         LIVE_INT(detail_culling)

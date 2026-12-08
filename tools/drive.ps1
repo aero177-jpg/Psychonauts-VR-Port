@@ -370,11 +370,21 @@ function Get-Draws {
     if ("$l" -match ': (\d+) draws') { return [int]$matches[1] } else { return -1 }
 }
 
-# Put the game folder back to stock (mod files, logs); the player's own
-# psyvr.ini is put back (Restore-UserIni), a test ini removed.
-function Clean-Game {
+# Undo what a test changed: the player's DisplaySettings.ini and psyvr.ini
+# are put back (Restore-UserIni), the test ini, logs and shots removed. The
+# mod stays installed (the build the test ran), so the game is ready to play
+# in the headset; -Uninstall also removes it (uninstall.bat).
+function Clean-Game([switch]$Uninstall) {
     Stop-Psy
-    cmd /c "$RepoDir\uninstall.bat" | Out-Null
+    if ($Uninstall) { cmd /c "$RepoDir\uninstall.bat" | Out-Null }
+    else {
+        # As uninstall.bat does for this file: Set-SimDisplaySettings left the
+        # simulator's size in it. The mod makes a new backup at its next start.
+        $f = "$GameDir\DisplaySettings.ini"
+        if (Test-Path "$f.psyvr-backup") { Move-Item "$f.psyvr-backup" $f -Force }
+        elseif (Test-Path "$f.psyvr-created") { Remove-Item $f -Force -ErrorAction SilentlyContinue }
+        Remove-Item "$f.psyvr-created" -Force -ErrorAction SilentlyContinue
+    }
     Restore-UserIni
     Remove-Item $TestIni, "$GameDir\psyvr.log", "$GameDir\psyvr.log.prev", "$GameDir\trace.flag", "$GameDir\pad_script.txt", "$GameDir\pad_script_stop.flag" -ErrorAction SilentlyContinue
     Remove-Item "$GameDir\psyvr_shots" -Recurse -Force -ErrorAction SilentlyContinue
@@ -401,6 +411,7 @@ $TestSaves = [ordered]@{
     gpc       = @{ Level = 'ca.CAGP'; About = 'Whispering Rock - GPC & Wilderness: the default, smoke test, stereo checks' }
     reception = @{ Level = 'ca.CARE'; About = 'Whispering Rock - Reception Area: outdoors; god mode rendering, culling' }
     lake      = @{ Level = 'ca.CABH'; About = 'Whispering Rock - Boathouse and Beach: powers already given; powers, targeting, player actions, water' }
+    asylum    = @{ Level = 'as.ASLB'; About = 'Thorney Towers - Point of No Return: late game; first-person body bug outside minds' }
 }
 function Restore-TestSave([string]$Name = 'gpc') {
     if (-not $TestSaves.Contains($Name)) { throw "unknown test save '$Name' (known: $($TestSaves.Keys -join ', '))" }

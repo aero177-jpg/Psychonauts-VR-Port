@@ -108,6 +108,11 @@ packs* for Astralathe's one-time unpack of the game's files (about 420 MB), whic
 Once installed, a pack shows in the box's list: untick it to turn it off (its files stay), tick it
 to turn it back on.
 
+*Patch broken HD textures* (on by default) is a temporary fix until the pack is updated: two of
+Shibanauts HD Mod's Asylum sky textures were saved without an alpha channel and turn the sky bright
+purple (in the flat game too). The installer gives such textures a solid alpha channel; unticking
+puts them back exactly as the pack has them.
+
 - A pack this size (about 10 GB unpacked) leaves the 32-bit game little spare memory. If it crashes
   after a while, lower `resolution_scale` or MSAA.
 - Some effects are recognised by texture size, which packs change. `texture_pack_compat` (on by
