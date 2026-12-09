@@ -32,13 +32,15 @@ with the reasoning behind each design decision.
 - `src/logic/`: the logic DLL's entry point; with `src/vr/stereo.cpp` and `god_frame.cpp` it holds
   the draw classification and god mode's per-frame camera logic.
 - `src/vr/`: OpenXR runtime layer, head and eye poses, frame submission, stereo, HUD screen,
-  controllers-as-gamepad, menu pointer, theatre, god mode, the first-person body (`body_ik.cpp`)
-  and brightness. Pure maths lives in modules that say so in their header, so the tests can link
-  them.
+  controllers-as-gamepad, menu pointer, theatre, god mode (with its pick-up and throw maths in
+  `god_pluck.*` and `god_throw.*`, ported from the Tomb Raider mods), the first-person body
+  (`body_ik.cpp`) and brightness. Pure maths lives in modules that say so in their header, so the
+  tests can link them.
 - `src/vr/shaders/`: the replacement pixel shaders (HLSL and compiled headers).
 - `src/common/`: logging, settings (`psyvr.ini`), the logic-DLL interface, the generated
   `default_ini.h`.
-- `src/test/`: unit tests (`mathtest`, `configtest`) and `xrprobe`.
+- `src/test/`: unit tests (`mathtest`, which includes the `*_tests.inc` files, `configtest`) and
+  `xrprobe`.
 - `release/`: what ships in the package: `READ ME FIRST.txt`, `psyvr.sample.ini`, the installer
   and the Play scripts.
 - `mod/PsyVR/`: the mod's own part for Astralathe (its scripts are written at start-up; some

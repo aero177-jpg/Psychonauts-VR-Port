@@ -1,4 +1,7 @@
 #pragma once
+// Provenance: ported from the Tomb Raider: Legend / Underworld VR mods, where
+// the body is Lara's (here it is Raz; see the note in god_pluck.h).
+//
 // A thrown Lara as a projectile (tester 2026-10-22: throws clipped mid-air,
 // flew back toward the player or the wrong way). Shared by the pinch hold's
 // flight (god_pluck) and the torso toss (god_torso). Pure maths -- no

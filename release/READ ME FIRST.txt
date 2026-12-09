@@ -10,6 +10,24 @@ overlay's System tab is on Quality (the default); it may also be the game's
 own original optimisations.
 
 
+NEW IN 0.4.0
+------------
+ * God mode: pick Raz up with your hand (grip while touching him), stand him
+   on your palm, drop or throw him. God mode tab > Pick Raz up.
+ * The world stays visible behind item and tutorial popups and the pause
+   notebook; you can look round while one is open.
+ * The game's menu cursor no longer disappears after the window loses focus.
+ * Lair of the Lungfish: the boss view works in first person and god mode,
+   and the underwater warp is fainter and per eye. The Milkman Conspiracy:
+   the horizon holds the up Raz had at the last door.
+ * First person: the head no longer shows and the arms keep following the
+   controllers in places where the game did not rebuild Raz's skeleton.
+ * Performance no longer turns off the glow and telekinesis hand.
+ * The settings overlay has fewer settings; "Show advanced settings" is at its
+   top. Debug and rarely used settings are only in psyvr.ini.
+ * The installer patches the HD pack's two broken Asylum sky textures.
+ * Full list: CHANGELOG.md on the project page.
+
 NEW IN 0.3.1
 ------------
  * First person: melee swings follow Raz when you turn round; before, repeated
@@ -287,7 +305,9 @@ VIEWS
  * God mode: the world shown small, Raz a few centimetres tall, seen from a
    seat above and behind him, like a tabletop. The right stick turns the view
    round Raz and zooms; clicked in and pushed, it resizes Raz and raises or
-   lowers the seat.
+   lowers the seat. Grip while your hand touches him to pick him up, stand
+   him on your upturned palm, and let go (still or mid-swing) to drop or
+   throw him. God mode tab > Pick Raz up turns this off.
  * First person: through Raz's eyes, in his body. The settings overlay's
    First person tab has two presets: Hands only (the default: just his gloves
    at your controllers, in a smaller world seen from higher up) and Full
@@ -335,6 +355,8 @@ setting with its default and what it does. A few useful ones:
    [camera] chase_radius_scale   how far the camera follows behind Raz
    [theatre] mode          0 off, 1 cutscenes (default), 2 always
    [god] raz_height_cm     how tall Raz looks in god mode
+   [god] pickup            1 = pick Raz up in god mode, 0 = off
+   [vr] live_popups        1 = the world stays visible behind popups
    [graphics] msaa         2 by default; 4 is sharper and slower, 0 is off
    [graphics] max_frame_rate   0 = unlocked
    [graphics] fast_fades   off by default; on = things fading in or out far
@@ -346,8 +368,8 @@ Most view, HUD and control settings apply without restarting: edit the file,
 then create an empty file called reload.flag in the game folder. The settings
 overlay (Insert on the keyboard, or hold the left menu button or both stick
 clicks in VR) changes
-the same settings while you play. It shows the everyday settings; turn on
-"Show advanced settings" on its System tab for the rest.
+the same settings while you play. It shows the everyday settings; tick
+"Show advanced settings" at its top for more.
 
 
 TROUBLESHOOTING
@@ -384,8 +406,9 @@ KNOWN LIMITS
  * Tuned on one headset (Quest 3) and one set of Touch controllers. If a
    gesture misses or fires by accident, change its sensitivity or reach, or
    switch it off, on the Gestures tab.
- * Less tested: god mode (the seat can pass through walls), the theatre's
-   "window" style ([theatre] style = 1), the 3D lock-on reticle.
+ * Less tested: god mode (the seat can pass through walls) and its pick-up,
+   the world behind popups, the theatre's "window" style ([theatre] style =
+   1), the 3D lock-on reticle.
  * HD texture packs: only the one pack above has been tried, and a pack that
    large leaves the 32-bit game little spare memory (see HD TEXTURE PACKS).
 

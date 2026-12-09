@@ -1008,8 +1008,9 @@ namespace psyvr
         //
         // One tab per task: View, First person, Gestures, God mode, HUD,
         // Controls, System. Each shows the everyday settings; with [overlay]
-        // show_advanced (System tab) the fine tuning follows under them. What
-        // has no control here (developer switches) is still in psyvr.ini.
+        // show_advanced (the tick box at the top) the fine tuning follows
+        // under them. What has no control here (developer switches, and
+        // settings that were never worth changing) is still in psyvr.ini.
 
         // A header in a tab; `overlay open <tab>/<header>` opens it.
         bool header(const char* label, ImGuiTreeNodeFlags flags = 0)
@@ -1061,16 +1062,27 @@ namespace psyvr
                    0.0f, true);
             slider("Screen width", c.theatre_width_degrees, 10.0f, 150.0f, "%.0f deg", L"theatre",
                    L"width_degrees", "How wide the screen looks.");
-            slider("3D depth", c.theatre_depth, 0.0f, 3.0f, "%.2f", L"theatre", L"depth",
-                   "Strength of the 3D on the screen. 0 = flat, 1 = life size.");
             if (!g_adv)
                 return;
-            static const char* const kStyles[] = { "Screen", "Window" };
-            choice("Theatre style", c.theatre_style, kStyles, 2, L"theatre", L"style",
-                   "Screen: a fixed 3D picture. Window: leaning looks into the scene and round "
-                   "its edges.");
+            slider("3D depth", c.theatre_depth, 0.0f, 3.0f, "%.2f", L"theatre", L"depth",
+                   "Strength of the 3D on the screen. 0 = flat, 1 = life size.");
             slider("Screen shape", c.theatre_aspect, 0.5f, 4.0f, "%.2f", L"theatre", L"aspect",
                    "Width : height. 1.33 = 4:3 (loading screens fit), 1.78 = 16:9.");
+        }
+
+        // The hands at the controllers outside first person ([body]).
+        void hands_choice(const Config& c)
+        {
+            static const char* const kShowHands[] = { "None", "Raz's gloves", "Hand model" };
+            choice("Hands (classic, god)", c.show_hands, kShowHands, 3, L"body", L"show_hands",
+                   "What shows at your controllers in classic and god mode: Raz's gloves, or "
+                   "translucent hands of your real size whose fingers follow the controller.");
+            if (c.show_hands == 1)
+                slider("Glove size", c.show_hands_scale, 0.2f, 1.0f, "%.2f x", L"body",
+                       L"show_hands_scale", "Their size in classic and god mode.");
+            if (c.show_hands == 2)
+                slider("Model opacity", c.ghost_hands_opacity, 0.05f, 1.0f, "%.2f", L"body",
+                       L"ghost_hands_opacity", "How solid the hand model is.");
         }
 
         void view_tab(const Config& c)
@@ -1088,19 +1100,15 @@ namespace psyvr
                      "levels with their own gravity.");
             }
             if (g_adv)
-                slider("Gravity level hold", c.horizon_lock_gravity_hold, 0.0f, 180.0f, "%.0f deg", L"vr",
+                slider("Gravity update angle", c.horizon_lock_gravity_hold, 0.0f, 180.0f, "%.0f deg", L"vr",
                        L"horizon_lock_gravity_hold",
-                       "Milkman Conspiracy: the horizon keeps the up Raz had at the last door or view "
-                       "reset until his gravity turns this far from it. 0 = always follow his "
-                       "gravity, 180 = hold until the next door or reset.");
-            if (g_adv)
-                toggle("Horizon lock sky", c.sky_lock, L"vr", L"sky_lock",
-                       "Where horizon lock is off (gravity levels), the sky turns only left and "
-                       "right, not with the camera's roll and tilt.");
+                       "Milkman Conspiracy: how often the camera levels itself with the world "
+                       "(right thumb click to refresh it by hand).");
             slider("Camera distance", c.chase_radius_scale, 0.1f, 3.0f, "x %.2f",
                    L"camera", L"chase_radius_scale",
                    "How far the camera follows behind Raz. In play: D-pad up / down, or hold the "
                    "right stick click and push left / right.");
+            hands_choice(c);
 
             theatre_section(c);
 
@@ -1117,26 +1125,10 @@ namespace psyvr
             toggle("Reduce underwater effects", c.reduce_underwater, L"graphics", L"reduce_underwater_effects",
                    "Lair of the Lungfish: a fainter shimmer over the view with the camera out in the water, "
                    "and a lighter one inside the air bubble. Off: the game's own strength.");
-            toggle("First person in view switch", c.controls.first_person_in_cycle, L"controls",
-                   L"first_person_in_cycle",
-                   "Holding the right stick click switches views: classic, god mode, and first "
-                   "person if this is on.");
-            slider("View switch hold", c.controls.god_toggle_hold, 0.0f, 3.0f, "%.1f s",
-                   L"controls", L"god_toggle_hold",
-                   "How long to hold the right stick click to switch views. 0 = no switching.");
-            slider("View glide", c.controls.view_transition_seconds, 0.0f, 2.0f, "%.2f s",
-                   L"controls", L"view_transition_seconds",
-                   "Time to glide from one view to the next. 0 = cut.");
             slider("Cull field of view", c.cull_fov_degrees, 0.0f, 179.0f, "%.0f deg", L"vr",
                    L"cull_fov_degrees",
                    "How wide the game draws. Raise it if things pop in at the edges. 0 = the "
                    "game's own. Lowering it may wait for a level load.", 10.0f);
-            slider("Start menu zoom", c.start_menu_zoom, 0.0f, 5.0f, "%.2f m",
-                   L"camera", L"start_menu_zoom",
-                   "Brings the start menu's scene closer (also: right stick up / down there).");
-            slider("Start menu near limit", c.start_menu_near_limit, 0.0f, 10.0f, "%.1f m",
-                   L"camera", L"start_menu_near_limit",
-                   "Keeps the start menu's floating layers at least this far away. 0 = off.");
         }
 
         // First person in Raz's body ([body]).
@@ -1200,11 +1192,6 @@ namespace psyvr
             if (c.body_arms != 0)
                 slider("Hand size", c.body_hand_scale, 0.4f, 2.0f, "%.2f x", L"body", L"hand_scale",
                        "The size of Raz's hands.");
-            slider("Body turn deadzone", c.body_turn_deadzone, 0.0f, 90.0f, "%.0f deg", L"body",
-                   L"turn_deadzone", "How far you turn your head before his body follows.");
-            toggle("Hide invisibility eye glow", c.body_hide_eye_glow, L"body", L"hide_eye_glow",
-                   "Hides the glow at Raz's eyes while he is invisible, which would sit in "
-                   "your face.");
             if (full)
             {
                 bool ik = c.body_arms == 2;
@@ -1222,24 +1209,24 @@ namespace psyvr
             toggle("Raz turns with your head", c.body_turn_raz, L"body", L"turn_raz",
                    "Raz faces where you look, so attacks and lock-on go that way. Walking "
                    "doesn't turn him around: he strafes and steps back, as with lock-on held.");
-            slider("Body turn time", c.body_turn_seconds, 0.0f, 2.0f, "%.2f s", L"body",
-                   L"turn_seconds", "How quickly his body catches up. 0 = at once.");
-            toggle("Lock on follows gaze", c.lock_follows_gaze, L"body", L"lock_follows_gaze",
-                   "While lock-on is held, it moves to the target you look at. Off: it stays on "
-                   "its target until you flick the right stick.");
-            if (!full && !c.body_raz_height)
-                toggle("Raise his head to your eyes", c.body_raise_head, L"body", L"raise_head",
-                       "Moves Raz's hidden head up to your eyes so the psi blast starts there. "
-                       "Nothing drawn changes.");
-            // These place the drawn body, which hands only does not show.
-            if (full)
+            slider("Body turn deadzone", c.body_turn_deadzone, 0.0f, 90.0f, "%.0f deg", L"body",
+                   L"turn_deadzone", "How far you turn your head before his body follows.");
+            toggle("Targets: pick by looking", c.target_with_head, L"body", L"target_with_head",
+                   "In first person, lock-on and the blue glow of who you can talk to go to what "
+                   "you look at, not where Raz's body faces. Nearer things still count for more.");
+            if (c.target_with_head)
             {
+                slider("Target cone", c.target_cone, 0.0f, 45.0f, "%.0f deg", L"body", L"target_cone",
+                       "How far from the middle of your view a target can be picked; nearer the "
+                       "middle counts for more. 0 = no cone.");
+                toggle("Lock on follows gaze", c.lock_follows_gaze, L"body", L"lock_follows_gaze",
+                       "While lock-on is held, it moves to the target you look at. Off: it stays on "
+                       "its target until you flick the right stick.");
+            }
+            // This places the drawn body, which hands only does not show.
+            if (full)
                 slider("Eye forward", c.body_eye_forward, -20.0f, 50.0f, "%.0f", L"body",
                        L"eye_forward", "Your eyes in front of his neck. More puts his body further back.");
-                toggle("Body follows your lean", c.body_follow_lean, L"body", L"follow_lean",
-                       "His body slides under your head as you lean. Off: leaning moves only "
-                       "your eyes.");
-            }
         }
 
         // One gesture's on / off, in the guide's two columns. The label is
@@ -1259,6 +1246,8 @@ namespace psyvr
                 ImGui::SeparatorText("Attacks");
                 gesture("Melee: right hand swat", c.swat_melee, L"swat_melee",
                         "Swat your right hand inward, across you, for a melee attack.");
+                gesture("Melee: left hand swat", c.swat_left, L"swat_left",
+                        "Swat your left hand inward for his left chop.");
                 gesture("Push: both hands forward", c.push_melee, L"push_melee",
                         "Push both hands forward: Raz's two-hand push.");
                 gesture("Ground pound: double jump, hands down", c.pound_melee, L"pound_melee",
@@ -1286,24 +1275,10 @@ namespace psyvr
                 gesture("Psi Blast: aim by looking", c.blast_with_head, L"blast_with_head",
                         "A psi blast with no target goes where you look (not in the classic view "
                         "with horizon lock off).");
-                if (g_adv)
-                    gesture("Targets: pick by looking", c.target_with_head, L"target_with_head",
-                            "In first person, lock-on and the blue glow of who you can talk to go to "
-                            "what you look at, not where Raz's body faces. Nearer things still count "
-                            "for more.");
                 gesture("Telekinesis: aim by hand", c.tk_hand_aim, L"tk_hand_aim",
                         "While holding something with telekinesis, point your hand where to "
                         "throw: further out = further.");
                 ImGui::EndTable();
-            }
-            if (g_adv && c.target_with_head)
-            {
-                slider("Target cone", c.target_cone, 0.0f, 45.0f, "%.0f deg", L"body", L"target_cone",
-                       "How far from the middle of your view a target can be picked; nearer the middle "
-                       "counts for more. 0 = no cone.");
-                toggle("Show target markers", c.debug_show_targets, L"debug", L"show_targets",
-                       "Debug: a ring the size of the cone, and a dot on each target: green picked, "
-                       "yellow in the cone, red left out, white the game's own choice.");
             }
 
             ImGui::SeparatorText("Sensitivity and reach");
@@ -1331,48 +1306,18 @@ namespace psyvr
                           L"tk_aim_near", L"tk_aim_far",
                           "How far your hand reaches for the shortest and longest throw. Near suits "
                           "shorter arms.");
-            static const char* const kHands[] = { "Left", "Right" };
-            choice("Telekinesis hand", c.tk_aim_hand, kHands, 2, L"body", L"tk_aim_hand",
-                   "Which hand aims the throw.");
-
-            ImGui::SeparatorText("Your hands");
-            static const char* const kShowHands[] = { "None", "Raz's gloves", "Hand model" };
-            choice("Hands in other views", c.show_hands, kShowHands, 3, L"body", L"show_hands",
-                   "What shows at your controllers in classic and god mode: Raz's gloves, or "
-                   "translucent hands of your real size whose fingers follow the controller.");
-            if (c.show_hands == 1)
-                slider("Glove size", c.show_hands_scale, 0.2f, 1.0f, "%.2f x", L"body",
-                       L"show_hands_scale", "Their size in classic and god mode.");
-            if (c.show_hands == 2)
-                slider("Model opacity", c.ghost_hands_opacity, 0.05f, 1.0f, "%.2f", L"body",
-                       L"ghost_hands_opacity", "How solid the hand model is.");
 
             if (!g_adv)
                 return;
             ImGui::SeparatorText("Advanced");
-            toggle("Melee: left hand swat too", c.swat_left, L"body", L"swat_left",
-                   "Swat your left hand inward for his left chop.");
-            toggle("Each gesture its own move", c.melee_force_step, L"body", L"melee_force_step",
-                   "Each gesture plays its matching attack. Off: the game's combo order.");
-            slider("Strike time", c.melee_strike_ms, 0.0f, 300.0f, "%.0f ms", L"body",
-                   L"melee_strike_ms",
-                   "Speeds up the wind-up so the hit lands this soon. 0 = the game's timing.");
-            slider("Swat cone", c.swat_cone, 5.0f, 90.0f, "%.0f deg", L"body", L"swat_cone",
-                   "How far off straight inward a swat may move.");
-            slider("Swat palm", c.swat_palm_cone, 10.0f, 180.0f, "%.0f deg", L"body",
-                   L"swat_palm_cone",
-                   "How far off inward your palm may face (180 = any). Stops pushes counting.");
-            slider("Swat cooldown", c.swat_cooldown, 0.0f, 3.0f, "%.2f s", L"body",
-                   L"swat_cooldown", "Pause before the next swat can count.");
-            slider("Swat press", c.swat_press, 0.02f, 1.0f, "%.2f s", L"body", L"swat_press",
-                   "How long the attack button is held.");
+            static const char* const kHands[] = { "Left", "Right" };
+            choice("Telekinesis hand", c.tk_aim_hand, kHands, 2, L"body", L"tk_aim_hand",
+                   "Which hand aims the throw.");
             slider("Tap distance", c.tap_distance, 0.08f, 0.30f, "%.2f m", L"body",
                    L"tap_distance",
                    "How near your head a tap must come. Larger is easier, with more false taps.");
             slider("Clairvoyance hold time", c.tap_hold_seconds, 0.5f, 5.0f, "%.1f s", L"body",
                    L"tap_hold_seconds", "How long your hand stays at the headset.");
-            slider("Telekinesis smoothing", c.tk_aim_smooth, 0.0f, 0.5f, "%.2f s", L"body",
-                   L"tk_aim_smooth", "How softly the throw aim follows your hand. 0 = at once.");
         }
 
         void god_tab(const Config& c)
@@ -1387,104 +1332,28 @@ namespace psyvr
                    L"distance", "How far back you sit.", 0.0f, true);
             slider("Seat height", c.god_height, -1.0f, 5.0f, "%.2f m", L"god",
                    L"height", "How high you sit.");
-            toggle("Pick Raz up (experimental)", c.god_pickup, L"god", L"pickup",
+            toggle("Pick Raz up", c.god_pickup, L"god", L"pickup",
                    "Grip with your hand touching him to lift him; he turns with your hand. Let go to drop him, or let go mid-swing to throw him.");
-            // Throw strength: [god] throw_scale (Advanced has the slider).
-            // Limb looseness ([god] ragdoll) is in the ini only (user
-            // 2026-12-08: settled at 0.41, the default).
+            // The rest of the pick-up's tuning (the grab zone by world scale,
+            // the palm's angle and height, [god] ragdoll) is in the ini only.
             static const FloatPreset kThrow[] = { { "Toss", 0.5f, 0 }, { "Throw", 1.0f, 0 },
                                                   { "Launch", 2.0f, 0 } };
             if (c.god_pickup)
                 preset_choice("Throw strength", c.god_throw_scale, 0, kThrow, 3, L"god", L"throw_scale", nullptr,
                               "How far a throw sends him. Throw: as fast as your hand moved.");
-            if (c.god_pickup)
-                toggle("Hand platform", c.god_palm, L"god", L"palm",
-                       "He can stand on your upturned open hand: let him go over it, or bring it up under "
-                       "his feet. Turn it over to drop him.");
-            if (c.god_pickup && c.god_palm)
-                slider("Palm tip angle", c.god_palm_tip_deg, 10.0f, 80.0f, "%.0f deg", L"god", L"palm_tip_deg",
-                       "How far your palm can tilt from level before he falls off it.");
-            if (c.god_pickup)
-                slider("Tumble", c.god_throw_spin, 0.0f, 3.0f, "%.2f", L"god", L"throw_spin",
-                       "How much a throw spins him in the air. 0 = none.");
-            {
-                float cm = 0.0f, scale = 0.0f, zone = 0.0f;
-                if (c.god_pickup && game_god_scale(&cm, &scale, &zone))
-                {
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-                    ImGui::Text("Now: Raz looks %.0f cm tall (world %.2fx smaller), grab zone %.2f m", cm, scale, zone);
-                    ImGui::PopStyleColor();
-                }
-            }
             if (!g_adv)
                 return;
             ImGui::SeparatorText("Advanced");
-            toggle("Show grab zone", c.god_pickup_show_zone, L"god", L"pickup_show_zone",
-                   "Rings round him (white, green with a hand in it, yellow while held) and dots on the points of your hands that touch him (green the one in use, yellow a palm).");
             if (c.god_pickup)
-                slider("Throw strength", c.god_throw_scale, 0.0f, 3.0f, "%.2f", L"god", L"throw_scale",
-                       "A throw's speed times this. 1 = as fast as your hand.");
-            slider("Grab zone", c.god_pickup_zone, 0.1f, 2.0f, "%.2f m", L"god", L"pickup_zone",
-                   "How far round his body a hand can grab him, at his size. With gates set (below) the zone follows them as he is resized. Inside it that controller is the pick-up's, not the game's.");
-            // Debug (user 2026-12-09): gates for the grab zone by world
-            // scale. Each button keeps the Grab zone above with the scale he
-            // is shown at now; the zone then follows the set gates.
             {
-                float cm = 0.0f, scale = 0.0f, zone = 0.0f;
-                const bool have = game_god_scale(&cm, &scale, &zone);
-                static const char* const kName[3] = { "small", "medium", "large" };
-                static const wchar_t* const kKey[3] = { L"small", L"medium", L"large" };
-                const float w = row_button_width(3);
-                for (int i = 0; i < 3; ++i)
-                {
-                    if (i)
-                        ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
-                    char label[48];
-                    sprintf_s(label, "Set %s##gate%d", kName[i], i);
-                    if (ImGui::Button(label, ImVec2(w, 0.0f)) && have)
-                    {
-                        wchar_t key[48];
-                        swprintf_s(key, L"zone_%s_scale", kKey[i]);
-                        save_float(L"god", key, scale);
-                        swprintf_s(key, L"zone_%s_m", kKey[i]);
-                        save_float(L"god", key, c.god_pickup_zone);
-                        log("overlay: grab zone gate %s = %.2f m at world scale %.2f (Raz %.0f cm)", kName[i],
-                            c.god_pickup_zone, scale, cm);
-                    }
-                    help("Debug: keeps Grab zone with the size Raz is shown at now. The zone then follows "
-                         "the gates set as he is resized.");
-                }
-                ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
-                ImGui::AlignTextToFramePadding();
-                ImGui::Text("Grab zone gates");
-                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-                for (int i = 0; i < 3; ++i)
-                    if (c.god_zone_gate_scale[i] > 0.0f)
-                        ImGui::Text("  %s: %.2f m at %.2fx (Raz %.0f cm)", kName[i], c.god_zone_gate_m[i],
-                                    c.god_zone_gate_scale[i], 125.0f / c.god_zone_gate_scale[i]);
-                    else
-                        ImGui::Text("  %s: not set", kName[i]);
-                ImGui::PopStyleColor();
-                if (ImGui::Button("Clear gates"))
-                {
-                    for (int i = 0; i < 3; ++i)
-                    {
-                        wchar_t key[48];
-                        swprintf_s(key, L"zone_%s_scale", kKey[i]);
-                        save_float(L"god", key, 0.0f);
-                        swprintf_s(key, L"zone_%s_m", kKey[i]);
-                        save_float(L"god", key, 0.0f);
-                    }
-                    log("overlay: grab zone gates cleared");
-                }
+                toggle("Hand platform", c.god_palm, L"god", L"palm",
+                       "He can stand on your upturned open hand: let him go over it, or bring it up under "
+                       "his feet. Turn it over to drop him.");
+                slider("Tumble", c.god_throw_spin, 0.0f, 3.0f, "%.2f", L"god", L"throw_spin",
+                       "How much a throw spins him in the air. 0 = none.");
             }
-            if (c.god_palm)
-                slider("Palm height", c.god_palm_lift_cm, 0.0f, 6.0f, "%.1f cm", L"god", L"palm_lift_cm",
-                       "How far above the middle of your palm his feet stand (real cm). Raise it if he sinks into your hand.");
             slider("Leash", c.god_leash, 0.0f, 3.0f, "%.2f m", L"god", L"leash",
                    "How far Raz walks before your seat follows. 0 = always on him.");
-            slider("Leash height", c.god_leash_height, 0.0f, 2.0f, "%.2f m", L"god",
-                   L"leash_height", "The same, up and down.");
             slider("Turn speed", c.god_turn_speed, 0.0f, 360.0f, "%.0f deg/s", L"god",
                    L"turn_speed", "How fast the right stick turns the view.");
         }
@@ -1504,10 +1373,6 @@ namespace psyvr
             slider("Panel up", c.overlay_vr_pitch_degrees, -60.0f, 60.0f,
                    "%.0f deg", L"overlay", L"vr_pitch_degrees",
                    "Degrees above straight ahead (negative = below).");
-            slider("Hold to open", c.overlay_vr_open_hold, 0.0f, 3.0f, "%.1f s", L"overlay",
-                   L"vr_open_hold",
-                   "Hold the left menu button (or both stick clicks, see Controls) this long to "
-                   "open this window. 0 = only the Insert key.");
         }
 
         void hud_tab(const Config& c)
@@ -1529,8 +1394,9 @@ namespace psyvr
                 toggle("Only when you look at it", c.hud_power_slots_glance, L"hud",
                        L"power_slots_glance",
                        "Shows only while the back of that hand faces you.");
-                slider("Power slots size", c.hud_power_slots_width, 0.04f, 0.3f, "%.2f m",
-                       L"hud", L"power_slots_width", "Their width on your hand.");
+                if (g_adv)
+                    slider("Power slots size", c.hud_power_slots_width, 0.04f, 0.3f, "%.2f m",
+                           L"hud", L"power_slots_width", "Their width on your hand.");
             }
 
             ImGui::SeparatorText("Menus and loading screens");
@@ -1538,30 +1404,23 @@ namespace psyvr
                    L"menu_distance", "How far away menus and loading screens are.", 0.0f, true);
             slider("Menu width", c.hud_menu_width_degrees, 2.0f, 179.0f, "%.0f deg", L"hud",
                    L"menu_width_degrees", "How wide the menu screen looks.");
-
-            if (header("This settings window"))
-                panel_section(c);
+            if (g_adv)
+                toggle("World behind popups and menus", c.live_popups, L"vr", L"live_popups",
+                       "Item and tutorial popups and the pause notebook show over the paused "
+                       "world instead of a black screen, so you can still look round.");
 
             if (!g_adv)
                 return;
             ImGui::SeparatorText("Advanced");
-            toggle("HUD on a screen", c.hud_enabled, L"hud", L"enabled",
-                   "Off: the HUD and menus are drawn into each eye as the game lays them out.");
             slider("HUD shape", c.hud_aspect, 0.0f, 4.0f, "%.2f", L"hud", L"aspect",
                    "Crops the HUD screen to this width : height. 0 = the whole screen.", 1.0f);
             slider("Menu shape", c.hud_menu_aspect, 0.0f, 4.0f, "%.2f", L"hud", L"menu_aspect",
                    "Crops the menu screen to this width : height. 0 = the whole screen.", 1.0f);
-            toggle("Menus stay in the room", c.hud_world_locked, L"hud", L"world_locked",
-                   "On: menus stay where they appeared. Off: they move with your head.");
             toggle("3D lock-on reticle", c.hud_lock_reticle, L"hud", L"lock_reticle",
                    "Locked on, the reticle sits on the target in 3D.");
             if (c.hud_lock_reticle)
-            {
                 slider("Reticle size", c.hud_lock_reticle_scale, 0.1f, 10.0f, "%.1fx",
                        L"hud", L"lock_reticle_scale", "The 3D reticle's size.");
-                slider("Reticle height", c.hud_lock_reticle_height, -2.0f, 5.0f, "%.2f m",
-                       L"hud", L"lock_reticle_height", "How high above the target's feet it sits.");
-            }
             static const char* const kTintNames[] = { "On the HUD", "Whole view", "Off" };
             choice("Fades to black", c.hud_screen_fades, kTintNames, 3, L"hud", L"screen_fades",
                    "The game's fades between areas.");
@@ -1571,18 +1430,27 @@ namespace psyvr
 
         void controls_tab(const Config& c)
         {
-            toggle("Point at menus", c.pointer_enabled, L"pointer", L"enabled",
-                   "Point a controller at the game's menus or this window; the trigger clicks. "
-                   "Needed for the game's Options pages.");
             static const char* const kHands[] = { "Left", "Right" };
             choice("Pointing hand", c.pointer_hand, kHands, 2, L"pointer", L"hand",
-                   "Which controller points and clicks.");
+                   "Which controller points at the game's menus and this window; its trigger "
+                   "clicks.");
             slider("Vibration", c.controls.rumble, 0.0f, 3.0f, "%.1f x", L"controls", L"rumble",
                    "Controller vibration strength. 0 = off.");
             toggle("Both sticks: pause and settings", c.controls.sticks_menu, L"controls", L"sticks_menu",
                    "On: click both sticks to pause; hold them to open this window (as the menu "
                    "button). For SteamVR over Steam Link, which keeps the menu button. Off: both "
                    "sticks recentre the view (the menu button still pauses and opens this window).");
+            if (g_adv)
+            {
+                ImGui::SeparatorText("Advanced");
+                toggle("First person in view switch", c.controls.first_person_in_cycle, L"controls",
+                       L"first_person_in_cycle",
+                       "Holding the right stick click switches views: classic, god mode, and first "
+                       "person if this is on.");
+                slider("View switch hold", c.controls.god_toggle_hold, 0.0f, 3.0f, "%.1f s",
+                       L"controls", L"god_toggle_hold",
+                       "How long to hold the right stick click to switch views. 0 = no switching.");
+            }
             ImGui::SeparatorText("Button guide");
             controls_guide(c);
         }
@@ -1640,8 +1508,9 @@ namespace psyvr
             ImGui::EndDisabled();
         }
 
-        // [Quality][Performance] Graphics: five of the fine-tuning settings at
-        // once (config.h, GraphicsPreset), the one in use lit.
+        // [Quality][Performance] Graphics: the graphics settings at once
+        // (config.h, GraphicsPreset), the one in use lit. They have no
+        // controls of their own, so pressing the lit one writes it again.
         void graphics_preset_row(const Config& c)
         {
             static const char* const kNames[] = { "Quality", "Performance" };
@@ -1649,7 +1518,7 @@ namespace psyvr
                 "The default. Everything is shown: full shapes and sharp textures far away, and "
                 "props never fade out.",
                 "The game's own draw distances: far props pop in and far shapes are simpler. "
-                "Screen effects stay on (advanced settings can turn them off).",
+                "Screen effects stay on.",
             };
             const GraphicsPreset now = config_graphics_preset(c);
             ImGui::PushID("graphics_preset");
@@ -1659,7 +1528,7 @@ namespace psyvr
             {
                 if (i)
                     ImGui::SameLine(0.0f, spacing);
-                if (lit_button(kNames[i], now == i, w) && now != i)
+                if (lit_button(kNames[i], now == i, w))
                 {
                     config_select_graphics_preset(static_cast<GraphicsPreset>(i));
                     log("overlay: graphics preset %s", kNames[i]);
@@ -1674,9 +1543,6 @@ namespace psyvr
 
         void system_tab(const Config& c)
         {
-            toggle("Show advanced settings", c.overlay_show_advanced, L"overlay", L"show_advanced",
-                   "Shows fine tuning and experiments on every tab. Hidden settings keep their "
-                   "values.");
             ImGui::SeparatorText("Performance");
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
             ImGui::TextWrapped("Psychonauts leans heavily on the CPU, so Quality and Performance "
@@ -1730,9 +1596,6 @@ namespace psyvr
                 toggle("Sharp textures far away", c.full_detail, L"vr", L"full_detail",
                        "Far props keep their close-up textures and lighting, and far animals keep "
                        "moving, as in the game's cutscenes. Costs a little CPU.");
-                toggle("World behind popups and menus", c.live_popups, L"vr", L"live_popups",
-                       "Item and tutorial popups and the pause notebook show over the paused "
-                       "world instead of a black screen, so you can still look round.");
                 ImGui::SeparatorText("Compatibility");
                 toggle("Texture pack support", c.texture_pack_compat, L"graphics",
                        L"texture_pack_compat",
@@ -1742,6 +1605,8 @@ namespace psyvr
                        L"game_brightness",
                        "Applies the game's Brightness setting to the headset picture.");
             }
+            if (header("This settings window"))
+                panel_section(c);
             if (header("Level select"))
                 levels_section();
         }
@@ -1815,9 +1680,9 @@ namespace psyvr
             ImGui::SameLine();
             ImGui::AlignTextToFramePadding();
             ImGui::Text("%.0f fps", (double)ImGui::GetIO().Framerate);
-            ImGui::SameLine();
-            ImGui::TextDisabled(vr ? "Point and trigger, or stick + A. Right stick scrolls."
-                                   : "Insert closes. Ctrl+click a slider to type.");
+            ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 4.0f);
+            toggle("Show advanced settings", c.overlay_show_advanced, L"overlay", L"show_advanced",
+                   "Shows fine tuning on every tab. Hidden settings keep their values.");
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 9.0f));
             const bool tabs = ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_FittingPolicyResizeDown);
             ImGui::PopStyleVar();
@@ -1837,9 +1702,13 @@ namespace psyvr
                 ImGui::EndTabBar();
             }
             ImGui::Separator();
-            ImGui::TextWrapped("%s", g_help_text ? g_help_text
-                                                 : "Point at a setting to see what it does. "
-                                                   "Changes save to psyvr.ini.");
+            ImGui::TextWrapped("%s", g_help_text
+                                         ? g_help_text
+                                         : vr ? "Point and trigger, or stick + A; right stick scrolls. "
+                                                "Point at a setting to see what it does. Changes save to "
+                                                "psyvr.ini."
+                                              : "Insert closes; Ctrl+click a slider to type. Point at a "
+                                                "setting to see what it does. Changes save to psyvr.ini.");
             ImGui::End();
         }
     }

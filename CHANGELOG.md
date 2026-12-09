@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.4.0
+
+Changes since 0.3.1.
+
+### God mode
+- **Pick Raz up** (on by default; *God mode* tab, *Pick Raz up*). Grip while any part of your hand
+  touches him to lift him; he hangs limp and turns with your hand. Let go to drop him, or let go
+  in mid-swing to throw him (*Throw strength*: Toss, Throw or Launch; he tumbles in the air).
+  He can also stand on your upturned open hand (*Hand platform*, advanced). The grab zone follows
+  his size as you resize him, and a controller touching him goes to the pick-up, not the game.
+
+### Menus and popups
+- **The world stays visible behind item and tutorial popups and the pause notebook**, instead of a
+  black screen, so you can look round while one is open. Popups act as menus: the laser pointer
+  works and your hands are hidden. Water and effects keep drawing (frozen). In first person you stay
+  where you are, and Raz's body is hidden while a popup is up. *World behind popups and menus*
+  (HUD tab, advanced) turns it off.
+- The notebook's map page and the photo viewer's roll no longer spill over the whole view.
+- **The game's menu cursor no longer disappears** for the rest of a session after the window loses
+  focus (a dashboard, Steam, another window).
+
+### Levels
+- **Lair of the Lungfish.** The boss fight's lungfish view is the game's own camera in first
+  person and god mode (it got stuck before), and its view mask no longer sits in front of your
+  eyes. The underwater warp outside the air bubble was a flat layer across both eyes; each eye now
+  has its own, fainter. *Reduce underwater effects* (View tab, advanced) makes it fainter still
+  outside the bubble and lighter inside.
+- **The Milkman Conspiracy.** The horizon holds the "up" Raz had at the last door or view reset,
+  so the road's twists show as the road tilting instead of the view rocking. *Gravity update angle*
+  (View tab, advanced) sets how far his gravity may turn before the view levels itself again; the
+  right stick click refreshes it by hand.
+
+### First person
+- **Raz's head and still arms.** Players reported seeing the inside of Raz's mouth and arms that
+  did not follow the controllers in places such as the camp. Found from a player's logs: the game
+  sometimes does not rebuild his skeleton between updates, so the mod's changes piled up. They are
+  now put back when it does not. If you still see either, send `psyvr.log`.
+
+### Graphics
+- **Performance** no longer skips the full-screen effects (glow, the telekinesis hand) or uses fast
+  fades; it only goes back to the game's own draw distances, which is what helps an older CPU.
+
+### Settings menu
+- **Show advanced settings** is a tick box at the top, not on the System tab.
+- Fewer settings: debug controls and tuning nobody changes are no longer in the menu. Their
+  `psyvr.ini` keys still work (`release/psyvr.sample.ini` lists all of them). *Point at menus* is
+  gone (always on); *Body turn deadzone* is advanced.
+- Moved: *Hands (classic, god)* is on the View tab; the view switch settings are on Controls
+  (advanced); *Targets: pick by looking* and its cone are on First person (advanced); *This
+  settings window* is on System. *Melee: left hand swat* joined the other attack toggles.
+- Graphics: the Quality and Performance buttons, with the individual settings under Advanced.
+
+### Installer
+- **Patch broken HD textures** (on by default; temporary until the pack is updated). Two Asylum
+  sky textures in Shibanauts HD Mod Final 1.1 have no alpha channel and turn the sky bright
+  purple, in the flat game too. The installer rewrites them with a solid alpha, exactly
+  reversible (untick the box to put them back). `-PatchTextures 1|0` in text mode.
+- The game search no longer stops when Steam lists a library on a drive that has been removed.
+
 ## 0.3.1
 
 Changes since 0.3.0.

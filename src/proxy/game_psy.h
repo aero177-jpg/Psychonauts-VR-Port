@@ -129,10 +129,6 @@ namespace psyvr
         unsigned char kind[kMaxPoints] = {};
     };
     bool game_pickup_zone(PickupZoneRoom* out);
-    // God mode now: how tall Raz looks (cm), the world's scale (times
-    // smaller than life) and the grab zone's radius (metres at his size).
-    // False outside god mode.
-    bool game_god_scale(float* raz_cm, float* scale, float* zone_m);
     // [vr] sky_lock: for a sky draw (drawn round the camera), a rotation of
     // game view space (D3D view, row vectors) applied before the eyes' own
     // view, so the sky is shown at its held heading (game_psy.cpp sky_frame).

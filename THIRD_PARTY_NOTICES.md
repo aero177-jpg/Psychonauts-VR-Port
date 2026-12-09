@@ -77,8 +77,10 @@ that includes it. Its own third-party notices are in its `thirdpartylegalnotices
 
 Parts of this mod come from the Legend and Underworld VR mods by the same author
 (Apache-2.0): the OpenXR runtime layer (`src/vr/xr_runtime.*`), the inline
-hook (`src/proxy/hook.*`), the logger, the backend loader and the shape of
-the D3D9 wrappers.
+hook (`src/proxy/hook.*`), the logger, the backend loader, the shape of
+the D3D9 wrappers, and the maths of god mode's pick-up and throw
+(`src/vr/god_pluck.*`, `src/vr/god_throw.*`, ported from Legend's and
+Underworld's pick-up of Lara).
 
 ## Reference only
 

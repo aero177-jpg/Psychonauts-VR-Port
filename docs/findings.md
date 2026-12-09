@@ -2,6 +2,10 @@
 
 Newest first. See docs/shaders.md for the shader register layout.
 
+## 2026-12-09 — settings menu audit
+
+The settings menu was cut down, and "Show advanced settings" moved to the top bar. Developer controls (the grab zone gates, show grab zone / target markers, skip full-screen effects) and rarely changed tuning left the menu, but their psyvr.ini keys still work. The per-setting graphics controls are gone, leaving the Quality / Performance buttons, which now rewrite their keys even when already lit. The god mode "Grab zone" slider was removed because the default zone gates override `pickup_zone`. `[god] pickup` now defaults to 1.
+
 ## 2026-12-09 — the menu cursor vanishing for the rest of a session
 
 **(Static analysis in Ghidra; fix written, headset test pending.)** Symptom (headset): after some point in a session the game's menu cursor was no longer drawn in the pause menus, though the controller pointer still moved and picked rows; it came back only after a restart. The log showed the pointer hitting the menu screen and the screen taken for a menu at every pause, so the mod side was fine.
@@ -92,6 +96,8 @@ Input: the claimed controller expires 150 ms after the last renewal, so a pause 
 **Installer game search (same day).** The search stopped entirely when Steam's `libraryfolders.vdf` still lists a library on a removed drive: `Join-Path` throws DriveNotFoundException in Windows PowerShell 5.1 for a missing drive letter, and with `$ErrorActionPreference = 'Stop'` that aborted `Find-SteamGames`, so the window stayed on "Looking for Psychonauts..." / "not found". Each library is now tried on its own.
 
 ## 2026-12-05 — The world behind popups (`[vr] live_popups`, experimental)
+
+*Update 2026-12-09: on by default since 2026-12-08 and in the overlay (HUD tab, advanced) as "World behind popups and menus"; the "default 0" and "(experimental)" below are as first written.*
 
 **Symptom.** Item and tutorial popups showed the parchment on black. The game does not draw the world under them: the frame is a full-screen copy of the last 2560 x 1400 frame (FUN_005163B0 "Blit Texture"), a tint and the 2D. The copy is one flat picture across both eyes (and dark with skip_fullscreen_passes). The item wheel's backdrop got the same treatment on 2026-11-15 (it is drawn black); popups are a different mechanism, so they needed their own fix.
 

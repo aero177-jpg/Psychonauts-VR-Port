@@ -4,7 +4,7 @@ A VR mod for Psychonauts (2005), Steam and non-Steam copies: stereo rendering wi
 first person in Raz's body, hand gestures for his moves and powers, your VR controllers as the game's
 pad, and the HUD and menus on a floating screen.
 
-**Version:** 0.3.1 ([what's new](CHANGELOG.md)). Tested with the Steam copy and the itch.io copy. If
+**Version:** 0.4.0 ([what's new](CHANGELOG.md)). Tested with the Steam copy and the itch.io copy. If
 something looks wrong, check that the settings overlay's System tab is on *Quality* (the default),
 or it may simply be this old game's own original optimisations.
 
@@ -13,6 +13,8 @@ or it may simply be this old game's own original optimisations.
 **Three views**, switched by holding the right stick click:
 - **Classic:** the game's chase camera, life size, with a level horizon.
 - **God mode:** a tabletop view, Raz a few centimetres tall, seen from a seat above and behind him.
+  You can pick him up with your hand (grip while touching him), stand him on your palm, and drop or
+  throw him.
 - **First person, in Raz's body:** *Hands only* (his gloves at your controllers; the default) or
   *Full body* (you see him below you, his arms reaching for your controllers). He turns to face where
   you look, strafes instead of turning round when you walk, and locks on to (or talks to) what you
@@ -21,20 +23,22 @@ or it may simply be this old game's own original optimisations.
 **In your hands**
 - Gestures for Raz's attacks and powers ([below](#gestures)); each can be switched off.
 - Raz's gloves at your controllers in classic and god mode too, or an optional translucent hand
-  model whose fingers follow your controller (Settings, Gestures: Hands in other views).
+  model whose fingers follow your controller (Settings, View: Hands).
 - Telekinesis throws aimed with your hand; psi blasts aimed with your head.
 - Your power slots on the back of your right hand: look at it like a watch (or keep them on the HUD).
 
 **Screens and menus**
 - HUD, menus and loading screens on a floating screen; a 3D lock-on reticle.
 - A controller pointer for the game's menus (its Options pages are made for a mouse).
+- The world stays visible behind item and tutorial popups and the pause notebook, so you can look
+  round while one is open.
 - Cutscenes play on a cinema screen, still in 3D (or put the whole game on it, or turn it off).
   Videos and loading screens always play on it.
 - The game's own Brightness setting works in the headset.
 
 **Settings overlay** (Insert, or hold the left menu button, or hold both stick clicks)
 - Tabs: View, First person, Gestures, God mode, HUD, Controls (with a Quest 3 button guide) and
-  System. Fine tuning is hidden until you turn on *Show advanced settings*.
+  System. Fine tuning is hidden until you tick *Show advanced settings* at the top.
 - **Level select** (System tab): jump to a world from your loaded save, keeping its progress,
   and add all powers or the global items. **Back up your saves first** (copy the `profiles`
   folder in the game folder). The game stops autosaving until you restart, so your saves change
@@ -130,6 +134,8 @@ puts them back exactly as the pack has them.
 | `[vr] lod_distance` | `0` | How far props and characters keep their full shape, times the game's own; `0` = always. |
 | `[vr] prop_distance` | `0` | How far plants, lanterns and other small props stay before fading out, times the game's own; `0` = always. |
 | `[vr] horizon_lock` | `auto` | Keeps the horizon level; `off`, `auto` or `on`. |
+| `[vr] live_popups` | `1` | `1` = the world stays drawn behind popups and the pause notebook; `0` = the game's black backdrop. |
+| `[god] pickup` | `1` | God mode: pick Raz up with your hand, drop or throw him; `0` = off. |
 | `[camera] chase_radius_scale` | `0.756` | Camera distance behind Raz. |
 | `[body] arms` | `1` | First person: `1` Hands only, `2` Full body (`0`: Full body with the game's own arm animation). |
 | `[body] raz_height` | `1` | First person: your eyes in Raz's own head, the world scaled to match; `0` = set your own eye height. |
@@ -150,12 +156,11 @@ whatever the graphics settings. The System tab has *Resolution scale*, *MSAA* an
   however far away, sharp textures and lighting in the distance, no detail culling, and props that
   never fade out.
 - **Performance** uses the game's own draw distances and culls tiny far things, which makes far
-  props pop in. Screen effects (glow, the telekinesis hand) stay on; *Skip
-  full-screen effects* under advanced settings turns them off. It only helps an older CPU that is holding the frame rate well below the headset's;
-  otherwise don't use it.
+  props pop in. Screen effects (glow, the telekinesis hand) stay on. It only helps an older CPU that
+  is holding the frame rate well below the headset's; otherwise don't use it.
 
-Each of those settings is also there on its own with advanced settings on. Resolution scale and MSAA
-mostly save graphics-card time.
+Each of the settings behind those two can also be set on its own in `psyvr.ini`. Resolution scale
+and MSAA mostly save graphics-card time.
 
 ## Caveats
 

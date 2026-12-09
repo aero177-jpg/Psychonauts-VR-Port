@@ -8794,17 +8794,6 @@ namespace psyvr
         }
     }
 
-    bool game_god_scale(float* raz_cm, float* scale, float* zone_m)
-    {
-        const PickZone z = g_pick_zone;
-        if (!z.valid || !g_out.seat)
-            return false;
-        *raz_cm = z.raz_cm;
-        *scale = z.scale;
-        *zone_m = z.zone_m;
-        return true;
-    }
-
     bool game_pickup_zone(PickupZoneRoom* out)
     {
         const PickZone z = g_pick_zone;

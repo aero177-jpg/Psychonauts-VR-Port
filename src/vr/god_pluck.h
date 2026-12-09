@@ -1,4 +1,9 @@
 #pragma once
+// Provenance: ported from the Tomb Raider: Legend / Underworld VR mods, where
+// the body is Lara's. In this mod it is Raz; the comments below still say
+// "Lara", "she" and "her", and name those mods' settings ([camera] god_*) and
+// test dates. Psychonauts' values are set in game_psy.cpp (pickup_frame).
+//
 // Picking Lara up with a pinch and holding her by the feet (ported from the
 // Legend mod's board pick-up, camera_board_pluck_update, held-Lara part). Pure
 // maths -- no config(), no game memory, no Windows calls, no clocks -- so

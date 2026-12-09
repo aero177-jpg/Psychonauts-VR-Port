@@ -258,16 +258,17 @@ namespace psyvr
         float god_turn_speed = 90.0f;       // degrees/second at full right stick, turning the view round Raz
         bool god_steer_camera = true;       // the game's chase camera is moved onto the seat's line, so it culls from there
         bool god_aim_with_head = true;      // ...and aimed where the head looks (with the head's offset), so it culls for that
-        // Pick-up (experimental, 2026-12-08): grip near Raz's head to pick him
-        // up (he really moves, gravity off), let go to drop him, let go while
-        // moving the hand to throw him (the game flies and lands him).
-        bool god_pickup = false;
+        // Pick-up (2026-12-08; on by default): grip with a hand touching Raz
+        // to pick him up (he really moves, gravity off), let go to drop him,
+        // let go while moving the hand to throw him (the game flies and lands
+        // him).
+        bool god_pickup = true;
         float god_pickup_zone = 0.65f;      // metres at Raz's size: the grab column's radius round his body
         float god_throw_scale = 1.0f;       // the throw's speed times this
         float god_ragdoll = 0.41f;          // 0 = his own animation, 1 = limbs fully limp (held and thrown)
         float god_throw_spin = 2.0f;        // a throw's tumble, rad/s per real m/s of the throw across
         bool god_pickup_show_zone = false;  // draw the grab zone as a ring
-        // Grab zone gates (debug buttons in the God mode tab): each a world
+        // Grab zone gates (ini only): each a world
         // scale (times smaller than life; 0 = not set) and the zone there
         // (metres at Raz's size). Set ones are interpolated by scale (log),
         // held past the ends; none set: god_pickup_zone everywhere.

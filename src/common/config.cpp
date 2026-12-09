@@ -674,8 +674,8 @@ namespace psyvr
             // in both (Performance used to turn fast fades on and skip the
             // effects; fast fades is a debug aid now, 2026-12-08). The keys
             // are still written so a press undoes an older Performance
-            // choice; changing them is the separate advanced toggles, and
-            // the preset ignores them.
+            // choice; they are changed only in the ini, and which preset is
+            // lit ignores them.
             { L"graphics", L"fast_fades", { L"0", L"0" } },
             { L"debug", L"skip_fullscreen_passes", { L"0", L"0" } },
         };
