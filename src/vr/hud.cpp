@@ -16,7 +16,7 @@ namespace psyvr
     {
         // [debug] show_targets: small marker textures (premultiplied alpha),
         // made once: 0..3 dots (red, yellow, green, white), 4 the ring.
-        IDirect3DTexture9* g_marker_tex[5] = {};
+        IDirect3DTexture9* g_marker_tex[7] = {};
 
         IDirect3DDevice9* g_device = nullptr;
         IDirect3DTexture9* g_texture = nullptr;
@@ -407,7 +407,24 @@ namespace psyvr
         // their own distance, width and shape ([hud] menu_*); the gameplay
         // HUD uses distance / width_degrees.
         // A popup over the paused world ([vr] live_popups) is a menu too.
-        const bool menu = !stereo_last_frame_had_scene() || game_paused_popup();
+        const bool scene = stereo_last_frame_had_scene(), popup = game_paused_popup();
+        const bool menu = !scene || popup;
+        // Diagnostics (user 2026-12-08: a pause menu followed the head with
+        // no laser, i.e. it was taken for gameplay): each change of what
+        // the 2D screen is taken for, and why.
+        {
+            static int last = -1;
+            const int now = (menu ? 1 : 0) | (scene ? 2 : 0) | (popup ? 4 : 0);
+            static unsigned told = 0;
+            if (now != last && told < 400)
+            {
+                ++told;
+                log("hud: the 2D is taken for %s (3D scene %s, paused popup %s, world locked %s)",
+                    menu ? "a menu" : "gameplay", scene ? "yes" : "no", popup ? "yes" : "no",
+                    config().hud_world_locked ? "on" : "off");
+            }
+            last = now;
+        }
         g_last_menu = menu;
         const float distance = menu ? config().hud_menu_distance : config().hud_distance;
         const float width_degrees = menu ? config().hud_menu_width_degrees
@@ -653,7 +670,8 @@ namespace psyvr
         {
             if (g_marker_tex[kind])
                 return g_marker_tex[kind];
-            static const unsigned kColour[5] = { 0xFF3030, 0xFFE020, 0x30FF40, 0xFFFFFF, 0xFFFFFF };
+            // 4..6: rings (white, green, yellow).
+            static const unsigned kColour[7] = { 0xFF3030, 0xFFE020, 0x30FF40, 0xFFFFFF, 0xFFFFFF, 0x30FF40, 0xFFE020 };
             const unsigned n = 64;
             IDirect3DTexture9* tex = nullptr;
             if (FAILED(device->CreateTexture(n, n, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr)) || !tex)
@@ -739,6 +757,72 @@ namespace psyvr
             const float half = dist * (d.state[i] == 2 ? 0.012f : 0.008f);
             if (IDirect3DTexture9* t = marker_texture(device, kKind[d.state[i] & 3]))
                 hud_draw_panel_eyes(device, back_buffer, t, panel, head, half, half, u0, u1, false, false);
+        }
+    }
+
+    void hud_pickup_zone(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer)
+    {
+        if (!config().god_pickup_show_zone || !device || !back_buffer)
+            return;
+        PickupZoneRoom z;
+        Mat4 head;
+        if (!game_pickup_zone(&z) || !vr_head_in_room_metres(&head))
+            return;
+        // The column: level rings at its bottom, middle and top.
+        float x[3], y[3], n[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            x[k] = z.axis_x[k];
+            y[k] = z.axis_z[k];
+        }
+        if (!normalize3(x) || !normalize3(y))
+            return;
+        cross3(x, y, n);
+        const float u0[2] = { 0.0f, 0.0f }, u1[2] = { 1.0f, 1.0f };
+        const int kind = z.state == 2 ? 6 : z.state == 1 ? 5 : 4;
+        IDirect3DTexture9* t = marker_texture(device, kind);
+        if (!t)
+            return;
+        for (int r = 0; r < 3; ++r)
+        {
+            const float f = r * 0.5f;
+            Mat4 panel = Mat4::identity();
+            for (int k = 0; k < 3; ++k)
+            {
+                panel.m[0][k] = x[k];
+                panel.m[1][k] = y[k];
+                panel.m[2][k] = n[k];
+                panel.m[3][k] = z.bottom[k] + (z.top[k] - z.bottom[k]) * f;
+            }
+            hud_draw_panel_eyes(device, back_buffer, t, panel, head, z.radius, z.radius, u0, u1, false, false);
+        }
+        // The hands' contact points: dots facing the head, a constant size
+        // to the eye (white not in use, green in use, yellow a palm's centre).
+        static const int kDot[3] = { 3, 2, 1 };
+        for (unsigned i = 0; i < z.points; ++i)
+        {
+            const float* pos = z.point[i];
+            float to_head[3] = { head.m[3][0] - pos[0], head.m[3][1] - pos[1], head.m[3][2] - pos[2] };
+            const float dist = sqrtf(dot3(to_head, to_head));
+            if (!normalize3(to_head))
+                continue;
+            const float zz[3] = { -to_head[0], -to_head[1], -to_head[2] };
+            float dx[3], dy[3];
+            cross3(head.m[1], zz, dx);
+            if (!normalize3(dx))
+                continue;
+            cross3(zz, dx, dy);
+            Mat4 panel = Mat4::identity();
+            for (int k = 0; k < 3; ++k)
+            {
+                panel.m[0][k] = dx[k];
+                panel.m[1][k] = dy[k];
+                panel.m[2][k] = zz[k];
+                panel.m[3][k] = pos[k];
+            }
+            const float half = dist * (z.kind[i] == 1 ? 0.007f : 0.005f);
+            if (IDirect3DTexture9* dt = marker_texture(device, kDot[z.kind[i] % 3]))
+                hud_draw_panel_eyes(device, back_buffer, dt, panel, head, half, half, u0, u1, false, false);
         }
     }
 

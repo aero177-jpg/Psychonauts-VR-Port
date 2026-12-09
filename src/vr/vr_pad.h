@@ -76,4 +76,8 @@ namespace psyvr
     // The left trigger held fully for the game while `hold` (the raised-hand
     // float: the game's LockOn/Float action); set again each frame.
     void vr_pad_hold_left_trigger(bool hold);
+    // A controller's grip and trigger kept from the game while `claim` (god
+    // mode's pick-up: the hand in its zone or holding Raz). Renewed each
+    // frame; lapses 150 ms after the last renewal.
+    void vr_pad_claim_hand(int hand, bool claim);
 }

@@ -195,7 +195,7 @@ namespace psyvr
         {
             was_on = on;
             static unsigned told = 0;
-            if (told++ < 40)
+            if (told++ < 400)
                 log("pointer: %s", !on ? "off the menus" : s.panel_hit ? "on the settings panel" : "on the menu screen");
         }
 

@@ -1088,6 +1088,12 @@ namespace psyvr
                      "levels with their own gravity.");
             }
             if (g_adv)
+                slider("Gravity level hold", c.horizon_lock_gravity_hold, 0.0f, 180.0f, "%.0f deg", L"vr",
+                       L"horizon_lock_gravity_hold",
+                       "Milkman Conspiracy: the horizon keeps the up Raz had at the last door or view "
+                       "reset until his gravity turns this far from it. 0 = always follow his "
+                       "gravity, 180 = hold until the next door or reset.");
+            if (g_adv)
                 toggle("Horizon lock sky", c.sky_lock, L"vr", L"sky_lock",
                        "Where horizon lock is off (gravity levels), the sky turns only left and "
                        "right, not with the camera's roll and tilt.");
@@ -1381,9 +1387,100 @@ namespace psyvr
                    L"distance", "How far back you sit.", 0.0f, true);
             slider("Seat height", c.god_height, -1.0f, 5.0f, "%.2f m", L"god",
                    L"height", "How high you sit.");
+            toggle("Pick Raz up (experimental)", c.god_pickup, L"god", L"pickup",
+                   "Grip with your hand touching him to lift him; he turns with your hand. Let go to drop him, or let go mid-swing to throw him.");
+            // Throw strength: [god] throw_scale (Advanced has the slider).
+            // Limb looseness ([god] ragdoll) is in the ini only (user
+            // 2026-12-08: settled at 0.41, the default).
+            static const FloatPreset kThrow[] = { { "Toss", 0.5f, 0 }, { "Throw", 1.0f, 0 },
+                                                  { "Launch", 2.0f, 0 } };
+            if (c.god_pickup)
+                preset_choice("Throw strength", c.god_throw_scale, 0, kThrow, 3, L"god", L"throw_scale", nullptr,
+                              "How far a throw sends him. Throw: as fast as your hand moved.");
+            if (c.god_pickup)
+                toggle("Hand platform", c.god_palm, L"god", L"palm",
+                       "He can stand on your upturned open hand: let him go over it, or bring it up under "
+                       "his feet. Turn it over to drop him.");
+            if (c.god_pickup && c.god_palm)
+                slider("Palm tip angle", c.god_palm_tip_deg, 10.0f, 80.0f, "%.0f deg", L"god", L"palm_tip_deg",
+                       "How far your palm can tilt from level before he falls off it.");
+            if (c.god_pickup)
+                slider("Tumble", c.god_throw_spin, 0.0f, 3.0f, "%.2f", L"god", L"throw_spin",
+                       "How much a throw spins him in the air. 0 = none.");
+            {
+                float cm = 0.0f, scale = 0.0f, zone = 0.0f;
+                if (c.god_pickup && game_god_scale(&cm, &scale, &zone))
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                    ImGui::Text("Now: Raz looks %.0f cm tall (world %.2fx smaller), grab zone %.2f m", cm, scale, zone);
+                    ImGui::PopStyleColor();
+                }
+            }
             if (!g_adv)
                 return;
             ImGui::SeparatorText("Advanced");
+            toggle("Show grab zone", c.god_pickup_show_zone, L"god", L"pickup_show_zone",
+                   "Rings round him (white, green with a hand in it, yellow while held) and dots on the points of your hands that touch him (green the one in use, yellow a palm).");
+            if (c.god_pickup)
+                slider("Throw strength", c.god_throw_scale, 0.0f, 3.0f, "%.2f", L"god", L"throw_scale",
+                       "A throw's speed times this. 1 = as fast as your hand.");
+            slider("Grab zone", c.god_pickup_zone, 0.1f, 2.0f, "%.2f m", L"god", L"pickup_zone",
+                   "How far round his body a hand can grab him, at his size. With gates set (below) the zone follows them as he is resized. Inside it that controller is the pick-up's, not the game's.");
+            // Debug (user 2026-12-09): gates for the grab zone by world
+            // scale. Each button keeps the Grab zone above with the scale he
+            // is shown at now; the zone then follows the set gates.
+            {
+                float cm = 0.0f, scale = 0.0f, zone = 0.0f;
+                const bool have = game_god_scale(&cm, &scale, &zone);
+                static const char* const kName[3] = { "small", "medium", "large" };
+                static const wchar_t* const kKey[3] = { L"small", L"medium", L"large" };
+                const float w = row_button_width(3);
+                for (int i = 0; i < 3; ++i)
+                {
+                    if (i)
+                        ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+                    char label[48];
+                    sprintf_s(label, "Set %s##gate%d", kName[i], i);
+                    if (ImGui::Button(label, ImVec2(w, 0.0f)) && have)
+                    {
+                        wchar_t key[48];
+                        swprintf_s(key, L"zone_%s_scale", kKey[i]);
+                        save_float(L"god", key, scale);
+                        swprintf_s(key, L"zone_%s_m", kKey[i]);
+                        save_float(L"god", key, c.god_pickup_zone);
+                        log("overlay: grab zone gate %s = %.2f m at world scale %.2f (Raz %.0f cm)", kName[i],
+                            c.god_pickup_zone, scale, cm);
+                    }
+                    help("Debug: keeps Grab zone with the size Raz is shown at now. The zone then follows "
+                         "the gates set as he is resized.");
+                }
+                ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("Grab zone gates");
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                for (int i = 0; i < 3; ++i)
+                    if (c.god_zone_gate_scale[i] > 0.0f)
+                        ImGui::Text("  %s: %.2f m at %.2fx (Raz %.0f cm)", kName[i], c.god_zone_gate_m[i],
+                                    c.god_zone_gate_scale[i], 125.0f / c.god_zone_gate_scale[i]);
+                    else
+                        ImGui::Text("  %s: not set", kName[i]);
+                ImGui::PopStyleColor();
+                if (ImGui::Button("Clear gates"))
+                {
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        wchar_t key[48];
+                        swprintf_s(key, L"zone_%s_scale", kKey[i]);
+                        save_float(L"god", key, 0.0f);
+                        swprintf_s(key, L"zone_%s_m", kKey[i]);
+                        save_float(L"god", key, 0.0f);
+                    }
+                    log("overlay: grab zone gates cleared");
+                }
+            }
+            if (c.god_palm)
+                slider("Palm height", c.god_palm_lift_cm, 0.0f, 6.0f, "%.1f cm", L"god", L"palm_lift_cm",
+                       "How far above the middle of your palm his feet stand (real cm). Raise it if he sinks into your hand.");
             slider("Leash", c.god_leash, 0.0f, 3.0f, "%.2f m", L"god", L"leash",
                    "How far Raz walks before your seat follows. 0 = always on him.");
             slider("Leash height", c.god_leash_height, 0.0f, 2.0f, "%.2f m", L"god",

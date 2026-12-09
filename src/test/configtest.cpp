@@ -240,6 +240,16 @@ int main()
     write_ini("[graphics]\r\nreduce_underwater_effects=0\r\n");
     load_config();
     CHECK(!config().reduce_underwater);
+    // [vr] horizon_lock_gravity_hold: 50 degrees by default, clamped 0..180.
+    write_ini("[vr]\r\n");
+    load_config();
+    CHECK(config().horizon_lock_gravity_hold == 50.0f);
+    write_ini("[vr]\r\nhorizon_lock_gravity_hold=0\r\n");
+    load_config();
+    CHECK(config().horizon_lock_gravity_hold == 0.0f);
+    write_ini("[vr]\r\nhorizon_lock_gravity_hold=500\r\n");
+    load_config();
+    CHECK(config().horizon_lock_gravity_hold == 180.0f);
     // [graphics] texture_pack_compat: on by default, 0 turns it off.
     write_ini("[graphics]\r\n");
     load_config();

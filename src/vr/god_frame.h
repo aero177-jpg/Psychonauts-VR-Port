@@ -77,6 +77,9 @@ namespace psyvr
         // The seats' up follows Raz (horizon lock off, or levelled against
         // his gravity: [vr] horizon_lock_gravity_levels); else world up.
         bool gravity;
+        // A view reset was asked for (any view, the first-person look too):
+        // the held up ([vr] horizon_lock_gravity_hold) is Raz's again.
+        bool regrav;
     };
 
     struct GodWrite

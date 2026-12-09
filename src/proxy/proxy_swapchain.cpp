@@ -107,6 +107,8 @@ namespace psyvr
                 hud_power_composite(real, back);
                 // [debug] show_targets: the head's target picks.
                 hud_target_debug(real, back);
+                // [god] pickup_show_zone: the pick-up's grab zone.
+                hud_pickup_zone(real, back);
                 // The game's Brightness (a gamma ramp the eyes never get from
                 // DXVK), over the world, the theatre and the HUD alike.
                 brightness_apply(real, back);

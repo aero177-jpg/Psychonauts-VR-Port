@@ -213,6 +213,55 @@ namespace psyvr
         }
     }
 
+    int vr_hand_grip_points(int hand, float (*out)[3])
+    {
+        if (hand < 0 || hand > 1 || !out)
+            return 0;
+        static bool have[2] = {};
+        static float pts[2][kHandGripPoints][3];
+        if (!have[hand])
+        {
+            Mat4 j[kHandJointCount];
+            hand_pose_joints(hand, kPoseRelaxed, j);
+            const Mat4 to_grip = model_to_grip(hand);
+            HandPoints hp{};
+            hand_points(hand, j, to_grip, &hp);
+            static const int kJoint[8] = { kJointWrist, kJointThumbTip, kJointIndexTip, hand_joint(2, 4),
+                                           hand_joint(3, 4), hand_joint(4, 4), kJointIndexProximal,
+                                           hand_joint(4, 1) };
+            for (int i = 0; i < 8; ++i)
+            {
+                const float* p = j[kJoint[i]].m[3];
+                for (int k = 0; k < 3; ++k)
+                    pts[hand][i][k] = p[0] * to_grip.m[0][k] + p[1] * to_grip.m[1][k] + p[2] * to_grip.m[2][k] +
+                                      to_grip.m[3][k];
+            }
+            for (int k = 0; k < 3; ++k)
+                pts[hand][8][k] = hp.palm_centre[k];
+            have[hand] = true;
+        }
+        memcpy(out, pts[hand], sizeof(pts[hand]));
+        return kHandGripPoints;
+    }
+
+    void vr_hand_grip_palm(int hand, float centre[3], float normal[3])
+    {
+        if (hand < 0 || hand > 1)
+            return;
+        static bool have[2] = {};
+        static HandPoints hp[2];
+        if (!have[hand])
+        {
+            Mat4 j[kHandJointCount];
+            HandPose open{};
+            hand_pose_joints(hand, open, j);
+            hand_points(hand, j, model_to_grip(hand), &hp[hand]);
+            have[hand] = true;
+        }
+        memcpy(centre, hp[hand].palm_centre, 12);
+        memcpy(normal, hp[hand].palm_normal, 12);
+    }
+
     void vr_hands_release()
     {
         if (g_own_depth)

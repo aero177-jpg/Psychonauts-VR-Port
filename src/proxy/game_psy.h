@@ -109,6 +109,30 @@ namespace psyvr
         unsigned char state[kTargetDebugMax] = {};
     };
     bool game_target_debug(TargetDebugRoom* out);
+    // [god] pickup_show_zone: god mode pick-up's grab column in the room
+    // (metres, as vr_head_in_room_metres): its bottom and top centres, the
+    // room directions of the world's x and z (its rings lie in them), its
+    // radius, and 0 idle, 1 a hand in it, 2 held. False when not shown.
+    struct PickupZoneRoom
+    {
+        float bottom[3] = {};
+        float top[3] = {};
+        float axis_x[3] = {};
+        float axis_z[3] = {};
+        float radius = 0.0f;
+        int state = 0;
+        // The hands' contact points (room metres) and their kind: 0 a
+        // hand's point not in use, 1 the one in use, 2 a palm's centre.
+        static const unsigned kMaxPoints = 20;
+        unsigned points = 0;
+        float point[kMaxPoints][3] = {};
+        unsigned char kind[kMaxPoints] = {};
+    };
+    bool game_pickup_zone(PickupZoneRoom* out);
+    // God mode now: how tall Raz looks (cm), the world's scale (times
+    // smaller than life) and the grab zone's radius (metres at his size).
+    // False outside god mode.
+    bool game_god_scale(float* raz_cm, float* scale, float* zone_m);
     // [vr] sky_lock: for a sky draw (drawn round the camera), a rotation of
     // game view space (D3D view, row vectors) applied before the eyes' own
     // view, so the sky is shown at its held heading (game_psy.cpp sky_frame).
@@ -132,6 +156,10 @@ namespace psyvr
     std::string game_melee_command(const char* step);
     // Control pipe: Levitation without a button (levitate on|off|status).
     std::string game_levitate_command(const char* arg);
+    // Control pipe: god mode's pick-up (pickup): held or not, Raz's feet and
+    // the grab ball's centre (world), and that centre in the room (metres,
+    // OpenXR axes as the pipe's `hand`: +z back) for a scripted hand.
+    std::string game_pickup_status();
     // The pipe's lua <source>: runs the source in the game's Lua VM
     // (lua_dostring, at the frame boundary). For tests, e.g. giving Raz a
     // power in a level loaded without a save.

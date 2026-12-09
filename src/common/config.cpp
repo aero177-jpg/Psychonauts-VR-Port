@@ -248,6 +248,8 @@ namespace psyvr
                     _countof(c.horizon_lock_off_levels));
         read_string(L"vr", L"horizon_lock_gravity_levels", c.horizon_lock_gravity_levels,
                     _countof(c.horizon_lock_gravity_levels));
+        c.horizon_lock_gravity_hold = fminf(fmaxf(read_float(L"vr", L"horizon_lock_gravity_hold",
+                                                             c.horizon_lock_gravity_hold), 0.0f), 180.0f);
         c.sky_lock = read_bool(L"vr", L"sky_lock", c.sky_lock);
         c.clairvoyance_raz_scale = read_float(L"vr", L"clairvoyance_raz_scale", c.clairvoyance_raz_scale);
         // [theatre] mode. Before it, enabled = 1 was the theatre all the time
@@ -278,6 +280,27 @@ namespace psyvr
         c.god_turn_speed = read_float(L"god", L"turn_speed", c.god_turn_speed);
         c.god_steer_camera = read_bool(L"god", L"steer_camera", c.god_steer_camera);
         c.god_aim_with_head = read_bool(L"god", L"aim_with_head", c.god_aim_with_head);
+        c.god_pickup = read_bool(L"god", L"pickup", c.god_pickup);
+        c.god_pickup_zone = read_float(L"god", L"pickup_zone", c.god_pickup_zone);
+        c.god_throw_scale = read_float(L"god", L"throw_scale", c.god_throw_scale);
+        c.god_ragdoll = read_float(L"god", L"ragdoll", c.god_ragdoll);
+        c.god_throw_spin = read_float(L"god", L"throw_spin", c.god_throw_spin);
+        c.god_pickup_show_zone = read_bool(L"god", L"pickup_show_zone", c.god_pickup_show_zone);
+        {
+            static const wchar_t* const kGate[3] = { L"small", L"medium", L"large" };
+            for (int i = 0; i < 3; ++i)
+            {
+                wchar_t key[48];
+                swprintf_s(key, L"zone_%s_scale", kGate[i]);
+                c.god_zone_gate_scale[i] = read_float(L"god", key, c.god_zone_gate_scale[i]);
+                swprintf_s(key, L"zone_%s_m", kGate[i]);
+                c.god_zone_gate_m[i] = read_float(L"god", key, c.god_zone_gate_m[i]);
+            }
+        }
+        c.god_palm = read_bool(L"god", L"palm", c.god_palm);
+        c.god_palm_tip_deg = read_float(L"god", L"palm_tip_deg", c.god_palm_tip_deg);
+        c.god_head_wiggle = read_float(L"god", L"head_wiggle", c.god_head_wiggle);
+        c.god_palm_lift_cm = read_float(L"god", L"palm_lift_cm", c.god_palm_lift_cm);
         c.body_scale = read_float(L"body", L"world_scale", c.body_scale);
         c.body_eye_height = read_float(L"body", L"eye_height", c.body_eye_height);
         c.body_raz_height = read_bool(L"body", L"raz_height", c.body_raz_height);
@@ -695,6 +718,7 @@ namespace psyvr
         LIVE_INT(recenter_vk)
         LIVE_INT(horizon_lock)
         LIVE_INT(sky_lock)
+        LIVE_FLOAT(horizon_lock_gravity_hold)
         LIVE_FLOAT(clairvoyance_raz_scale)
         LIVE_INT(theatre_mode)
         LIVE_INT(theatre_style)
@@ -712,6 +736,22 @@ namespace psyvr
         LIVE_FLOAT(god_turn_speed)
         LIVE_INT(god_steer_camera)
         LIVE_INT(god_aim_with_head)
+        LIVE_INT(god_pickup)
+        LIVE_FLOAT(god_pickup_zone)
+        LIVE_FLOAT(god_throw_scale)
+        LIVE_FLOAT(god_ragdoll)
+        LIVE_FLOAT(god_throw_spin)
+        LIVE_INT(god_pickup_show_zone)
+        LIVE_FLOAT(god_zone_gate_scale[0])
+        LIVE_FLOAT(god_zone_gate_scale[1])
+        LIVE_FLOAT(god_zone_gate_scale[2])
+        LIVE_FLOAT(god_zone_gate_m[0])
+        LIVE_FLOAT(god_zone_gate_m[1])
+        LIVE_FLOAT(god_zone_gate_m[2])
+        LIVE_INT(god_palm)
+        LIVE_FLOAT(god_palm_tip_deg)
+        LIVE_FLOAT(god_head_wiggle)
+        LIVE_FLOAT(god_palm_lift_cm)
         LIVE_FLOAT(body_scale)
         LIVE_FLOAT(body_eye_height)
         LIVE_INT(body_raz_height)

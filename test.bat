@@ -18,7 +18,7 @@ if errorlevel 1 exit /b 1
 
 cl /nologo /EHsc /MT /O2 /W4 /std:c++17 /D_CRT_SECURE_NO_WARNINGS ^
    /Fo"%OUT%\\" /Fe"%OUT%\mathtest.exe" ^
-   "%ROOT%src\test\mathtest.cpp" "%ROOT%src\vr\vr_math.cpp" "%ROOT%src\vr\pad_script.cpp" "%ROOT%src\vr\dpad_gesture.cpp" "%ROOT%src\vr\god_seat.cpp" "%ROOT%src\vr\hand_model.cpp" "%ROOT%src\vr\finger_input.cpp" ^
+   "%ROOT%src\test\mathtest.cpp" "%ROOT%src\vr\vr_math.cpp" "%ROOT%src\vr\pad_script.cpp" "%ROOT%src\vr\dpad_gesture.cpp" "%ROOT%src\vr\god_seat.cpp" "%ROOT%src\vr\hand_model.cpp" "%ROOT%src\vr\finger_input.cpp" "%ROOT%src\vr\god_throw.cpp" "%ROOT%src\vr\god_pluck.cpp" ^
    /link /MACHINE:X86
 if errorlevel 1 (
     echo BUILD FAILED ^(mathtest^)

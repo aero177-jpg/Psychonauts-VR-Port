@@ -10,6 +10,8 @@
 #include "overlay.h"
 #include "../vr/hud.h"
 #include "../vr/god_frame.h"
+#include "../vr/god_pluck.h"
+#include "../vr/vr_hands.h"
 #include "../vr/psy_theatre.h"
 #include "../vr/stereo.h"
 #include "../vr/menu_pointer.h"
@@ -120,13 +122,16 @@ namespace psyvr
         void float_frame();     // the raised hand holding the float button, at the end
         void lev_install();     // levitation without a button: its button check hook, at the end
         void lev_frame();       // levitation without a button: when to get off, at the end
-        void tap_frame();       // a hand tapping the headset: Y, at the end
+        void pickup_lua_frame();    // god mode's pick-up: its Lua at the frame boundary, below
+        void blast_room_to_world(const float r[3], float out[3]);   // a room point in the world, at the end
+        void tap_frame();      // a hand tapping the headset: Y, at the end
         void clairvoyance_frame();  // the held tap's clairvoyance: its follow-up log, at the end
         int control_handler_id_seh();
         void fire_frame();      // the left arm held out: Firestarting, at the end
         void shield_frame();    // the hands swept apart: Shield, held while apart, at the end
         bool shield_gesture(unsigned n, float speed);   // the sweep seen (swat_frame): try to raise it
         bool gestures_allowed();    // gameplay in VR: not a menu, the theatre or the settings panel
+        bool hands_allowed();       // the same, without god mode's pick-up's pause of gestures
         bool raz_locked_on_seh();
         bool lev_gesture(unsigned n, float speed);  // the push down on the ground, at the end
         bool raz_action_state_seh(char* buf, size_t size);
@@ -1494,16 +1499,83 @@ namespace psyvr
             memcpy(g_lock_grav, o, sizeof(o));
         }
 
+        bool read_raz(float out[3]);
+
+        // Debug: while gravlog.flag exists beside the game, one CSV line a
+        // frame into psyvr_gravlog.csv: Raz's up and position, the lock's
+        // frame up, the game camera's up, whether a chase update placed the
+        // frame. For tuning the gravity-levelled lock (Milkman Conspiracy).
+        void gravity_trace(bool fresh, const float q[4], bool have_q)
+        {
+            static FILE* f = nullptr;
+            static unsigned frame = 0, checked = 0;
+            static bool on = false;
+            ++frame;
+            if (frame - checked >= 30 || checked == 0)
+            {
+                checked = frame;
+                wchar_t path[MAX_PATH];
+                swprintf_s(path, L"%sgravlog.flag", exe_dir());
+                on = GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+                if (!on && f)
+                {
+                    fclose(f);
+                    f = nullptr;
+                    log("gravlog: stopped");
+                }
+            }
+            if (!on)
+                return;
+            if (!f)
+            {
+                wchar_t path[MAX_PATH];
+                swprintf_s(path, L"%spsyvr_gravlog.csv", exe_dir());
+                f = _wfsopen(path, L"a", _SH_DENYWR);
+                if (!f)
+                    return;
+                fprintf(f, "ms,frame,level,fresh,lock,grav_mode,raz_up_x,raz_up_y,raz_up_z,frame_up_x,frame_up_y,"
+                           "frame_up_z,cam_up_x,cam_up_y,cam_up_z,raz_x,raz_y,raz_z\n");
+                log("gravlog: started");
+            }
+            float up[3] = { 0, 0, 0 }, raz[3] = { 0, 0, 0 }, cu[3] = { 0, 0, 0 };
+            read_raz_up(up);
+            read_raz(raz);
+            if (have_q)
+            {
+                float m[3][3];
+                quat_to_matrix(q, m);
+                cu[0] = m[0][1];
+                cu[1] = m[1][1];
+                cu[2] = m[2][1];
+            }
+            fprintf(f, "%llu,%u,%s,%d,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f,%.1f,%.1f\n",
+                    GetTickCount64(), frame, game_level_name(), fresh ? 1 : 0, horizon_lock_applies() ? 1 : 0,
+                    horizon_lock_gravity_mode() ? 1 : 0, up[0], up[1], up[2], g_lock_grav[0][1], g_lock_grav[1][1],
+                    g_lock_grav[2][1], cu[0], cu[1], cu[2], raz[0], raz[1], raz[2]);
+            if ((frame & 63) == 0)
+                fflush(f);
+        }
+
+        void update_horizon_lock_inner(bool fresh, float pos[3], float q[4], bool& have_q);
+
         void update_horizon_lock()
         {
             const bool fresh = g_lock_grav_fresh;
             g_lock_grav_fresh = false;
             float pos[3], q[4];
+            bool have_q = false;
+            update_horizon_lock_inner(fresh, pos, q, have_q);
+            gravity_trace(fresh, q, have_q);
+        }
+
+        void update_horizon_lock_inner(bool fresh, float pos[3], float q[4], bool& have_q)
+        {
             if (!horizon_lock_applies() || !game_camera_read(pos, q))
             {
                 vr_set_view_correction(Mat4::identity());
                 return;
             }
+            have_q = true;
             if (!fresh && horizon_lock_gravity_mode())
                 lock_grav_from_raz();
             const float len = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
@@ -1512,8 +1584,8 @@ namespace psyvr
                 vr_set_view_correction(Mat4::identity());
                 return;
             }
-            for (float& c : q)
-                c /= len;
+            for (int k = 0; k < 4; ++k)
+                q[k] /= len;
             float rw[3][3];
             quat_to_matrix(q, rw);
             // In the seats' frame (identity but under horizon_lock_gravity_levels):
@@ -2019,6 +2091,10 @@ namespace psyvr
         // until this time, taken by the next chase update in the normal
         // chase (not the first-person look, which the tap leaves first).
         ULONGLONG g_view_reset_until = 0;
+        // The same tap, for the held gravity ([vr] horizon_lock_gravity_hold,
+        // GodFrameIn::regrav): taken by the next god frame in any view,
+        // the first-person look too.
+        ULONGLONG g_regrav_until = 0;
 
         // The chase camera's orbit (docs/findings.md 2026-11-16, "View
         // reset"): Lua SetChaseCameraAzimuth -> FUN_004E3990 (thiscall:
@@ -2268,6 +2344,991 @@ namespace psyvr
             g_written_camera = g_saved_count ? camera : nullptr;
         }
 
+        // --- God mode pick-up ([god] pickup, experimental, 2026-12-08) -----
+        // Grip near Raz's head (a ball pickup_zone metres at his size round a
+        // point kPickHeadUnits above his feet) to pick him up; he really
+        // moves: each frame after the chase update his position (body +
+        // 0x40) is put under the hand as it was at the grab, his velocity
+        // (+ 0x68) zeroed and his gravity flag (+ 0x54 bit 8, Lua
+        // PHYSICS_APPLYGRAVITY) cleared. Let go to drop him (gravity back,
+        // the game drops him), or let go while the hand moves to throw him
+        // (god_pluck's release velocity, at the shown scale, handed to the
+        // game: ground states cleared, SetVelocity; the game flies and
+        // lands him). Simulator, 2026-12-08: a hold by the gravity flag
+        // keeps his height exactly, a velocity set while airborne arcs and
+        // lands normally, on the ground it needs PHYSICSSTATE_ONGROUND and
+        // ONWALKABLEGROUND cleared first, and drops of 20 m do him no harm.
+        // God_pluck's maths is z-up, the game y-up: a quarter turn about x
+        // between them (pick_to_z / pick_from_z).
+        //
+        // After the user's first headset test (2026-12-08):
+        //  * his arms and legs hang as a ragdoll (god_pluck's limb pendulums,
+        //    held and thrown; pick_limbs_apply_seh after his update); the body
+        //    itself stays upright (no swing yet);
+        //  * let go, he flies and falls at the shown scale: the game's
+        //    gravity (2700 units/s^2) is about a third of real gravity at the
+        //    table's scale, so the flight adds the rest and keeps a throw's
+        //    sideways speed (the game damps it), until he lands (+ 0x94 bit
+        //    0, PHYSICSSTATE_ONGROUND) or hits a wall;
+        //  * the seat's leash keeps to the grab point until he lands, then
+        //    eases to him (no jump after a long throw);
+        //  * a hand in the zone or holding him has its whole controller kept
+        //    from the game (vr_pad_claim_hand; the menu button still pauses).
+        PluckState g_pick;
+        bool g_pick_held = false;           // we hold him (the per-frame writes run)
+        // On a palm: his feet in the hand's frame (rows of its world turn,
+        // about the grip's origin), set as he gets on.
+        float g_palm_local[3] = {};
+        bool g_palm_glued = false;
+        // Let go (dropped or thrown) and not landed yet.
+        bool g_pick_air = false;
+        float g_pick_air_time = 0.0f;
+        bool g_pick_air_ready = false;      // the release's Lua has run (pickup_lua_frame)
+        bool g_pick_keep_h = false;         // a throw's sideways speed is kept (no wall hit yet)
+        float g_pick_h[2] = {};             // ... that speed (x, z), units / s
+        float g_pick_gravity = 0.0f;        // the flight's gravity, units / s^2 (the shown scale's)
+        float g_pick_anchor[3] = {};        // the seat's leash keeps to this while held and flying
+        // Landed: the leash eases from the anchor to him.
+        bool g_pick_following = false;
+        float g_pick_follow[3] = {};
+        // The Lua for the frame boundary (pickup_lua_frame): 1 picked up,
+        // 2 dropped, 3 thrown (the flags; then 4, its velocity g_pick_vel,
+        // game units / s, a frame later).
+        volatile LONG g_pick_lua = 0;
+        float g_pick_vel[3] = {};
+        const float kPickHeadUnits = 110.0f;    // his head's middle above his feet (head 95, top 143)
+        const float kPickRazUnits = 125.0f;     // his height
+        const float kGameGravity = 2700.0f;     // GetPhysicsConstant(PHYSICS_GRAVITY), units / s^2
+        const float kPickMaxAir = 10.0f;        // seconds: then he counts as landed whatever the state
+
+        // For Raz's next update (pick_limbs_apply_seh): each limb's turn
+        // (0/1 his left / right arm, 2/3 legs) and the knees', god_pluck's
+        // (z-up world), each hanging in the world (under his turned body).
+        // body: his whole drawn body turned by `rot` (y-up world) about the
+        // point he was grabbed by, `pivot_off` from his feet (y-up world):
+        // held, the holding hand's turn since the grab (a doll in the hand,
+        // as Legend and Underworld); thrown, that turn and then the tumble;
+        // eased back upright after a landing or a drop.
+        struct PickDraw
+        {
+            bool on = false;
+            Mat4 limb[4];
+            Mat4 knee[2];
+            bool body = false;
+            Mat4 rot;
+            float pivot_off[3] = {};
+            // His head's sway (god_pluck's z-up tilt terms), about neckJA_1.
+            bool head = false;
+            Mat4 head_rot;
+            Mat4 frame = Mat4::identity();  // the gravity frame (g_pick_g)
+        };
+        PickDraw g_pick_draw;
+        // The head's sway ([god] head_wiggle; user 2026-12-09, as Lara's in
+        // Underworld): a damped spring, not limp, pushed by the acceleration
+        // of whatever carries him (the holding hand, or the palm), level
+        // only. Tilt terms as god_pluck's: (tx, ty) z-up, radians.
+        float g_head_tilt[2] = {}, g_head_vel[2] = {};
+        float g_head_last[3] = {}, g_head_last_v[2] = {}, g_head_acc[2] = {};
+        bool g_head_have = false;
+        Mat4 g_pick_hand0 = Mat4::identity();   // the holding hand's world turn at the grab (rows: its axes)
+        Mat4 g_pick_rot = Mat4::identity();     // his drawn turn, last frame (y-up world)
+        float g_pick_rot_w = 0.0f;              // its weight: 1 held / flying, back to 0 after
+        Mat4 g_pick_release_rot = Mat4::identity();  // the hand's turn at a throw
+        Mat4 g_pick_tilt0 = Mat4::identity();   // god_pluck's body turn at a throw (z-up): the tumble is relative to it
+        float g_pick_pivot_off[3] = {};         // the grab point less his feet (y-up world)
+        // Which of each hand's points (vr_hand_grip_points) is its grab
+        // point: the one nearest his zone, kept while that hand holds him.
+        int g_pick_point[2] = { 8, 8 };
+        const float kPickColumnHeight = 1.3f;   // metres at his size: the grab column (he is 1.25 m)
+        const float kPickHandMargin = 0.02f;    // real metres added round the column (the hand's skin)
+        // Hand gestures are off while he is held and until this time after a
+        // let-go (the hand that held him up reads as a raised-hand float).
+        ULONGLONG g_pick_gestures_at = 0;
+        const ULONGLONG kPickGestureMs = 2000;
+        // The hand that let him go keeps its controller from the game for
+        // kPickLetGoMs, and on while its trigger is still held (up to
+        // kPickLetGoMaxMs): a grip held with grip and trigger fired the
+        // trigger (a psi blast) just after a throw (user 2026-12-09).
+        int g_pick_let_go_hand = -1;
+        int g_pick_holder = -1;             // the hand holding him, kept past pluck_step's release
+        ULONGLONG g_pick_let_go_at = 0;
+        const ULONGLONG kPickLetGoMs = 500, kPickLetGoMaxMs = 2000;
+        // The grab ball this frame (world, units) for [god] pickup_show_zone
+        // (game_pickup_zone, read at Present).
+        struct PickZone
+        {
+            bool valid = false;
+            float base[3] = {};             // the column's bottom centre (world)
+            float height = 0.0f;            // units, along `up`
+            float up[3] = { 0.0f, 1.0f, 0.0f };     // the gravity frame's (world)
+            float right[3] = { 1.0f, 0.0f, 0.0f };
+            float fwd[3] = { 0.0f, 0.0f, 1.0f };
+            float radius = 0.0f;
+            int state = 0;
+            unsigned points = 0;
+            float point[PickupZoneRoom::kMaxPoints][3] = {};    // room metres
+            unsigned char kind[PickupZoneRoom::kMaxPoints] = {};
+            float raz_cm = 0.0f, scale = 0.0f, zone_m = 0.0f;
+        };
+        PickZone g_pick_zone;
+        // His action state when the flight began (pickup_frame): a change to
+        // anything not in the air ends the tumble.
+        char g_pick_air_state[64] = {};
+
+        // The pick-up's gravity frame (user 2026-12-09): world up, or Raz's
+        // own up where the view follows his gravity (view_follows_gravity:
+        // the Milkman Conspiracy, the levels without horizon lock such as
+        // Sasha's shooting gallery), as the camera's levelling. Rows: right,
+        // up, forward (world), about g_pick_o. Taken afresh each frame while
+        // nothing is going on, kept while he is held, on a palm or flying
+        // (a frame turning under god_pluck's state would read as motion).
+        Mat4 g_pick_g = Mat4::identity();
+        float g_pick_o[3] = {};
+
+        // A world point (y-up) into god_pluck's z-up frame, and back; the
+        // _dir ones for directions and velocities (no origin).
+        void pick_dir_to_z(const float g[3], float p[3])
+        {
+            float l[3];
+            for (int r = 0; r < 3; ++r)
+                l[r] = g[0] * g_pick_g.m[r][0] + g[1] * g_pick_g.m[r][1] + g[2] * g_pick_g.m[r][2];
+            p[0] = l[0]; p[1] = -l[2]; p[2] = l[1];
+        }
+
+        void pick_dir_from_z(const float p[3], float g[3])
+        {
+            const float l[3] = { p[0], p[2], -p[1] };
+            for (int k = 0; k < 3; ++k)
+                g[k] = l[0] * g_pick_g.m[0][k] + l[1] * g_pick_g.m[1][k] + l[2] * g_pick_g.m[2][k];
+        }
+
+        void pick_to_z(const float g[3], float p[3])
+        {
+            const float d[3] = { g[0] - g_pick_o[0], g[1] - g_pick_o[1], g[2] - g_pick_o[2] };
+            pick_dir_to_z(d, p);
+        }
+
+        void pick_from_z(const float p[3], float g[3])
+        {
+            pick_dir_from_z(p, g);
+            for (int k = 0; k < 3; ++k)
+                g[k] += g_pick_o[k];
+        }
+
+        uintptr_t raz_body_seh()
+        {
+            __try
+            {
+                const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
+                const uintptr_t raz = game ? *reinterpret_cast<const uintptr_t*>(game + 0x818C) : 0;
+                return raz ? *reinterpret_cast<const uintptr_t*>(raz + 0x10) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0;
+            }
+        }
+
+        // Held: his feet at `feet`, no velocity, no gravity.
+        bool pick_hold_seh(const float feet[3])
+        {
+            const uintptr_t body = raz_body_seh();
+            if (!body)
+                return false;
+            __try
+            {
+                float* pos = reinterpret_cast<float*>(body + 0x40);
+                float* vel = reinterpret_cast<float*>(body + 0x68);
+                for (int k = 0; k < 3; ++k)
+                {
+                    pos[k] = feet[k];
+                    vel[k] = 0.0f;
+                }
+                // NOPHYSICS on, gravity off: his step does not run, so he
+                // keeps the ground state he was picked up in (and his
+                // standing animation); gravity off alone put him in Fall.
+                *reinterpret_cast<unsigned*>(body + 0x54) =
+                    (*reinterpret_cast<unsigned*>(body + 0x54) | 4u) & ~8u;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // Flying or falling after a release: the rest of the shown scale's
+        // gravity, and a throw's sideways speed kept until something stops
+        // it. *landed: on the ground (state bit 0). False if unreadable.
+        bool pick_flight_seh(float dt, bool* landed)
+        {
+            const uintptr_t body = raz_body_seh();
+            if (!body)
+                return false;
+            __try
+            {
+                const unsigned state = *reinterpret_cast<const unsigned*>(body + 0x94);
+                *landed = (state & 1u) != 0;
+                if (*landed || !g_pick_air_ready)
+                    return true;
+                // Floating down (levitation's float, PHYSICSSTATE_PSIFLOAT =
+                // bit 14, or on the ball, control handler 3): the game's slow
+                // fall and its steering, not ours (user 2026-12-08).
+                if ((state & (1u << 14)) || control_handler_id_seh() == 3)
+                {
+                    g_pick_keep_h = false;
+                    return true;
+                }
+                float* vel = reinterpret_cast<float*>(body + 0x68);
+                // Along the gravity frame's up (Raz's own in the gravity levels).
+                const float* u = g_pick_g.m[1];
+                if (g_pick_gravity > kGameGravity)
+                    for (int k = 0; k < 3; ++k)
+                        vel[k] -= u[k] * (g_pick_gravity - kGameGravity) * dt;
+                if (g_pick_keep_h)
+                {
+                    // The throw's speed square to up (g_pick_h: along the
+                    // frame's right and forward) kept until something stops it.
+                    const float* r = g_pick_g.m[0];
+                    const float* f = g_pick_g.m[2];
+                    const float vr = vel[0] * r[0] + vel[1] * r[1] + vel[2] * r[2];
+                    const float vf = vel[0] * f[0] + vel[1] * f[1] + vel[2] * f[2];
+                    const float hh = g_pick_h[0] * g_pick_h[0] + g_pick_h[1] * g_pick_h[1];
+                    const float dot = vr * g_pick_h[0] + vf * g_pick_h[1];
+                    if (hh > 1.0f && dot > 0.5f * hh)
+                        for (int k = 0; k < 3; ++k)
+                            vel[k] += (g_pick_h[0] - vr) * r[k] + (g_pick_h[1] - vf) * f[k];
+                    else
+                        g_pick_keep_h = false;  // a wall (or the game) stopped it
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // Let go (at the end of god mode too): the game has him again.
+        void pick_let_go(const char* why, bool thrown, float gravity)
+        {
+            if (!g_pick_held)
+                return;
+            g_pick_let_go_hand = g_pick_holder;
+            g_pick_let_go_at = GetTickCount64();
+            g_pick_held = false;
+            g_pick_gestures_at = GetTickCount64() + kPickGestureMs;
+            g_pick_air_state[0] = 0;
+            g_pick_air = true;
+            g_pick_air_time = 0.0f;
+            g_pick_air_ready = false;
+            g_pick_keep_h = thrown;
+            // The throw's speed square to up, along the frame's right and forward.
+            {
+                const float* r = g_pick_g.m[0];
+                const float* f = g_pick_g.m[2];
+                g_pick_h[0] = thrown ? g_pick_vel[0] * r[0] + g_pick_vel[1] * r[1] + g_pick_vel[2] * r[2] : 0.0f;
+                g_pick_h[1] = thrown ? g_pick_vel[0] * f[0] + g_pick_vel[1] * f[1] + g_pick_vel[2] * f[2] : 0.0f;
+            }
+            g_pick_gravity = gravity;
+            InterlockedExchange(&g_pick_lua, thrown ? 3 : 2);
+            if (thrown)
+                log("pickup: thrown (%s), velocity %.0f %.0f %.0f units/s, gravity %.0f", why, g_pick_vel[0],
+                    g_pick_vel[1], g_pick_vel[2], gravity);
+            else
+                log("pickup: dropped (%s)", why);
+        }
+
+        // Landed (or given up on): the leash eases to him from the anchor.
+        void pick_landed(const char* why, bool follow)
+        {
+            if (!g_pick_air)
+                return;
+            g_pick_air = false;
+            g_pick_following = follow;
+            memcpy(g_pick_follow, g_pick_anchor, sizeof(g_pick_follow));
+            if (g_pick.flying)
+                pluck_land(g_pick);
+            log("pickup: landed (%s) after %.2f s", why, g_pick_air_time);
+        }
+
+        void pickup_lua_frame()
+        {
+            const LONG what = InterlockedExchange(&g_pick_lua, 0);
+            if (!what)
+                return;
+            char source[384];
+            // Picked up: physics off (PHYSICS_NOPHYSICS) and gravity off. His
+            // step then does not run and he keeps his ground state and his
+            // standing animation; gravity off alone, his step cleared the
+            // ground state and he fell into Fall: a pained face, head hung,
+            // arms flung out (user 2026-12-08; simulator, scripted).
+            // A throw: the flags back first, the velocity on the NEXT frame
+            // (the simulator: SetVelocity in the same call as the flags'
+            // restore was lost, he just dropped).
+            if (what == 1)
+                sprintf_s(source, "SetPhysicsFlag(Global.player,PHYSICS_NOPHYSICS,1) "
+                                  "SetPhysicsFlag(Global.player,PHYSICS_APPLYGRAVITY,0)");
+            else if (what == 2)
+                sprintf_s(source, "SetPhysicsFlag(Global.player,PHYSICS_NOPHYSICS,0) "
+                                  "SetPhysicsFlag(Global.player,PHYSICS_APPLYGRAVITY,1) "
+                                  "SetPhysicsState(Global.player,PHYSICSSTATE_ONGROUND,0) "
+                                  "SetPhysicsState(Global.player,PHYSICSSTATE_ONWALKABLEGROUND,0) "
+                                  "SetVelocity(Global.player,0,0,0)");
+            else if (what == 3)
+                sprintf_s(source, "SetPhysicsFlag(Global.player,PHYSICS_NOPHYSICS,0) "
+                                  "SetPhysicsFlag(Global.player,PHYSICS_APPLYGRAVITY,1) "
+                                  "SetPhysicsState(Global.player,PHYSICSSTATE_ONGROUND,0) "
+                                  "SetPhysicsState(Global.player,PHYSICSSTATE_ONWALKABLEGROUND,0)");
+            else
+                sprintf_s(source, "SetPhysicsState(Global.player,PHYSICSSTATE_ONGROUND,0) "
+                                  "SetPhysicsState(Global.player,PHYSICSSTATE_ONWALKABLEGROUND,0) "
+                                  "SetVelocity(Global.player,%.1f,%.1f,%.1f)",
+                          g_pick_vel[0], g_pick_vel[1], g_pick_vel[2]);
+            if (!lua_do_string_seh(source))
+                log("pickup: the Lua call failed (astralathe.log has the message)");
+            if (what == 3)
+                InterlockedCompareExchange(&g_pick_lua, 4, 0);  // the velocity next frame
+            else if (what != 1)
+                g_pick_air_ready = true;
+        }
+
+        // God mode's leash point this frame (the chase update, before the
+        // seat logic): the anchor while he is held or flying, then easing
+        // to him once he has landed.
+        void pick_leash(float raz[3], float dt)
+        {
+            if (g_pick_held || g_pick_air)
+            {
+                memcpy(raz, g_pick_anchor, 12);
+                return;
+            }
+            if (!g_pick_following)
+                return;
+            const float f = dt > 0.0f ? 1.0f - expf(-dt / 0.3f) : 0.0f;
+            float d2 = 0.0f;
+            for (int k = 0; k < 3; ++k)
+            {
+                g_pick_follow[k] += (raz[k] - g_pick_follow[k]) * f;
+                const float d = raz[k] - g_pick_follow[k];
+                d2 += d * d;
+            }
+            if (d2 < 4.0f)
+                g_pick_following = false;
+            memcpy(raz, g_pick_follow, 12);
+        }
+
+        void pick_off(const char* why)
+        {
+            pick_let_go(why, false, 0.0f);
+            pick_landed(why, false);
+            g_pick_following = false;
+            pluck_reset(g_pick);
+            g_pick_zone.valid = false;
+            g_palm_glued = false;
+            g_pick_draw.on = false;
+            g_pick_draw.body = false;
+            g_pick_draw.head = false;
+            g_pick_rot_w = 0.0f;
+            g_head_tilt[0] = g_head_tilt[1] = g_head_vel[0] = g_head_vel[1] = 0.0f;
+            g_head_have = false;
+            vr_pad_claim_hand(0, false);
+            vr_pad_claim_hand(1, false);
+        }
+
+        // A hand's world turn (rows: its axes in the world, y-up), from its
+        // room pose through the seat (as blast_room_to_world).
+        Mat4 pick_hand_world(const Mat4& hand)
+        {
+            Mat4 w = Mat4::identity();
+            for (int r = 0; r < 3; ++r)
+            {
+                const float v[3] = { hand.m[r][0], hand.m[r][1], -hand.m[r][2] };
+                for (int i = 0; i < 3; ++i)
+                    w.m[r][i] = g_out.rot[i][0] * v[0] + g_out.rot[i][1] * v[1] + g_out.rot[i][2] * v[2];
+            }
+            return w;
+        }
+
+        Mat4 pick_transpose3(const Mat4& m)
+        {
+            Mat4 t = Mat4::identity();
+            for (int r = 0; r < 3; ++r)
+                for (int k = 0; k < 3; ++k)
+                    t.m[r][k] = m.m[k][r];
+            return t;
+        }
+
+        // z-up (god_pluck) turn -> y-up world turn: Q R Q^T (Q: pick_to_z).
+        Mat4 pick_rot_from_z(const Mat4& rz)
+        {
+            Mat4 q = Mat4::identity();
+            q.m[1][1] = 0.0f; q.m[1][2] = 1.0f;
+            q.m[2][1] = -1.0f; q.m[2][2] = 0.0f;
+            return pick_transpose3(g_pick_g) * (q * rz * pick_transpose3(q)) * g_pick_g;
+        }
+
+        // The frame from an up (unit): right = world x (or z) made square
+        // to it, forward = right x up.
+        Mat4 pick_frame_from_up(const float up[3])
+        {
+            float r[3] = { 1.0f, 0.0f, 0.0f };
+            if (fabsf(up[0]) > 0.9f)
+            {
+                r[0] = 0.0f;
+                r[2] = 1.0f;
+            }
+            const float d = r[0] * up[0] + r[1] * up[1] + r[2] * up[2];
+            for (int k = 0; k < 3; ++k)
+                r[k] -= d * up[k];
+            const float n = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+            for (int k = 0; k < 3; ++k)
+                r[k] /= n;
+            const float f[3] = { r[1] * up[2] - r[2] * up[1], r[2] * up[0] - r[0] * up[2],
+                                 r[0] * up[1] - r[1] * up[0] };
+            Mat4 g = Mat4::identity();
+            for (int k = 0; k < 3; ++k)
+            {
+                g.m[0][k] = r[k];
+                g.m[1][k] = up[k];
+                g.m[2][k] = f[k];
+            }
+            return g;
+        }
+
+        // The grab zone at this world scale: the gates set in the God mode
+        // tab (by log scale, held past the ends), else [god] pickup_zone.
+        float pick_zone_for_scale(const Config& c, float scale)
+        {
+            float s[3], m[3];
+            int n = 0;
+            for (int i = 0; i < 3; ++i)
+                if (c.god_zone_gate_scale[i] > 0.0f && c.god_zone_gate_m[i] > 0.0f)
+                {
+                    s[n] = logf(c.god_zone_gate_scale[i]);
+                    m[n] = c.god_zone_gate_m[i];
+                    ++n;
+                }
+            if (n == 0)
+                return c.god_pickup_zone;
+            for (int i = 0; i < n; ++i)
+                for (int j = i + 1; j < n; ++j)
+                    if (s[j] < s[i])
+                    {
+                        float t = s[i]; s[i] = s[j]; s[j] = t;
+                        t = m[i]; m[i] = m[j]; m[j] = t;
+                    }
+            const float x = logf(scale > 0.0f ? scale : 1.0f);
+            if (x <= s[0])
+                return m[0];
+            if (x >= s[n - 1])
+                return m[n - 1];
+            for (int i = 0; i + 1 < n; ++i)
+                if (x <= s[i + 1])
+                {
+                    const float span = s[i + 1] - s[i];
+                    const float t = span > 1e-6f ? (x - s[i]) / span : 1.0f;
+                    return m[i] + (m[i + 1] - m[i]) * t;
+                }
+            return m[n - 1];
+        }
+
+        // Once per chase update. `active`: god mode's seat (g_out) is this
+        // frame's and the pick-up is on.
+        void pickup_frame(bool active, float real_dt)
+        {
+            const Config& c = config();
+            if (!active || !c.god_pickup || !g_out.seat)
+            {
+                pick_off(!c.god_pickup ? "pick-up turned off" : "left god mode");
+                return;
+            }
+            const float metre = c.world_scale > 1.0f ? c.world_scale : 100.0f;
+            PluckParams p;
+            p.metre = metre;
+            p.table = metre * (g_out.scale > 0.0f ? g_out.scale : 1.0f);
+            // The zone (user 2026-12-08): a column round his whole body, as
+            // Legend's, sized to him ([god] pickup_zone its radius, metres at
+            // his size) with only a skin's margin for the hand, since any
+            // part of the hand counts (below). Scaled up and close, a hand
+            // has to touch him before its controller is taken.
+            p.head_only = false;
+            // The zone at his size: the gates by world scale (debug buttons,
+            // user 2026-12-09), else [god] pickup_zone.
+            p.column_radius = fminf(fmaxf(pick_zone_for_scale(c, g_out.scale), 0.05f), 5.0f);
+            p.palm_enabled = c.god_palm;
+            // Tipped off past [god] palm_tip_deg from level (user 2026-12-09:
+            // god_pluck's 72 degrees let him stand on a nearly upright hand).
+            // Getting on needs a palm a little flatter than that.
+            {
+                const float tip = fminf(fmaxf(c.god_palm_tip_deg, 10.0f), 80.0f) * 0.01745329f;
+                p.palm_off_dot = cosf(tip);
+                p.palm_on_dot = cosf(0.8f * tip);
+                p.palm_release_dot = p.palm_on_dot;
+            }
+            p.column_height = kPickColumnHeight;
+            p.column_margin = kPickHandMargin;
+            p.settle_seconds = 0.1f;
+            p.throw_enabled = true;
+            p.throw_scale = fminf(fmaxf(c.god_throw_scale, 0.0f), 3.0f);
+            p.throw_max_time = kPickMaxAir;
+            p.throw_spin = fminf(fmaxf(c.god_throw_spin, 0.0f), 3.0f);
+
+            PluckInput in;
+            in.dt = real_dt;
+            float feet[3], up[3] = { 0.0f, 1.0f, 0.0f }, fwd[3] = { 0.0f, 0.0f, 1.0f };
+            if (!read_raz(feet))
+            {
+                pick_off("no Raz");
+                return;
+            }
+            read_raz_up(up);
+            // The gravity frame, kept while anything is going on.
+            if (!g_pick_held && !g_pick_air && !g_pick.flying && g_pick.palm < 0 && g_pick.hand < 0)
+            {
+                float u[3] = { 0.0f, 1.0f, 0.0f };
+                if (view_follows_gravity())
+                {
+                    const float n = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+                    if (n > 1e-3f)
+                        for (int k = 0; k < 3; ++k)
+                            u[k] = up[k] / n;
+                }
+                g_pick_g = pick_frame_from_up(u);
+                memcpy(g_pick_o, feet, sizeof(g_pick_o));
+            }
+            pick_to_z(feet, in.root);
+            // His facing and his right, level (the knees bend backward, the
+            // legs spread to his sides).
+            if (read_raz_forward(fwd))
+            {
+                float fz[3];
+                pick_dir_to_z(fwd, fz);
+                const float n = sqrtf(fz[0] * fz[0] + fz[1] * fz[1]);
+                if (n > 1e-3f)
+                {
+                    in.facing[0] = fz[0] / n;
+                    in.facing[1] = fz[1] / n;
+                    // z-up: right = facing turned clockwise seen from above.
+                    in.right[0] = in.facing[1];
+                    in.right[1] = -in.facing[0];
+                }
+            }
+            in.apparent_height = kPickRazUnits / p.table;
+            float zr, zb, zt;
+            pluck_zone(p, in.root, &zr, &zb, &zt);
+            // Each hand: of the points across the hand model (fingertips,
+            // thumb, knuckles, palm, wrist), the one deepest in (or nearest)
+            // his column is the hand's point, so any part of the hand that
+            // touches him counts (before, only the controller's grip point
+            // did, and the hand is huge next to him). A holding hand keeps
+            // the point it grabbed with.
+            Mat4 hand_w[2];
+            float hand_o[2][3] = {};        // each grip's origin (world)
+            bool hand_ok[2] = {};
+            PickZone zone_pts;
+            bool claim_in[2] = {};
+            // The controller is kept from the game while a hand point is in
+            // the column from his waist up (user 2026-12-09: an open palm
+            // under his feet was blocked).
+            const float waist = in.root[2] + 0.5f * kPickRazUnits;
+            for (int h = 0; h < 2; ++h)
+            {
+                Mat4 hand;
+                if (!vr_hand_in_room_metres(h, &hand))
+                    continue;
+                hand_ok[h] = true;
+                hand_w[h] = pick_hand_world(hand);
+                blast_room_to_world(hand.m[3], hand_o[h]);
+                // The palm (an open hand: god_pluck takes no gripping hand as
+                // a platform): its centre and normal, grip space -> room ->
+                // world -> z-up.
+                if (p.palm_enabled)
+                {
+                    float pc[3], pn[3];
+                    vr_hand_grip_palm(h, pc, pn);
+                    const float gc[3] = { pc[0], pc[1], -pc[2] }, gn[3] = { pn[0], pn[1], -pn[2] };
+                    float rc[3], rn[3], wc[3], wn[3];
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        rc[k] = gc[0] * hand.m[0][k] + gc[1] * hand.m[1][k] + gc[2] * hand.m[2][k] + hand.m[3][k];
+                        rn[k] = gn[0] * hand.m[0][k] + gn[1] * hand.m[1][k] + gn[2] * hand.m[2][k];
+                    }
+                    blast_room_to_world(rc, wc);
+                    if (zone_pts.points < PickupZoneRoom::kMaxPoints)
+                    {
+                        memcpy(zone_pts.point[zone_pts.points], rc, sizeof(rc));
+                        zone_pts.kind[zone_pts.points++] = 2;
+                    }
+                    const float vn[3] = { rn[0], rn[1], -rn[2] };
+                    for (int i = 0; i < 3; ++i)
+                        wn[i] = g_out.rot[i][0] * vn[0] + g_out.rot[i][1] * vn[1] + g_out.rot[i][2] * vn[2];
+                    const float l = sqrtf(wn[0] * wn[0] + wn[1] * wn[1] + wn[2] * wn[2]);
+                    if (l > 1e-4f)
+                    {
+                        for (int k = 0; k < 3; ++k)
+                            wn[k] /= l;
+                        pick_to_z(wc, in.palm_centre[h]);
+                        pick_dir_to_z(wn, in.palm_normal[h]);
+                        in.palm_valid[h] = true;
+                    }
+                }
+                float grip_pts[kHandGripPoints][3];
+                const int n = vr_hand_grip_points(h, grip_pts);
+                float best_z[3] = {};
+                float best = 1e30f;
+                int best_i = -1;
+                for (int i = 0; i < n; ++i)
+                {
+                    if (g_pick.hand == h && i != g_pick_point[h])
+                        continue;
+                    // Grip space (OpenXR) -> room (z flipped, as the pose) -> world -> z-up.
+                    const float g[3] = { grip_pts[i][0], grip_pts[i][1], -grip_pts[i][2] };
+                    float room[3], w[3], z[3];
+                    for (int k = 0; k < 3; ++k)
+                        room[k] = g[0] * hand.m[0][k] + g[1] * hand.m[1][k] + g[2] * hand.m[2][k] + hand.m[3][k];
+                    blast_room_to_world(room, w);
+                    pick_to_z(w, z);
+                    const float dx = z[0] - in.root[0], dy = z[1] - in.root[1];
+                    const float across = sqrtf(dx * dx + dy * dy);
+                    if (across <= zr && z[2] >= waist && z[2] <= zt)
+                        claim_in[h] = true;
+                    if (zone_pts.points < PickupZoneRoom::kMaxPoints)
+                    {
+                        memcpy(zone_pts.point[zone_pts.points], room, sizeof(room));
+                        zone_pts.kind[zone_pts.points++] = 0;
+                    }
+                    const float outside = fmaxf(zb - z[2], 0.0f) + fmaxf(z[2] - zt, 0.0f);
+                    const float score = across + 4.0f * outside;
+                    if (score < best)
+                    {
+                        best = score;
+                        best_i = i;
+                        memcpy(best_z, z, sizeof(best_z));
+                    }
+                }
+                if (best_i < 0)
+                    continue;
+                // The point in use, lit (the hand's points were added in order).
+                {
+                    const int first = (int)zone_pts.points - n;
+                    if (g_pick.hand != h && first + best_i >= 0)
+                        zone_pts.kind[first + best_i] = 1;
+                    else if (g_pick.hand == h && zone_pts.points > 0)
+                        zone_pts.kind[zone_pts.points - 1] = 1;
+                }
+                g_pick_point[h] = best_i;
+                memcpy(in.point[h], best_z, sizeof(best_z));
+                in.point_valid[h] = true;
+                in.grip[h] = xr_input_squeeze(h) > 0.6f;
+            }
+
+            if (g_pick.hand >= 0)
+                g_pick_holder = g_pick.hand;
+            PluckEvents ev;
+            pluck_step(g_pick, p, in, &ev);
+            if (ev.picked_up)
+                g_pick_holder = ev.hand;
+            {
+                PickZone z = zone_pts;
+                z.valid = true;
+                z.scale = g_out.scale > 0.0f ? g_out.scale : 1.0f;
+                z.raz_cm = kPickRazUnits / z.scale;
+                z.zone_m = p.column_radius;
+                float base_z[3] = { in.root[0], in.root[1], zb };
+                pick_from_z(base_z, z.base);
+                z.height = zt - zb;
+                for (int k = 0; k < 3; ++k)
+                {
+                    z.right[k] = g_pick_g.m[0][k];
+                    z.up[k] = g_pick_g.m[1][k];
+                    z.fwd[k] = g_pick_g.m[2][k];
+                }
+                z.radius = zr;
+                z.state = g_pick_held ? 2 : (g_pick.inside[0] || g_pick.inside[1]) ? 1 : 0;
+                g_pick_zone = z;
+            }
+            const float gravity = p.throw_gravity * p.table;
+            if (ev.picked_up)
+            {
+                // Caught again before the seat caught up: it stays where it is.
+                if (g_pick_air || g_pick_following)
+                {
+                    if (g_pick_following)
+                        memcpy(g_pick_anchor, g_pick_follow, sizeof(g_pick_anchor));
+                    g_pick_air = false;
+                    g_pick_following = false;
+                }
+                else
+                    memcpy(g_pick_anchor, feet, sizeof(feet));
+                g_pick_held = true;
+                g_palm_glued = false;
+                // A doll in the hand: his drawn turn follows the hand's from
+                // here, about the grab point. Caught mid-tumble, the turn he
+                // has now is kept and the hand turns him on from it.
+                const Mat4 have = g_pick_rot_w > 0.0f ? rotation_fraction(g_pick_rot, g_pick_rot_w) : Mat4::identity();
+                if (ev.hand >= 0 && hand_ok[ev.hand])
+                    g_pick_hand0 = pick_transpose3(have) * hand_w[ev.hand];
+                InterlockedExchange(&g_pick_lua, 1);
+                log("pickup: picked up by the %s hand (its point %d)", ev.hand == 0 ? "left" : "right",
+                    ev.hand >= 0 ? g_pick_point[ev.hand] : -1);
+            }
+            // The grab point less his feet (y-up): the pivot of his drawn turn.
+            if (g_pick_held && g_pick.hand >= 0)
+            {
+                float off_z[3];
+                for (int k = 0; k < 3; ++k)
+                    off_z[k] = -g_pick.grab_offset[k];
+                pick_dir_from_z(off_z, g_pick_pivot_off);
+            }
+            // The palm (god_pluck, [god] palm): he gets on when let go over
+            // an upturned open palm (released and on_palm together) or when
+            // one comes up under his feet (on_palm alone: he is taken as if
+            // held); while on it he is held there, standing (his physics
+            // off, so his own standing animation); turned over (off_palm)
+            // he is let go where he stood.
+            if (ev.on_palm)
+            {
+                if (!g_pick_held)
+                {
+                    if (g_pick_air || g_pick_following)
+                    {
+                        if (g_pick_following)
+                            memcpy(g_pick_anchor, g_pick_follow, sizeof(g_pick_anchor));
+                        g_pick_air = false;
+                        g_pick_following = false;
+                    }
+                    else
+                        memcpy(g_pick_anchor, feet, sizeof(feet));
+                    g_pick_held = true;
+                    InterlockedExchange(&g_pick_lua, 1);
+                }
+                g_pick_holder = ev.palm_hand;
+                // He turns with the palm from here, about his feet (user
+                // 2026-12-09); too steep and god_pluck tips him off.
+                const Mat4 have = g_pick_rot_w > 0.0f ? rotation_fraction(g_pick_rot, g_pick_rot_w) : Mat4::identity();
+                if (ev.palm_hand >= 0 && hand_ok[ev.palm_hand])
+                    g_pick_hand0 = pick_transpose3(have) * hand_w[ev.palm_hand];
+                g_pick_pivot_off[0] = g_pick_pivot_off[1] = g_pick_pivot_off[2] = 0.0f;
+                // Glued (user 2026-12-09: following the palm's centre in the
+                // world and its turn apart, he slid out of step): his feet
+                // where god_pluck stood him, kept in the hand's own frame.
+                if (ev.palm_hand >= 0 && hand_ok[ev.palm_hand])
+                {
+                    // Lifted off the palm's centre along its normal ([god]
+                    // palm_lift_cm, real: the hand's skin), so his feet stand
+                    // on the palm rather than in it (user 2026-12-09).
+                    float at[3];
+                    pick_from_z(g_pick.target, at);
+                    {
+                        float nz[3], nw[3];
+                        memcpy(nz, in.palm_normal[ev.palm_hand], sizeof(nz));
+                        pick_dir_from_z(nz, nw);
+                        const float lift = fminf(fmaxf(c.god_palm_lift_cm, 0.0f), 6.0f) * 0.01f * p.table;
+                        for (int k = 0; k < 3; ++k)
+                            at[k] += nw[k] * lift;
+                    }
+                    const Mat4& w = hand_w[ev.palm_hand];
+                    for (int r = 0; r < 3; ++r)
+                        g_palm_local[r] = (at[0] - hand_o[ev.palm_hand][0]) * w.m[r][0] +
+                                          (at[1] - hand_o[ev.palm_hand][1]) * w.m[r][1] +
+                                          (at[2] - hand_o[ev.palm_hand][2]) * w.m[r][2];
+                    g_palm_glued = true;
+                }
+                log("pickup: on the %s palm", ev.palm_hand == 0 ? "left" : "right");
+            }
+            if (ev.thrown && g_pick_held)
+            {
+                pick_dir_from_z(g_pick.fly.vel, g_pick_vel);
+                g_pick_release_rot = g_pick_rot;
+                g_pick_tilt0 = g_pick.body_rotation;
+                pick_let_go("let go moving", true, gravity);
+            }
+            else if (ev.released && g_pick_held && !ev.on_palm && g_pick.palm < 0)
+                pick_let_go("let go", false, gravity);
+            if (ev.off_palm && g_pick_held && g_pick.hand < 0)
+            {
+                // Dropped from where he stood on it (glued: already there).
+                if (!g_palm_glued)
+                {
+                    float g[3];
+                    pick_from_z(ev.target, g);
+                    pick_hold_seh(g);
+                }
+                g_palm_glued = false;
+                pick_let_go("off the palm", false, gravity);
+            }
+
+            if (g_pick_held && g_pick.hand >= 0)
+            {
+                // His feet under the hand as at the grab.
+                float pz[3], g[3];
+                for (int k = 0; k < 3; ++k)
+                    pz[k] = g_pick.hang[k] + g_pick.grab_offset[k];
+                pick_from_z(pz, g);
+                if (!pick_hold_seh(g))
+                    pick_let_go("his body is gone", false, gravity);
+            }
+            else if (g_pick_held && g_pick.palm >= 0)
+            {
+                // Standing on the palm: his feet glued to the hand (its frame),
+                // else where god_pluck has them.
+                float g[3];
+                const int ph = g_pick.palm;
+                if (g_palm_glued && hand_ok[ph])
+                {
+                    for (int k = 0; k < 3; ++k)
+                        g[k] = hand_o[ph][k] + g_palm_local[0] * hand_w[ph].m[0][k] +
+                               g_palm_local[1] * hand_w[ph].m[1][k] + g_palm_local[2] * hand_w[ph].m[2][k];
+                }
+                else
+                    pick_from_z(g_pick.target, g);
+                if (!pick_hold_seh(g))
+                    pick_let_go("his body is gone", false, gravity);
+            }
+            else if (g_pick_held)
+                pick_let_go("no hand or palm", false, gravity);
+            else if (g_pick_air)
+            {
+                g_pick_air_time += real_dt;
+                // Anything he does on his own ends the flight and its tumble at
+                // once, upright (user 2026-12-08: landing on a tightrope or
+                // starting the float kept him turned): another control
+                // handler (rope, pole, ball, ...), the float, or his action
+                // state changing to one not in the air.
+                char st[64] = {};
+                const int handler = control_handler_id_seh();
+                const bool st_ok = raz_action_state_seh(st, sizeof(st));
+                if (st_ok && g_pick_air_ready && g_pick_air_time > 0.1f && !g_pick_air_state[0])
+                {
+                    strcpy_s(g_pick_air_state, st);
+                    log("pickup: in the air as %s", st);
+                }
+                const char* action = nullptr;
+                if (g_pick_air_ready && g_pick_air_time > 0.1f)
+                {
+                    if (handler > 0)
+                        action = "another control handler";
+                    else if (st_ok && strstr(st, "Float"))
+                        action = "the float";
+                    else if (st_ok && g_pick_air_state[0] && strcmp(st, g_pick_air_state) != 0 && !in_air_state(st))
+                        action = "an action";
+                }
+                bool landed = false;
+                if (action)
+                {
+                    log("pickup: %s (state %s, handler %d): the tumble ends", action, st_ok ? st : "?", handler);
+                    g_pick_rot_w = 0.0f;
+                    pick_landed(action, true);
+                }
+                else if (!pick_flight_seh(real_dt, &landed))
+                    pick_landed("his body is gone", true);
+                else if (landed && g_pick_air_ready && g_pick_air_time > 0.1f)
+                    pick_landed("on the ground", true);
+                else if (g_pick_air_time > kPickMaxAir)
+                    pick_landed("time out", true);
+                else if (g_pick.flying)
+                {
+                    // The module's flight follows him (its limbs swing from it).
+                    float centre[3], cz[3];
+                    for (int k = 0; k < 3; ++k)
+                        centre[k] = feet[k] + g_pick_g.m[1][k] * (0.5f * kPickRazUnits);
+                    pick_to_z(centre, cz);
+                    pluck_fly_move(g_pick, cz);
+                }
+            }
+
+            g_pick_draw.on = (g_pick_held && g_pick.hand >= 0) || (g_pick_air && g_pick.flying);
+            if (g_pick_draw.on)
+            {
+                for (int l = 0; l < 4; ++l)
+                    g_pick_draw.limb[l] = g_pick.limb_rotation[l];
+                for (int k = 0; k < 2; ++k)
+                    g_pick_draw.knee[k] = g_pick.knee_rotation[k];
+            }
+            // His drawn turn. Held: the hand's turn since the grab. Thrown:
+            // that, then god_pluck's tumble since the release (a turn in the
+            // world: tilt0^T * tilt). After a landing or a drop it eases back
+            // upright over 0.25 s; an action of his own ends it at once.
+            const int holder = g_pick.hand;
+            if (g_pick_held && holder >= 0 && hand_ok[holder])
+            {
+                g_pick_rot = pick_transpose3(g_pick_hand0) * hand_w[holder];
+                g_pick_rot_w = 1.0f;
+            }
+            else if (g_pick_held && g_pick.palm >= 0 && hand_ok[g_pick.palm])
+            {
+                g_pick_rot = pick_transpose3(g_pick_hand0) * hand_w[g_pick.palm];
+                g_pick_rot_w = 1.0f;
+            }
+            else if (g_pick_air && g_pick.flying)
+            {
+                g_pick_rot = g_pick_release_rot *
+                             pick_rot_from_z(pick_transpose3(g_pick_tilt0) * g_pick.body_rotation);
+                g_pick_rot_w = 1.0f;
+            }
+            else if (g_pick_rot_w > 0.0f)
+                g_pick_rot_w = fmaxf(g_pick_rot_w - real_dt / 0.25f, 0.0f);
+            g_pick_draw.body = g_pick_rot_w > 0.0f;
+            if (g_pick_draw.body)
+            {
+                g_pick_draw.rot = rotation_fraction(g_pick_rot, g_pick_rot_w);
+                memcpy(g_pick_draw.pivot_off, g_pick_pivot_off, sizeof(g_pick_pivot_off));
+            }
+            // The head's sway: driven by what carries him (z-up, units ->
+            // real metres at the table's scale), a spring of about 1.8 Hz,
+            // damping ratio about 0.45, at most 0.4 rad.
+            {
+                const float* carrier = nullptr;
+                if (g_pick_held && g_pick.hand >= 0 && in.point_valid[g_pick.hand])
+                    carrier = in.point[g_pick.hand];
+                else if (g_pick_held && g_pick.palm >= 0 && in.palm_valid[g_pick.palm])
+                    carrier = in.palm_centre[g_pick.palm];
+                const float dt = real_dt;
+                const float gain = 3.6f * fminf(fmaxf(c.god_head_wiggle, 0.0f), 5.0f);
+                if (dt > 0.0f && dt < 0.1f)
+                {
+                    float drive[2] = {};
+                    if (carrier && g_head_have)
+                    {
+                        for (int k = 0; k < 2; ++k)
+                        {
+                            const float v = (carrier[k] - g_head_last[k]) / dt / p.table;
+                            const float a = (v - g_head_last_v[k]) / dt;
+                            g_head_acc[k] += (a - g_head_acc[k]) * (dt / (dt + 0.03f));
+                            g_head_last_v[k] = v;
+                            drive[k] = fminf(fmaxf(g_head_acc[k], -40.0f), 40.0f);
+                        }
+                    }
+                    else
+                        g_head_last_v[0] = g_head_last_v[1] = g_head_acc[0] = g_head_acc[1] = 0.0f;
+                    const float k_spring = 130.0f, damp = 10.0f;
+                    for (int k = 0; k < 2; ++k)
+                    {
+                        g_head_vel[k] += (-k_spring * g_head_tilt[k] - damp * g_head_vel[k] + gain * drive[k]) * dt;
+                        g_head_tilt[k] = fminf(fmaxf(g_head_tilt[k] + g_head_vel[k] * dt, -0.6f), 0.6f);
+                    }
+                }
+                g_head_have = carrier != nullptr;
+                if (carrier)
+                    memcpy(g_head_last, carrier, sizeof(g_head_last));
+                const float rv[3] = { g_head_tilt[1], -g_head_tilt[0], 0.0f };
+                g_pick_draw.head = fabsf(g_head_tilt[0]) + fabsf(g_head_tilt[1]) > 1e-3f;
+                if (g_pick_draw.head)
+                    g_pick_draw.head_rot = rotation_from_vector(rv);
+            }
+
+            g_pick_draw.frame = g_pick_g;
+            const ULONGLONG since = GetTickCount64() - g_pick_let_go_at;
+            for (int h = 0; h < 2; ++h)
+            {
+                const bool let_go = h == g_pick_let_go_hand &&
+                                    (since < kPickLetGoMs || (since < kPickLetGoMaxMs && xr_input_trigger(h) > 0.2f));
+                vr_pad_claim_hand(h, !game_paused_popup() &&
+                                         (g_pick.hand == h || g_pick.palm == h || claim_in[h] || let_go));
+            }
+        }
+
         void __fastcall chase_update_detour(char* camera, void* edx, void* input, float dt)
         {
             if (g_written_camera == camera && undo_writes(camera))
@@ -2322,6 +3383,11 @@ namespace psyvr
                 // too, so the classic view is behind Raz when it comes back.
                 in.raz_fwd_ok = chase_reset(camera, in.raz_fwd);
             }
+            if (view >= 0 && g_regrav_until)
+            {
+                in.regrav = GetTickCount64() < g_regrav_until;
+                g_regrav_until = 0;
+            }
             InterlockedExchange(&g_body_drawn, view == kGodViewBody ? 1 : 0);
             if (view >= 0)
                 InterlockedExchange(&g_chase_ours, 1);
@@ -2333,6 +3399,7 @@ namespace psyvr
             {
                 // Not ours (a cutscene, a scripted camera): the next view
                 // starts with a cut, as the game's own does.
+                pickup_frame(false, 0.0f);
                 g_seat.have = false;
                 g_seat.view_kind = -1;
                 g_seat.glide = 1.0f;
@@ -2357,8 +3424,13 @@ namespace psyvr
             recentres = vr_recenter_count();
             in.head_ok = vr_head_in_room_metres(&in.head);
             in.fov_ok = vr_eye_fov_extent(&in.fov_up, &in.fov_down, &in.fov_side);
+            // The pick-up: the seat's leash keeps to where he was picked up
+            // while he is held or flying, then eases to where he landed.
+            if (view == kGodViewGod)
+                pick_leash(in.raz, real_dt);
             if (!logic_god_frame(in, g_seat, g_out))
             {
+                pickup_frame(false, 0.0f);
                 g_seat.have = false;
                 g_seat.view_kind = -1;
                 g_seat.glide = 1.0f;
@@ -2367,6 +3439,7 @@ namespace psyvr
             memcpy(g_lock_grav, g_seat.grav, sizeof(g_lock_grav));
             g_lock_grav_fresh = true;
             apply_writes(camera);
+            pickup_frame(view == kGodViewGod, real_dt);
             // A plain view on its own leaves the draws to the game camera.
             if (!g_out.seat)
                 return;
@@ -2587,6 +3660,42 @@ namespace psyvr
             const bool button = pointer_mouse_down();
             __try
             {
+                // The menu cursor is drawn only while byte 0x782F01 (the
+                // DirectInput mouse acquired, FUN_00403B80) is set. The mouse
+                // is acquired EXCLUSIVE|FOREGROUND, so once the window loses
+                // the desktop's focus (WM_ACTIVATE 0, or input lost) the
+                // game's own retries fail until the window is clicked, never
+                // in a headset: the cursor was gone for the rest of the
+                // session while the pointer still picked rows (user
+                // 2026-12-09; Ghidra). On a menu: the game's own acquire
+                // first, then the flag set if that failed (the real mouse's
+                // deltas stop meanwhile; the pointer drives the menu).
+                // Off the menu a flag we set goes back to 0, so the game's own
+                // per-frame retry can really acquire it again.
+                static bool forced = false;
+                volatile unsigned char* acquired = reinterpret_cast<volatile unsigned char*>(0x782F01);
+                if (forced && !on_menu)
+                {
+                    forced = false;
+                    *acquired = 0;
+                }
+                if (on_menu && game_is_supported_build())
+                {
+                    if (!*acquired)
+                    {
+                        reinterpret_cast<void(__cdecl*)(int)>(0x403B80)(1);
+                        const bool own = *acquired != 0;
+                        if (!own)
+                        {
+                            *acquired = 1;
+                            forced = true;
+                        }
+                        static unsigned told = 0;
+                        if (told++ < 20)
+                            log("pointer: the game had let go of the mouse (its cursor hidden): %s",
+                                own ? "acquired again" : "its cursor flag set");
+                    }
+                }
                 const uintptr_t game = *reinterpret_cast<const uintptr_t*>(0x78BC20);
                 uintptr_t page = 0;
                 int row = -1;
@@ -3073,23 +4182,22 @@ namespace psyvr
             }
         }
         // A tap of the right stick click: the view reset (chase_reset, the
-        // next chase update takes it). From the first-person look, leave it
-        // first (the game's R3).
+        // next chase update takes it), in whatever view this is: only a hold
+        // switches views (it used to leave first person first). In the body
+        // view the eyes face where Raz does (god_frame.cpp body_seat); in
+        // the game's first-person look only the held gravity is taken again
+        // (g_regrav_until), as the chase camera is not the one drawn.
         if (vr_pad_take_view_reset())
         {
-            if (g_body_view)
-            {
-                g_body_view = false;
-                log("view: leaving first person (body) for the reset");
-            }
-            if (in_first_person())
-                vr_pad_press_r3();
             g_view_reset_until = GetTickCount64() + 1500;
-            log("view: reset asked for (right stick tapped%s)", in_first_person() ? ", leaving first person" : "");
+            g_regrav_until = g_view_reset_until;
+            log("view: reset asked for (right stick tapped%s)",
+                g_body_view ? ", first person (body)" : in_first_person() ? ", first-person look" : "");
         }
         swat_frame();
         float_frame();
         lev_frame();
+        pickup_lua_frame();
         tap_frame();
         clairvoyance_frame();
         fire_frame();
@@ -3901,8 +5009,22 @@ namespace psyvr
             static bool turning = false;
             if (allowed && fabsf(out.turn) > 0.002f)
             {
+                // About Raz's own up, so the turn can never tip him over.
+                // About the seats' frame's up it did where the two differed
+                // (the frame eases after his gravity; the Milkman
+                // Conspiracy's house, 2026-12-08): each turn tilted him
+                // further, the view in his head lurched and he ended up
+                // 120 degrees off his gravity until classic view.
                 const float* g0 = in.grav[0];
-                const float up[3] = { g0[1], in.grav[1][1], in.grav[2][1] };
+                float up[3] = { g0[1], in.grav[1][1], in.grav[2][1] };
+                float ru[3];
+                if (read_raz_up(ru))
+                {
+                    const float n = sqrtf(ru[0] * ru[0] + ru[1] * ru[1] + ru[2] * ru[2]);
+                    if (n > 0.5f && n < 1.5f)
+                        for (int k = 0; k < 3; ++k)
+                            up[k] = ru[k] / n;
+                }
                 const float rv[3] = { up[0] * out.turn, up[1] * out.turn, up[2] * out.turn };
                 raz_turn_seh(rotation_from_vector(rv));
                 if (!turning && fabsf(out.turn) > 0.02f)
@@ -4365,7 +5487,7 @@ namespace psyvr
             const Config& cfg = config();
             g_ghost.ready = false;
             g_ghost.stamp = stamp;      // tried for this frame, whatever comes of it
-            if (cfg.show_hands != 1 || !g_ghost.allowed || !g_item_draw || !gestures_allowed())
+            if (cfg.show_hands != 1 || !g_ghost.allowed || !g_item_draw || !hands_allowed())
                 return;
             static BodyArmsIn in;
             static BodyArmsOut out;
@@ -4675,6 +5797,265 @@ namespace psyvr
             }
         }
 
+        // God mode pick-up's ragdoll (pickup_frame, g_pick_draw): his limbs'
+        // bones, found by name when his body skeleton changes. Each limb
+        // (0/1 his left / right arm from armJA, 2/3 his legs from legJA) is
+        // first turned so it hangs straight down from its joint (the
+        // animation's own bends kept), then by god_pluck's limb turn; each
+        // shin then turns about its knee. In model space: his body matrix
+        // (+ 0x10, rows) takes it to the world.
+        struct PickBones
+        {
+            uintptr_t bones = 0;
+            int root[4] = { -1, -1, -1, -1 };
+            int end[4] = { -1, -1, -1, -1 };    // the wrist / foot: the limb's line
+            int knee[2] = { -1, -1 };
+            int hips = -1;                      // hipsJA_1: what a tumble turns about
+            int neck = -1;                      // neckJA_1: what the head sways about
+            bool under[4][256] = {};
+            bool shin[2][256] = {};
+        };
+        PickBones g_pick_bones;
+
+        bool pick_bones_seh()
+        {
+            const BodyCache& c = g_body;
+            if (!c.body_bones || c.body_count == 0 || c.body_count > 256)
+                return false;
+            if (g_pick_bones.bones == c.body_bones)
+                return g_pick_bones.root[0] >= 0;
+            __try
+            {
+                PickBones b;
+                b.bones = c.body_bones;
+                const uintptr_t skel = *reinterpret_cast<const uintptr_t*>(c.body_bones + 0xA8);
+                static const char* const kRoot[4] = { "armJALf_1", "armJARt_1", "legJALf_1", "legJARt_1" };
+                static const char* const kEnd[4] = { "wristJALf_1", "wristJARt_1", "footJALf_1", "footJARt_1" };
+                static const char* const kKnee[2] = { "legJBLf_1", "legJBRt_1" };
+                const unsigned n = c.body_count;
+                for (unsigned i = 0; i < n; ++i)
+                {
+                    const char* name = bone_name_seh(skel, i);
+                    for (int l = 0; l < 4; ++l)
+                    {
+                        if (_stricmp(name, kRoot[l]) == 0)
+                            b.root[l] = (int)i;
+                        if (_stricmp(name, kEnd[l]) == 0)
+                            b.end[l] = (int)i;
+                    }
+                    for (int k = 0; k < 2; ++k)
+                        if (_stricmp(name, kKnee[k]) == 0)
+                            b.knee[k] = (int)i;
+                    if (_stricmp(name, "hipsJA_1") == 0)
+                        b.hips = (int)i;
+                    if (_stricmp(name, "neckJA_1") == 0)
+                        b.neck = (int)i;
+                }
+                int parent[256];
+                for (unsigned i = 0; i < n; ++i)
+                    parent[i] = -1;
+                for (unsigned i = 0; i + 1 < n; ++i)
+                {
+                    if (!(*reinterpret_cast<const unsigned char*>(c.body_bones + i * 0xB0 + 0xAF) & 0x04))
+                        continue;
+                    unsigned ch = i + 1;
+                    for (unsigned guard = 0; ch < n && guard < 256; ++guard)
+                    {
+                        parent[ch] = (int)i;
+                        const unsigned char next = *reinterpret_cast<const unsigned char*>(c.body_bones + ch * 0xB0 + 0xAE);
+                        if (next == 0xFF)
+                            break;
+                        ch = next;
+                    }
+                }
+                for (unsigned i = 0; i < n; ++i)
+                    for (int p = (int)i, guard = 0; p >= 0 && guard < 256; p = parent[p], ++guard)
+                    {
+                        for (int l = 0; l < 4; ++l)
+                            if (p == b.root[l])
+                                b.under[l][i] = true;
+                        for (int k = 0; k < 2; ++k)
+                            if (p == b.knee[k])
+                                b.shin[k][i] = true;
+                    }
+                bool ok = true;
+                for (int l = 0; l < 4; ++l)
+                    ok = ok && b.root[l] >= 0 && b.end[l] >= 0;
+                if (!ok)
+                    b.root[0] = -1;
+                g_pick_bones = b;
+                log("pickup: limb bones %s (arms %d %d, legs %d %d, knees %d %d)", ok ? "found" : "MISSING",
+                    b.root[0], b.root[1], b.root[2], b.root[3], b.knee[0], b.knee[1]);
+                return ok;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        void pick_bone_pos(unsigned i, float out[3])
+        {
+            memcpy(out, reinterpret_cast<const void*>(g_body.body_bones + i * 0xB0 + 0x30), 12);
+        }
+
+        // Both matrices of bone i (+ 0x00 skeleton space, + 0x40 skinning) times x.
+        void pick_bone_move(unsigned i, const Mat4& x)
+        {
+            const uintptr_t bone = g_body.body_bones + i * 0xB0;
+            mat_mul_into(reinterpret_cast<float*>(bone + 0x00), x);
+            mat_mul_into(reinterpret_cast<float*>(bone + 0x40), x);
+        }
+
+        Mat4 pick_about(const Mat4& r, const float p[3])
+        {
+            return translation(-p[0], -p[1], -p[2]) * r * translation(p[0], p[1], p[2]);
+        }
+
+        void pick_limbs_apply_seh()
+        {
+            if ((!g_pick_draw.on && !g_pick_draw.body && !g_pick_draw.head) || !pick_bones_seh())
+                return;
+            const uintptr_t body = raz_body_seh();
+            if (!body)
+                return;
+            __try
+            {
+                // His frame, rows normalised (B), and the quarter turn from
+                // the game's y-up to god_pluck's z-up (Q: pick_to_z).
+                Mat4 b = Mat4::identity();
+                for (int r = 0; r < 3; ++r)
+                {
+                    const float* row = reinterpret_cast<const float*>(body + 0x10 + r * 16);
+                    const float n = sqrtf(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+                    if (!(n > 1e-4f))
+                        return;
+                    for (int k = 0; k < 3; ++k)
+                        b.m[r][k] = row[k] / n;
+                }
+                Mat4 bt = Mat4::identity(), q = Mat4::identity(), qt;
+                for (int r = 0; r < 3; ++r)
+                    for (int k = 0; k < 3; ++k)
+                        bt.m[r][k] = b.m[k][r];
+                q.m[1][1] = 0.0f; q.m[1][2] = 1.0f;
+                q.m[2][1] = -1.0f; q.m[2][2] = 0.0f;
+                qt = q;
+                qt.m[1][2] = -1.0f;
+                qt.m[2][1] = 1.0f;
+                // Model -> world -> the gravity frame -> z-up, and back.
+                Mat4 gt = Mat4::identity();
+                for (int r = 0; r < 3; ++r)
+                    for (int k = 0; k < 3; ++k)
+                        gt.m[r][k] = g_pick_draw.frame.m[k][r];
+                const Mat4 to_model_pre = b * gt * q, to_model_post = qt * g_pick_draw.frame * bt;
+                // His drawn turn in model space (S) and its inverse: the limbs
+                // are posed before it, so what should hang in the world is
+                // worked out turned back by it (S^T), and comes out right.
+                Mat4 sm = Mat4::identity(), smt = Mat4::identity();
+                if (g_pick_draw.body)
+                {
+                    sm = b * g_pick_draw.rot * bt;
+                    for (int r = 0; r < 3; ++r)
+                        for (int k = 0; k < 3; ++k)
+                            smt.m[r][k] = sm.m[k][r];
+                }
+                // The frame's down in his model space (v_model = v_world *
+                // B^T), then turned back by S.
+                const float* fu = g_pick_draw.frame.m[1];
+                float down_w[3];
+                for (int k = 0; k < 3; ++k)
+                    down_w[k] = -(fu[0] * b.m[k][0] + fu[1] * b.m[k][1] + fu[2] * b.m[k][2]);
+                float down[3];
+                for (int k = 0; k < 3; ++k)
+                    down[k] = down_w[0] * smt.m[0][k] + down_w[1] * smt.m[1][k] + down_w[2] * smt.m[2][k];
+                const PickBones& pb = g_pick_bones;
+                const unsigned n = g_body.body_count;
+                // [god] ragdoll: how far toward limp (0 his animation, 1 the
+                // limb hanging straight down and swinging fully); legs hang
+                // halfway further (user 2026-12-08: fully limp arms dropped
+                // straight down at the shoulder, too strong).
+                const float loose = fminf(fmaxf(config().god_ragdoll, 0.0f), 1.0f);
+                const float loose_leg = loose + (1.0f - loose) * 0.5f;
+                for (int l = 0; l < 4 && g_pick_draw.on; ++l)
+                {
+                    const float f = l < 2 ? loose : loose_leg;
+                    if (f <= 0.0f)
+                        continue;
+                    float j[3], e[3], d[3];
+                    pick_bone_pos((unsigned)pb.root[l], j);
+                    pick_bone_pos((unsigned)pb.end[l], e);
+                    for (int k = 0; k < 3; ++k)
+                        d[k] = e[k] - j[k];
+                    const Mat4 turn = rotation_fraction(
+                        rotation_between(d, down) * (sm * (to_model_pre * g_pick_draw.limb[l] * to_model_post) * smt),
+                        f);
+                    const Mat4 x = pick_about(turn, j);
+                    for (unsigned i = 0; i < n; ++i)
+                        if (pb.under[l][i])
+                            pick_bone_move(i, x);
+                    if (l < 2 || pb.knee[l - 2] < 0)
+                        continue;
+                    float kp[3];
+                    pick_bone_pos((unsigned)pb.knee[l - 2], kp);
+                    const Mat4 xk = pick_about(
+                        rotation_fraction(sm * (to_model_pre * g_pick_draw.knee[l - 2] * to_model_post) * smt, f), kp);
+                    for (unsigned i = 0; i < n; ++i)
+                        if (pb.shin[l - 2][i])
+                            pick_bone_move(i, xk);
+                }
+                // The head's sway: the neck's subtree (the bones the body
+                // view hides, from neckJA_1) and the hat, about neckJA_1, in
+                // the world's terms as the limbs.
+                if (g_pick_draw.head && pb.neck >= 0)
+                {
+                    float np[3];
+                    pick_bone_pos((unsigned)pb.neck, np);
+                    const Mat4 xh = pick_about(sm * (to_model_pre * g_pick_draw.head_rot * to_model_post) * smt, np);
+                    const BodyCache& hc = g_body;
+                    for (unsigned i = 0; i < n; ++i)
+                        if (hc.hide[i])
+                            pick_bone_move(i, xh);
+                    for (unsigned i = 0; i < hc.hat_count; ++i)
+                    {
+                        mat_mul_into(reinterpret_cast<float*>(hc.hat_bones + i * 0xB0 + 0x00), xh);
+                        mat_mul_into(reinterpret_cast<float*>(hc.hat_bones + i * 0xB0 + 0x40), xh);
+                    }
+                }
+                // His drawn turn: every bone of the body, the hat and the
+                // pack (one model space) about the grab point (its offset
+                // from his feet into model space through his body matrix,
+                // scale included).
+                Mat4 m3 = Mat4::identity(), m3i;
+                for (int r = 0; r < 3; ++r)
+                    for (int k = 0; k < 3; ++k)
+                        m3.m[r][k] = reinterpret_cast<const float*>(body + 0x10 + r * 16)[k];
+                if (g_pick_draw.body && invert(m3, &m3i))
+                {
+                    const float* o = g_pick_draw.pivot_off;
+                    float hp[3];
+                    for (int k = 0; k < 3; ++k)
+                        hp[k] = o[0] * m3i.m[0][k] + o[1] * m3i.m[1][k] + o[2] * m3i.m[2][k];
+                    const Mat4 x = pick_about(sm, hp);
+                    for (unsigned i = 0; i < n; ++i)
+                        pick_bone_move(i, x);
+                    const BodyCache& c = g_body;
+                    for (unsigned i = 0; i < c.hat_count; ++i)
+                    {
+                        mat_mul_into(reinterpret_cast<float*>(c.hat_bones + i * 0xB0 + 0x00), x);
+                        mat_mul_into(reinterpret_cast<float*>(c.hat_bones + i * 0xB0 + 0x40), x);
+                    }
+                    for (unsigned i = 0; i < c.pack_count; ++i)
+                    {
+                        mat_mul_into(reinterpret_cast<float*>(c.pack_bones + i * 0xB0 + 0x00), x);
+                        mat_mul_into(reinterpret_cast<float*>(c.pack_bones + i * 0xB0 + 0x40), x);
+                    }
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+
         void __fastcall entity_update_detour(char* entity, void* edx, float dt)
         {
             const int brk = config().debug_break_body;
@@ -4770,6 +6151,14 @@ namespace psyvr
             else
                 g_body_fix.seat_pending = false;
             was_body_view = body_view;
+            // God mode's pick-up: his limbs as a ragdoll (put back before his
+            // next update like the body view's edits).
+            if (!body_view && (g_pick_draw.on || g_pick_draw.body || g_pick_draw.head))
+            {
+                body_snapshot_seh(entity);
+                pick_limbs_apply_seh();
+                body_snapshot_ours_seh();
+            }
             if (body_view)
             {
                 body_hide_head_seh();
@@ -5759,10 +7148,18 @@ namespace psyvr
         // Gestures act in every camera view since 2026-11-30 (Raz does the
         // move either way), but only in gameplay in VR: not the start menu,
         // the theatre (cutscenes, videos) or with the settings panel open.
-        bool gestures_allowed()
+        bool hands_allowed()
         {
             return vr_ready() && !overlay_open() && !game_theatre_showing() && !in_start_menu() &&
                    !game_paused_popup();
+        }
+
+        // ... and not while god mode's pick-up holds Raz or just let him go
+        // (hands_allowed alone: Raz's gloves at the controllers, which
+        // vanished while he was held, user 2026-12-08).
+        bool gestures_allowed()
+        {
+            return hands_allowed() && !g_pick_held && GetTickCount64() >= g_pick_gestures_at;
         }
 
         // --- Firestarting without a button: the left arm held out ----------
@@ -6396,6 +7793,37 @@ namespace psyvr
     bool game_clairvoyance_active()
     {
         return clairvoyance_active_seh();
+    }
+
+    std::string game_pickup_status()
+    {
+        const Config& c = config();
+        float feet[3], up[3] = { 0.0f, 1.0f, 0.0f };
+        if (!read_raz(feet))
+            return "error no Raz";
+        read_raz_up(up);
+        float head[3];
+        for (int k = 0; k < 3; ++k)
+            head[k] = feet[k] + up[k] * kPickHeadUnits;
+        char buf[512];
+        int n = sprintf_s(buf, "pickup %s held %d hand %d inside %d %d feet %.1f %.1f %.1f head %.1f %.1f %.1f",
+                          c.god_pickup ? "on" : "off", g_pick_held ? 1 : 0, g_pick.hand,
+                          g_pick.inside[0] ? 1 : 0, g_pick.inside[1] ? 1 : 0, feet[0], feet[1], feet[2], head[0],
+                          head[1], head[2]);
+        if (g_out.seat && n > 0)
+        {
+            // The inverse of blast_room_to_world, in the pipe's `hand` axes
+            // (OpenXR: +z back): the room point a hand needs to be at.
+            const float s = c.world_scale * (g_out.scale > 0.0f ? g_out.scale : 1.0f);
+            float d[3], v[3];
+            for (int i = 0; i < 3; ++i)
+                d[i] = head[i] - g_out.pos[i];
+            for (int j = 0; j < 3; ++j)
+                v[j] = g_out.rot[0][j] * d[0] + g_out.rot[1][j] * d[1] + g_out.rot[2][j] * d[2];
+            sprintf_s(buf + n, sizeof(buf) - n, " room %.3f %.3f %.3f zone_m %.3f", v[0] / s, v[1] / s, v[2] / s,
+                      c.god_pickup_zone * c.world_scale / s);
+        }
+        return buf;
     }
 
     std::string game_levitate_command(const char* arg)
@@ -7364,6 +8792,54 @@ namespace psyvr
                              reinterpret_cast<void**>(&g_gather), kGatherBytes, sizeof(kGatherBytes),
                              "target candidates (head cone)");
         }
+    }
+
+    bool game_god_scale(float* raz_cm, float* scale, float* zone_m)
+    {
+        const PickZone z = g_pick_zone;
+        if (!z.valid || !g_out.seat)
+            return false;
+        *raz_cm = z.raz_cm;
+        *scale = z.scale;
+        *zone_m = z.zone_m;
+        return true;
+    }
+
+    bool game_pickup_zone(PickupZoneRoom* out)
+    {
+        const PickZone z = g_pick_zone;
+        if (!z.valid || !g_out.seat)
+            return false;
+        out->points = z.points;
+        for (unsigned i = 0; i < z.points; ++i)
+        {
+            memcpy(out->point[i], z.point[i], sizeof(out->point[i]));
+            out->kind[i] = z.kind[i];
+        }
+        const float s = config().world_scale * (g_out.scale > 0.0f ? g_out.scale : 1.0f);
+        // World -> seat -> room, as game_target_debug (a direction without
+        // the seat's position).
+        auto to_room = [&](const float w[3], bool point, float out3[3]) {
+            float v[3], t[3];
+            for (int k = 0; k < 3; ++k)
+                v[k] = w[k] - (point ? g_out.pos[k] : 0.0f);
+            for (int k = 0; k < 3; ++k)
+                t[k] = g_out.rot[0][k] * v[0] + g_out.rot[1][k] * v[1] + g_out.rot[2][k] * v[2];
+            out3[0] = t[0] / s;
+            out3[1] = t[1] / s;
+            out3[2] = -t[2] / s;
+        };
+        const float top[3] = { z.base[0] + z.up[0] * z.height, z.base[1] + z.up[1] * z.height,
+                               z.base[2] + z.up[2] * z.height };
+        const float ex[3] = { z.right[0] * s, z.right[1] * s, z.right[2] * s };
+        const float ez[3] = { z.fwd[0] * s, z.fwd[1] * s, z.fwd[2] * s };
+        to_room(z.base, true, out->bottom);
+        to_room(top, true, out->top);
+        to_room(ex, false, out->axis_x);
+        to_room(ez, false, out->axis_z);
+        out->radius = z.radius / s;
+        out->state = z.state;
+        return true;
     }
 
     bool game_target_debug(TargetDebugRoom* out)

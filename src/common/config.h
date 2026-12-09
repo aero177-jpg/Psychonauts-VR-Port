@@ -197,6 +197,13 @@ namespace psyvr
         // The Milkman's roads play well with it; Sasha's cube and the start
         // menu feel better with the lock off. Empty = none.
         wchar_t horizon_lock_gravity_levels[128] = L"MM";
+        // [vr] horizon_lock_gravity_hold (live, degrees 0..180): in those
+        // levels the lock holds the up Raz had at the last door, load or
+        // view reset while his own up stays within this many degrees of it,
+        // and takes his up again past it (god_frame.cpp update_gravity).
+        // 0 = follow his up all the time (smoothed); 180 = hold until the
+        // next door, load or reset.
+        float horizon_lock_gravity_hold = 50.0f;
         // [vr] sky_lock (live): where horizon lock is off (levels with their
         // own gravity), the sky keeps its own heading: it turns as the view
         // turns left / right, not with the camera's pitch, roll or gravity
@@ -251,6 +258,26 @@ namespace psyvr
         float god_turn_speed = 90.0f;       // degrees/second at full right stick, turning the view round Raz
         bool god_steer_camera = true;       // the game's chase camera is moved onto the seat's line, so it culls from there
         bool god_aim_with_head = true;      // ...and aimed where the head looks (with the head's offset), so it culls for that
+        // Pick-up (experimental, 2026-12-08): grip near Raz's head to pick him
+        // up (he really moves, gravity off), let go to drop him, let go while
+        // moving the hand to throw him (the game flies and lands him).
+        bool god_pickup = false;
+        float god_pickup_zone = 0.65f;      // metres at Raz's size: the grab column's radius round his body
+        float god_throw_scale = 1.0f;       // the throw's speed times this
+        float god_ragdoll = 0.41f;          // 0 = his own animation, 1 = limbs fully limp (held and thrown)
+        float god_throw_spin = 2.0f;        // a throw's tumble, rad/s per real m/s of the throw across
+        bool god_pickup_show_zone = false;  // draw the grab zone as a ring
+        // Grab zone gates (debug buttons in the God mode tab): each a world
+        // scale (times smaller than life; 0 = not set) and the zone there
+        // (metres at Raz's size). Set ones are interpolated by scale (log),
+        // held past the ends; none set: god_pickup_zone everywhere.
+        // Defaults: the user's gates (2026-12-09).
+        float god_zone_gate_scale[3] = { 79.49f, 16.01f, 4.845f };   // small, medium, large
+        float god_zone_gate_m[3] = { 0.65f, 0.3f, 0.1f };
+        bool god_palm = true;               // he can stand on an upturned open palm
+        float god_palm_tip_deg = 35.0f;     // the palm tilted past this (degrees from level) tips him off
+        float god_head_wiggle = 3.7f;       // his head's sway with the hand while held (0 = none; ini only)
+        float god_palm_lift_cm = 2.5f;      // his feet this far (real cm) above the palm's centre, along its normal
 
         // [body] (live) first person in Raz's body ([controls] first_person_body).
         // The world is shown body_scale times smaller than life (eyes and head

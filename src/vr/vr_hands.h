@@ -22,4 +22,15 @@ namespace psyvr
     void vr_hands_draw(IDirect3DDevice9* device, IDirect3DSurface9* back);
     // Before Reset and when the device goes: drops the depth surface held.
     void vr_hands_release();
+
+    // Points across the hand model in its rest pose, in the controller's
+    // grip space (OpenXR axes, metres; as drawn on that grip): the wrist,
+    // the palm's centre, the thumb tip, the four finger tips and the index
+    // and pinky knuckles (god mode's pick-up tests whether any of them
+    // touches Raz). Returns how many were written (kHandGripPoints).
+    const int kHandGripPoints = 9;
+    int vr_hand_grip_points(int hand, float (*out)[3]);
+    // The open hand's palm in grip space (OpenXR axes, metres): its centre
+    // and the unit normal out of it (god mode's pick-up: Raz on the palm).
+    void vr_hand_grip_palm(int hand, float centre[3], float normal[3]);
 }

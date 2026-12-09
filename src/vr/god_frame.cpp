@@ -409,10 +409,12 @@ namespace psyvr
         // screen, and horizon lock is off there (auto). The seats (god mode,
         // the body view, the level seat) are built with +Y up, so they are
         // built in this frame instead, its Y on Raz's up, and turned back to
-        // the world. Its Y eases to the target (kGravSeconds) by the
+        // the world. Its Y follows the target (update_gravity) by the
         // shortest turn, so it never flips, and a turn of the frame turns the
         // seat's centre about Raz with it (the seat state is local).
-        const float kGravSeconds = 0.25f;
+        const float kGravFilterSeconds = 0.10f;     // Raz's up, low-passed
+        const float kGravSpringSeconds = 0.15f;     // the frame after it
+        const float kGravJumpCos = 0.906f;          // 25 deg in one frame: a jump
 
         void m3_mul(const float a[3][3], const float b[3][3], float o[3][3])
         {
@@ -480,7 +482,29 @@ namespace psyvr
             }
         }
 
-        // Eases seat.grav's Y toward the target up; true if it turned, with
+        // The shortest turn taking unit u to unit t, as axis times angle;
+        // straight opposite turns about the frame's own X.
+        void rotvec_between(const float u[3], const float t[3], const float g[3][3], float out[3])
+        {
+            const float c = fminf(fmaxf(u[0] * t[0] + u[1] * t[1] + u[2] * t[2], -1.0f), 1.0f);
+            const float angle = acosf(c);
+            float axis[3] = { u[1] * t[2] - u[2] * t[1], u[2] * t[0] - u[0] * t[2], u[0] * t[1] - u[1] * t[0] };
+            if (angle < 1e-6f)
+            {
+                out[0] = out[1] = out[2] = 0.0f;
+                return;
+            }
+            if (!normalize3(axis))
+            {
+                axis[0] = g[0][0];
+                axis[1] = g[1][0];
+                axis[2] = g[2][0];
+            }
+            for (int i = 0; i < 3; ++i)
+                out[i] = axis[i] * angle;
+        }
+
+        // Moves seat.grav's Y toward the target up; true if it turned, with
         // the world turn in `d`.
         bool update_gravity(const GodFrameIn& in, GodSeatState& seat, float d[3][3])
         {
@@ -498,23 +522,76 @@ namespace psyvr
                 log("god: seats' up %s (Raz's up %.2f %.2f %.2f)", tilted ? "follows Raz" : "is world up", t[0], t[1], t[2]);
             }
             const float u[3] = { seat.grav[0][1], seat.grav[1][1], seat.grav[2][1] };
-            const float c = fminf(fmaxf(u[0] * t[0] + u[1] * t[1] + u[2] * t[2], -1.0f), 1.0f);
-            const float angle = acosf(c);
-            if (angle < 1e-4f)
-                return false;
-            float axis[3] = { u[1] * t[2] - u[2] * t[1], u[2] * t[0] - u[0] * t[2], u[0] * t[1] - u[1] * t[0] };
-            if (!normalize3(axis))
-            {
-                // Straight opposite: about the frame's own X.
-                axis[0] = seat.grav[0][0];
-                axis[1] = seat.grav[1][0];
-                axis[2] = seat.grav[2][0];
-            }
-            // A cut (no view last frame) goes there at once.
             const float dt = in.real_dt > 0.0f && in.real_dt < 0.1f ? in.real_dt : 0.0f;
-            const float k = seat.view_kind < 0 ? 1.0f : 1.0f - expf(-dt / kGravSeconds);
-            const float a = angle * k;
-            if (a < 1e-6f)
+            // Raz's up is noisy (the Milkman's road, trace 2026-12-08: while
+            // walking or strafing it rocks back and forth several times
+            // more than it turns), turns steadily along curves (up to about
+            // 30 deg/s) and jumps where he is moved (a door, a respawn: 55
+            // deg in one frame). A jump or a cut (no view last frame) goes
+            // there at once; otherwise the target is filtered
+            // (kGravFilterSeconds) and the frame follows it on a critically
+            // damped spring (kGravSpringSeconds), so it starts and stops
+            // gently instead of nudging with every step.
+            static bool have = false;
+            static float last_t[3] = { 0, 1, 0 }, filt[3] = { 0, 1, 0 }, vel[3] = { 0, 0, 0 };
+            // The held axis: Raz's up as of the last jump (a door, a load),
+            // kept while his up stays within [vr] horizon_lock_gravity_hold of it, so the
+            // road's tilts show as the road tilting, not the view rocking.
+            // Past that it is taken again (the spring turns there).
+            static float anchor[3] = { 0, 1, 0 };
+            const float jump = last_t[0] * t[0] + last_t[1] * t[1] + last_t[2] * t[2];
+            memcpy(last_t, t, sizeof(t));
+            // A view reset takes Raz's up again too, at once (any view: a tap
+            // in first person leaves it for the reset).
+            const bool cut = !have || seat.view_kind < 0 || dt <= 0.0f || jump < kGravJumpCos || in.reset || in.regrav;
+            if ((in.reset || in.regrav) && have)
+                log("god: view reset: the held up is Raz's again (%.2f %.2f %.2f)", t[0], t[1], t[2]);
+            have = true;
+            // The hold is for the lock levelled to his gravity only
+            // (horizon_lock_gravity_levels): with the lock off (Sasha's
+            // cube) the seats follow him as the game's camera does.
+            const float hold_deg = in.lock && in.gravity ? config().horizon_lock_gravity_hold : 0.0f;
+            const float hold_cos = cosf(hold_deg * 0.0174533f);
+            float rv[3];        // this frame's turn: axis times angle, world
+            if (cut)
+            {
+                memcpy(filt, t, sizeof(t));
+                memcpy(anchor, t, sizeof(t));
+                vel[0] = vel[1] = vel[2] = 0.0f;
+                rotvec_between(u, t, seat.grav, rv);
+            }
+            else
+            {
+                const float kf = 1.0f - expf(-dt / kGravFilterSeconds);
+                for (int i = 0; i < 3; ++i)
+                    filt[i] += (t[i] - filt[i]) * kf;
+                normalize3(filt);
+                const float* goal = filt;
+                if (hold_deg > 0.5f)
+                {
+                    const float ca = anchor[0] * filt[0] + anchor[1] * filt[1] + anchor[2] * filt[2];
+                    if (ca < hold_cos)
+                    {
+                        memcpy(anchor, filt, sizeof(anchor));
+                        log("god: held up taken again (Raz's up %.0f deg off it)", acosf(fmaxf(-1.0f, ca)) * 57.29578f);
+                    }
+                    goal = anchor;
+                }
+                float e[3];
+                rotvec_between(u, goal, seat.grav, e);
+                const float w = 1.0f / kGravSpringSeconds;
+                // Spin about the up itself turns nothing that matters.
+                const float vu = vel[0] * u[0] + vel[1] * u[1] + vel[2] * u[2];
+                for (int i = 0; i < 3; ++i)
+                {
+                    vel[i] -= vu * u[i];
+                    vel[i] += (w * w * e[i] - 2.0f * w * vel[i]) * dt;
+                    rv[i] = vel[i] * dt;
+                }
+            }
+            float axis[3] = { rv[0], rv[1], rv[2] };
+            const float a = sqrtf(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+            if (a < 1e-6f || !normalize3(axis))
                 return false;
             // Rodrigues: d = I cos a + sin a [axis]x + (1 - cos a) axis axis^T.
             const float ca = cosf(a), sa = sinf(a), v = 1.0f - ca;

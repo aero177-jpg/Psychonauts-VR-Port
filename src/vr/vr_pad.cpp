@@ -51,8 +51,39 @@ namespace psyvr
         ULONGLONG g_dpad_bits_until = 0;
         const ULONGLONG kDpadMinMs = 60;
 
+        // vr_pad_claim_hand: god mode's pick-up has that controller's grip
+        // and trigger (user 2026-12-09: only those; its buttons and stick
+        // still reach the game). A claim lasts
+        // kClaimMs from its last renewal (the pick-up renews it every chase
+        // update), so a pause or a popup, which stops those updates, frees
+        // the controller for the menu at once (user 2026-12-08: a hand near
+        // Raz when the game paused left the pause menu unusable).
+        volatile ULONGLONG g_hand_claim_ms[2] = {};
+        const ULONGLONG kClaimMs = 150;
+
+        bool hand_claimed(int hand)
+        {
+            const ULONGLONG at = g_hand_claim_ms[hand];
+            return at && GetTickCount64() - at < kClaimMs;
+        }
+
+        bool claimed(ControlSource s)
+        {
+            switch (s)
+            {
+            case SrcLeftGrip: case SrcLeftTrigger:
+                return hand_claimed(0);
+            case SrcRightGrip: case SrcRightTrigger:
+                return hand_claimed(1);
+            default:
+                return false;
+            }
+        }
+
         bool source_down(ControlSource s)
         {
+            if (claimed(s))
+                return false;
             switch (s)
             {
             case SrcRightPrimary:   return xr_input_button(1, XrButtonPrimary);
@@ -128,8 +159,8 @@ namespace psyvr
             }
             pad.sThumbRX = axis(rx);
             pad.sThumbRY = axis(ry);
-            pad.bLeftTrigger = trigger(xr_input_trigger(0));
-            pad.bRightTrigger = trigger(xr_input_trigger(1));
+            pad.bLeftTrigger = hand_claimed(0) ? 0 : trigger(xr_input_trigger(0));
+            pad.bRightTrigger = hand_claimed(1) ? 0 : trigger(xr_input_trigger(1));
 
             const struct { ControlSource src; WORD bit; } buttons[] = {
                 { m.a, XINPUT_GAMEPAD_A },          { m.b, XINPUT_GAMEPAD_B },
@@ -716,6 +747,12 @@ namespace psyvr
     void vr_pad_hold_left_trigger(bool hold)
     {
         g_hold_lt = hold;
+    }
+
+    void vr_pad_claim_hand(int hand, bool claim)
+    {
+        if (hand == 0 || hand == 1)
+            g_hand_claim_ms[hand] = claim ? GetTickCount64() : 0;
     }
 
     void vr_keyboard_frame()

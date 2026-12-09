@@ -120,6 +120,9 @@ namespace psyvr
     // the head's target picks (game_target_debug): the cone as a ring fixed
     // to the view, a dot on each candidate.
     void hud_target_debug(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer);
+    // [god] pickup_show_zone: god mode pick-up's grab column as three level
+    // rings (game_pickup_zone), after the target markers.
+    void hud_pickup_zone(IDirect3DDevice9* device, IDirect3DSurface9* back_buffer);
 
     // Implementation of hud_draw (power = into the power slots' texture,
     // with its whole surface as the viewport).

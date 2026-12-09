@@ -448,6 +448,8 @@ namespace
 #include "god_seat_tests.inc"
 #include "hand_model_tests.inc"
 #include "finger_input_tests.inc"
+#include "god_throw_tests.inc"
+#include "god_pluck_tests.inc"
 
 namespace
 {
@@ -549,6 +551,8 @@ int main()
     test_hand_model();
     test_hand_look();
     test_finger_input();
+    test_god_throw();
+    test_god_pluck();
     test_invert();
     test_pose_mirror();
     test_recentre();

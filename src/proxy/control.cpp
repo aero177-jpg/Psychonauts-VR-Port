@@ -141,7 +141,8 @@ namespace psyvr
             if (verb == "ping" || verb == "trace" || verb == "shot" || verb == "drawlog" || verb == "set" ||
                 verb == "overlay" || verb == "head" || verb == "hand" || verb == "pointer")
                 return KindFrame;
-            if (verb == "status" || verb == "peek" || verb == "poke" || verb == "melee" || verb == "levitate" || verb == "lua")
+            if (verb == "status" || verb == "peek" || verb == "poke" || verb == "melee" || verb == "levitate" || verb == "lua" ||
+                verb == "pickup")
                 return KindGame;
             return KindNone;
         }
@@ -527,6 +528,8 @@ namespace psyvr
                 *reply = game_levitate_command(t.size() == 2 ? t[1].c_str() : nullptr);
             else if (verb == "lua")
                 *reply = game_lua(cmd.size() > 4 ? cmd.c_str() + 4 : "");
+            else if (verb == "pickup")
+                *reply = game_pickup_status();
             else
                 *reply = "error unknown game command";
             return true;

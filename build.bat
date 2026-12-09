@@ -45,6 +45,8 @@ set SRC=%SRC% "%ROOT%src\vr\vr_pad.cpp"
 set SRC=%SRC% "%ROOT%src\vr\pad_script.cpp"
 set SRC=%SRC% "%ROOT%src\vr\dpad_gesture.cpp"
 set SRC=%SRC% "%ROOT%src\vr\god_seat.cpp"
+set SRC=%SRC% "%ROOT%src\vr\god_throw.cpp"
+set SRC=%SRC% "%ROOT%src\vr\god_pluck.cpp"
 set SRC=%SRC% "%ROOT%src\vr\perf_log.cpp"
 set SRC=%SRC% "%ROOT%src\proxy\overlay.cpp"
 
